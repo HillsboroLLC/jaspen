@@ -203,6 +203,29 @@ def _insert_binding(project, actor="editor", *, mode="push_only", thread_id=THRE
     return binding
 
 
+def _insert_smartsheet_binding(project, actor="owner", *, mode="push_only"):
+    user = project["users"][actor]
+    binding = PmSyncBinding(
+        user_id=user.id,
+        organization_id=project["org"].id,
+        thread_id=THREAD_ID,
+        plan_key=PLAN_KEY,
+        connector_id="smartsheet_sync",
+        external_container_id="sheet-1",
+        external_container_url="https://app.smartsheet.test/sheets/sheet-1",
+        mode=mode,
+        conflict_policy="prefer_external",
+        policy_set_by_user_id=user.id,
+        field_policy_overrides={},
+        config={"group_under_epics": False, "human_owned_fields": ["owner", "owner_email"]},
+        user_map={},
+        status="active",
+    )
+    db.session.add(binding)
+    db.session.commit()
+    return binding
+
+
 class _PullProvider:
     def __init__(self, tasks, calls):
         self.tasks = {f"JPT-{index}": copy.deepcopy(task) for index, task in enumerate(tasks, 1)}
@@ -379,10 +402,7 @@ def test_legacy_smartsheet_send_refuses_before_call_or_sync_lock(
     user = jira_project["users"][actor]
     before = get_thread_sync_profile(user.id, THREAD_ID)
     calls = []
-    monkeypatch.setattr(
-        "app.routes.connectors.sync_wbs_to_smartsheet",
-        lambda *_args, **_kwargs: calls.append("smartsheet") or {"success": True},
-    )
+    monkeypatch.setattr("app.pm_sync.service.push_binding", lambda *_args, **_kwargs: calls.append("smartsheet"))
 
     response = _request(
         client, jira_project, actor, "POST", f"/api/v1/connectors/threads/{THREAD_ID}/smartsheet/sync", {},
@@ -392,6 +412,17 @@ def test_legacy_smartsheet_send_refuses_before_call_or_sync_lock(
     assert calls == []
     assert get_thread_sync_profile(user.id, THREAD_ID) == before
     assert get_thread_sync_profile(user.id, THREAD_ID)["sync_lock_acquired_at"] is None
+
+
+def test_legacy_smartsheet_send_requires_an_exact_plan_binding(client, jira_project):
+    response = _request(
+        client, jira_project, "owner", "POST",
+        f"/api/v1/connectors/threads/{THREAD_ID}/smartsheet/sync",
+        {"plan_key": PLAN_KEY},
+    )
+
+    assert response.status_code == 409
+    assert response.get_json()["code"] == "PM_SYNC_BINDING_REQUIRED"
 
 
 def test_later_authenticated_smartsheet_sync_recovers_failed_plan_verification(
@@ -416,26 +447,25 @@ def test_later_authenticated_smartsheet_sync_recovers_failed_plan_verification(
         error_message="HTTP 401",
     )
 
-    class ImmediateThread:
-        def __init__(self, target, daemon=False):
-            self.target = target
+    binding = _insert_smartsheet_binding(jira_project)
 
-        def start(self):
-            self.target()
-
-    class ImmediateThreading:
-        Thread = ImmediateThread
-
-    monkeypatch.setattr("app.routes.connectors.threading", ImmediateThreading)
-    monkeypatch.setattr(
-        "app.routes.connectors.sync_wbs_to_smartsheet",
-        lambda _user_id, _thread_id, project_wbs, **_kwargs: {
+    def push(saved_binding, trigger):
+        assert saved_binding.id == binding.id
+        assert trigger == "legacy_sync_alias"
+        result = {
             "success": True,
-            "skipped": False,
-            "provider_interaction_succeeded": True,
-            "project_wbs": project_wbs,
-        },
-    )
+            "created": 10,
+            "updated": 0,
+            "failed": 0,
+            "errors": [],
+        }
+        record_connector_read_result(
+            owner.id, "smartsheet_sync", "plan_sync",
+            succeeded=True, read_result=result,
+        )
+        return result
+
+    monkeypatch.setattr("app.pm_sync.service.push_binding", push)
 
     response = _request(
         client,
@@ -446,8 +476,8 @@ def test_later_authenticated_smartsheet_sync_recovers_failed_plan_verification(
         {},
     )
 
-    assert response.status_code == 202
-    assert response.get_json()["status"] == "syncing"
+    assert response.status_code == 200
+    assert response.get_json()["success"] is True
     settings = get_connector_settings(owner.id, "smartsheet_sync")
     assert settings["verification_results"]["plan_sync"]["status"] == "success"
     assert "data_context" not in settings["verification_results"]

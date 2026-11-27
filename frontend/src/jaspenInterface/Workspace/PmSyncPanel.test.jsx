@@ -4,7 +4,7 @@ import PmSyncPanel from './PmSyncPanel';
 import { Jaspen } from './JaspenClient';
 
 jest.mock('./JaspenClient', () => ({ Jaspen: {
-  listPmSyncBindings: jest.fn(), listJiraProjects: jest.fn(), previewPmSync: jest.fn(),
+  listPmSyncBindings: jest.fn(), listJiraProjects: jest.fn(), listSmartsheetSheets: jest.fn(), previewPmSync: jest.fn(),
   createPmSyncBinding: jest.fn(), syncPmBinding: jest.fn(), updatePmSyncBinding: jest.fn(),
   recreateMissingPmLinks: jest.fn(), unlinkPmBinding: jest.fn(), resumePmBinding: jest.fn(),
   getPmSyncBinding: jest.fn(), testJiraConnection: jest.fn(), connectJira: jest.fn(), createJiraProject: jest.fn(),
@@ -16,6 +16,9 @@ beforeEach(() => {
   Jaspen.listJiraProjects.mockResolvedValue({
     projects: [{ key: 'JST', name: 'Jaspen Test' }],
     connection: { base_url:'https://example.atlassian.net', email:'user@example.com', has_api_token:true },
+  });
+  Jaspen.listSmartsheetSheets.mockResolvedValue({
+    sheets: [{ id: 'sheet-1', name: 'Delivery Plan' }],
   });
   Jaspen.previewPmSync.mockResolvedValue({ preview: {
     epics: 1, issues: 4, dependencies: 3, unmapped_owners: 1, tasks_without_start_date: 2,
@@ -31,7 +34,7 @@ it('defaults to two-way and most-recent-wins after an explicit Jira destination'
   fireEvent.click(screen.getByRole('checkbox', { name: /Sync execution plan/i }));
   expect(await screen.findByRole('dialog', { name: /set up execution plan sync/i })).toBeInTheDocument();
   expect(Jaspen.listJiraProjects).not.toHaveBeenCalled();
-  expect(screen.getByRole('button', { name: /Smartsheet/i })).toBeDisabled();
+  expect(screen.getByRole('button', { name: /Smartsheet/i })).toBeEnabled();
   fireEvent.click(screen.getByRole('button', { name: /Jira/i }));
   expect(await screen.findByText(/Creates epic 'Denver Water Pump Station — RFP Pursuit and Submission WBS' with 4 tasks, 3 'Blocks' links/)).toBeInTheDocument();
   expect(screen.getByText(/2 tasks have no start date and won't appear on Jira's timeline/)).toBeInTheDocument();
@@ -40,6 +43,27 @@ it('defaults to two-way and most-recent-wins after an explicit Jira destination'
   fireEvent.change(screen.getByLabelText('Destination project'), { target: { value: 'JST' } });
   expect(screen.getByRole('checkbox', { name: /Two-way sync/i })).toBeChecked();
   expect(send).toBeEnabled();
+});
+
+it('creates an exact per-plan Smartsheet binding without Jira-only hierarchy options', async () => {
+  Jaspen.createPmSyncBinding.mockResolvedValue({
+    binding: { id: 'bind-sheet', status: 'active', connector_id: 'smartsheet_sync', mode: 'two_way' },
+    result: { success: true, errors: [] },
+  });
+  render(<PmSyncPanel threadId="thread-1" planKey="score-1" taskCount={3} />);
+  fireEvent.click(screen.getByRole('checkbox', { name: /Sync execution plan/i }));
+  fireEvent.click(screen.getByRole('button', { name: /Smartsheet/i }));
+  expect(await screen.findByRole('option', { name: /Delivery Plan/ })).toBeInTheDocument();
+  expect(screen.queryByRole('checkbox', { name: /Group tasks under epics/i })).not.toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText('Destination sheet'), { target: { value: 'sheet-1' } });
+  fireEvent.click(screen.getByRole('button', { name: /Link sheet/i }));
+  await waitFor(() => expect(Jaspen.createPmSyncBinding).toHaveBeenCalledWith(expect.objectContaining({
+    thread_id: 'thread-1',
+    plan_key: 'score-1',
+    connector_id: 'smartsheet_sync',
+    external_container_id: 'sheet-1',
+    config: { group_under_epics: false },
+  })));
 });
 
 it('sends the explicit choices and shows durable synced controls', async () => {

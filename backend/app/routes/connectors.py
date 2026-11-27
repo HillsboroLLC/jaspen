@@ -64,7 +64,7 @@ from app.salesforce_sync import (
     salesforce_missing_oauth_config,
     salesforce_runtime_config,
 )
-from app.smartsheet_sync import apply_smartsheet_webhook_to_wbs, import_tasks_from_smartsheet, sync_wbs_to_smartsheet
+from app.smartsheet_sync import apply_smartsheet_webhook_to_wbs, import_tasks_from_smartsheet
 from app.snowflake_insights import extract_kpi_metrics, run_allowlisted_query, test_snowflake_connection
 from app.tool_registry import get_tool_entitlements
 
@@ -1256,7 +1256,7 @@ def update_connector(connector_id):
                 error_message="connector_disconnected",
             )
         saved = get_connector_settings(user.id, connector_id)
-    if connector_id == "jira_sync":
+    if connector_id in EXECUTION_PM_CONNECTOR_IDS:
         from app.pm_sync.access import pause_personal_bindings, resume_personal_bindings
         if desired_status == "disconnected":
             pause_personal_bindings(user.id, connector_id, "credential_disconnected")
@@ -2729,7 +2729,49 @@ def sync_thread_to_smartsheet(thread_id):
     user = User.query.get(get_jwt_identity())
     if not user:
         return jsonify({"error": "User not found"}), 404
-    return _sync_thread_with_connector(user, thread_id, "smartsheet_sync", sync_wbs_to_smartsheet)
+    # Thin compatibility alias to the same durable, plan-scoped contract Jira
+    # uses. The connector's account-level sheet is never an implicit binding.
+    from app.models_pm_sync import PmSyncBinding
+    from app.pm_sync.service import push_binding
+    plan_key = str((request.get_json(silent=True) or {}).get("plan_key") or "").strip()
+    _scope_user, _scope_sessions, project_row = authorized_thread_scope(
+        user.id, thread_id, require_write=True,
+    )
+    query = PmSyncBinding.query.filter_by(
+        user_id=user.id, thread_id=thread_id, connector_id="smartsheet_sync",
+    )
+    if plan_key:
+        query = query.filter_by(plan_key=plan_key)
+    project_org = str(getattr(project_row, "organization_id", None) or "")
+    bindings = [
+        binding for binding in query.all()
+        if project_row is not None and str(binding.organization_id or "") == project_org
+    ]
+    if len(bindings) != 1:
+        return jsonify({
+            "error": "Choose a Smartsheet destination for this execution plan before syncing.",
+            "code": "PM_SYNC_BINDING_REQUIRED",
+        }), 409
+    from app.pm_sync.access import BindingPaused
+    try:
+        return jsonify(push_binding(bindings[0], trigger="legacy_sync_alias")), 200
+    except BindingPaused as exc:
+        db.session.rollback()
+        return jsonify({
+            "error": "This Smartsheet sync is paused.",
+            "code": "PM_SYNC_PAUSED",
+            "pause_reason": exc.reason,
+            "binding": bindings[0].to_dict(),
+        }), 409
+    except Exception as exc:
+        record_connector_read_result(
+            user.id,
+            "smartsheet_sync",
+            "plan_sync",
+            succeeded=False,
+            error_message=str(exc),
+        )
+        return jsonify({"error": str(exc), "code": "PM_SYNC_FAILED"}), 502
 
 
 @connectors_bp.route("/threads/<thread_id>/<connector_id>/import", methods=["POST"])

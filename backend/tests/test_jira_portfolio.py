@@ -69,6 +69,7 @@ def test_story_points_remain_unavailable_when_field_not_detected():
 
 def test_ai_prompt_payload_is_aggregate_only_and_respects_session_override(app, monkeypatch):
     from app.routes import ai_agent
+    from app import server_data_context
     snapshot = {
         "fetched_at": "2026-10-12T16:00:00Z",
         "stale": False,
@@ -106,11 +107,19 @@ def test_ai_prompt_payload_is_aggregate_only_and_respects_session_override(app, 
     for forbidden in ("SECRET-99", "Private Person", "Confidential acquisition", "Never send this", "secret.atlassian.net"):
         assert forbidden not in serialized
 
-    monkeypatch.setattr(ai_agent, "get_connector_settings", lambda *_: {"jira_data_enabled": True})
-    monkeypatch.setattr(portfolio, "refresh_portfolio", lambda *_: snapshot)
+    monkeypatch.setattr(server_data_context, "get_connector_settings", lambda *_: {
+        "jira_data_enabled": True,
+        "verification_results": {"data_context": {"status": "success"}},
+    })
+    monkeypatch.setattr(server_data_context, "record_connector_read_result", lambda *args, **kwargs: None)
+    monkeypatch.setattr(portfolio, "refresh_portfolio", lambda *_, **__: snapshot)
     assert ai_agent._jira_portfolio_prompt_suffix("user-1", []) == ""
-    included = ai_agent._jira_portfolio_prompt_suffix("user-1", ["jira_sync"])
-    assert "Jira computed portfolio metrics" in included
+    assert ai_agent._jira_portfolio_prompt_suffix("user-1", ["jira_sync"]) == ""
+    included = ai_agent._jira_portfolio_prompt_suffix(
+        "user-1", ["jira_sync"], authorized_project_id="thread-1",
+    )
+    assert "VERIFIED SERVER DATA: jira_sync" in included
+    assert '"project_count":1' in included
     assert "SECRET-99" not in included
     with app.test_request_context():
         provider_prompt = ai_agent._build_agent_system_prompt(
@@ -123,13 +132,19 @@ def test_ai_prompt_payload_is_aggregate_only_and_respects_session_override(app, 
             chat_history=[],
             readiness=None,
             data_context_connector_ids=["jira_sync"],
+            authorized_project_id="thread-1",
         )
-    assert "Jira computed portfolio metrics" in provider_prompt
+    assert "VERIFIED SERVER DATA: jira_sync" in provider_prompt
     for forbidden in ("SECRET-99", "Private Person", "Confidential acquisition", "Never send this", "secret.atlassian.net"):
         assert forbidden not in provider_prompt
 
-    monkeypatch.setattr(ai_agent, "get_connector_settings", lambda *_: {"jira_data_enabled": False})
-    assert ai_agent._jira_portfolio_prompt_suffix("user-1", ["jira_sync"]) == ""
+    monkeypatch.setattr(server_data_context, "get_connector_settings", lambda *_: {
+        "jira_data_enabled": False,
+        "verification_results": {"data_context": {"status": "success"}},
+    })
+    assert ai_agent._jira_portfolio_prompt_suffix(
+        "user-1", ["jira_sync"], authorized_project_id="thread-1",
+    ) == ""
 
 
 def test_refresh_scopes_projects_paginates_caches_and_emits_provenance(monkeypatch):

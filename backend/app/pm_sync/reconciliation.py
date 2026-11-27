@@ -120,13 +120,18 @@ def reconcile_binding(binding, trigger="sync_now"):
     plan, _ = get_plan(binding.user_id, binding.thread_id, binding.plan_key, binding=binding)
     provider = get_provider(binding.connector_id)
     config = provider.assert_connected(binding.user_id, binding.external_container_id)
-    ensure_start_date_field(binding, config)
+    if binding.connector_id == "jira_sync":
+        ensure_start_date_field(binding, config)
     tasks = {str(row.get("id")): row for row in (plan.get("tasks") or []) if isinstance(row, dict) and row.get("id")}
     all_links = PmSyncLink.query.filter_by(binding_id=binding.id).all()
     phase_result = {"created": 0, "updated": 0, "failed": 0, "errors": []}
-    task_parents = _sync_phases(
-        binding, plan, config, {(link.entity_type, link.jaspen_id): link for link in all_links}, phase_result,
-    )
+    task_parents = {}
+    if getattr(provider, "supports_phases", True):
+        task_parents = _sync_phases(
+            binding, plan, config,
+            {(link.entity_type, link.jaspen_id): link for link in all_links},
+            phase_result,
+        )
     linked_parent_ids = {
         *task_parents.values(),
         *(link.external_id for link in all_links
@@ -159,7 +164,9 @@ def reconcile_binding(binding, trigger="sync_now"):
             link.state = "missing_external"; link.last_error = None
             link.last_synced_at = datetime.utcnow(); result["deleted"] += 1
             if task:
-                task["pm_sync_state"] = {"state": "removed_in_jira", "external_id": link.external_id,
+                task["pm_sync_state"] = {"state": (
+                    "removed_in_smartsheet" if binding.connector_id == "smartsheet_sync" else "removed_in_jira"
+                ), "external_id": link.external_id,
                     "detected_at": datetime.utcnow().isoformat()}
                 changed = True
             continue
@@ -177,7 +184,9 @@ def reconcile_binding(binding, trigger="sync_now"):
                 link.last_error = None
             remote = provider.get_item(config, binding, link.external_id)
             if remote.get("deleted"):
-                task["pm_sync_state"] = {"state": "removed_in_jira", "external_id": link.external_id,
+                task["pm_sync_state"] = {"state": (
+                    "removed_in_smartsheet" if binding.connector_id == "smartsheet_sync" else "removed_in_jira"
+                ), "external_id": link.external_id,
                     "detected_at": datetime.utcnow().isoformat()}
                 link.state = "missing_external"; link.last_error = None
                 result["deleted"] += 1; changed = True
@@ -185,10 +194,12 @@ def reconcile_binding(binding, trigger="sync_now"):
             if remote.get("status_error"):
                 result["unknown_statuses"].append({"task_id": link.jaspen_id, "status": remote["status_error"]})
             expected_parent = task_parents.get(link.jaspen_id)
-            parent_repaired, effective_parent = ensure_task_parent(
-                config, binding, link.external_id, expected_parent,
-                current_parent=remote.get("parent_id"), linked_parent_ids=linked_parent_ids,
-            )
+            parent_repaired, effective_parent = False, None
+            if getattr(provider, "supports_parenting", True):
+                parent_repaired, effective_parent = ensure_task_parent(
+                    config, binding, link.external_id, expected_parent,
+                    current_parent=remote.get("parent_id"), linked_parent_ids=linked_parent_ids,
+                )
             if parent_repaired:
                 result["pushed"] += 1
             if effective_parent:
@@ -253,7 +264,7 @@ def reconcile_binding(binding, trigger="sync_now"):
                     )
                     result["pulled"] += 1
                     changed = True
-            elif local_owner != prior_local_owner and jira_adapter.mapped_owner_account_id(
+            elif binding.connector_id == "jira_sync" and local_owner != prior_local_owner and jira_adapter.mapped_owner_account_id(
                 binding, local_owner[0], local_owner[1]
             ):
                 outgoing["owner"], outgoing["owner_email"] = local_owner
@@ -287,7 +298,11 @@ def reconcile_binding(binding, trigger="sync_now"):
                     if not remote_changed_at or (last_synced_at and remote_changed_at <= last_synced_at):
                         conflict = {
                             "task_id": link.jaspen_id, "field": field, "jaspen": here, "external": there,
-                            "reason": "Jira returned an empty value without a verified post-sync clear; Jaspen value preserved.",
+                            "reason": (
+                                "Smartsheet returned an empty value without a verified post-sync clear; Jaspen value preserved."
+                                if binding.connector_id == "smartsheet_sync"
+                                else "Jira returned an empty value without a verified post-sync clear; Jaspen value preserved."
+                            ),
                         }
                         result["conflicts"].append(conflict); task_conflicts.append(conflict)
                         continue
@@ -323,9 +338,12 @@ def reconcile_binding(binding, trigger="sync_now"):
                     next_base["owner"], next_base["owner_email"] = local_owner
                     synced_fields.update({"owner", "owner_email"})
                 else:
-                    # Retain Jira's actual provider-side default separately
-                    # from the Jaspen owner that remains authoritative.
-                    next_base["owner"], next_base["owner_email"] = remote_owner
+                    # Retain provider state separately while the Jaspen owner
+                    # remains authoritative and human-owned.
+                    if binding.connector_id == "jira_sync":
+                        next_base["owner"], next_base["owner_email"] = remote_owner
+                    else:
+                        next_base["owner"], next_base["owner_email"] = local_owner
                     synced_fields.discard("owner")
                     synced_fields.discard("owner_email")
                 still_preserved = []
@@ -348,7 +366,9 @@ def reconcile_binding(binding, trigger="sync_now"):
             if binding.connector_id == "jira_sync" and jira_adapter.is_missing_issue_error(exc):
                 link.state = "missing_external"; link.last_error = None
                 link.last_synced_at = datetime.utcnow()
-                task["pm_sync_state"] = {"state": "removed_in_jira", "external_id": link.external_id,
+                task["pm_sync_state"] = {"state": (
+                    "removed_in_smartsheet" if binding.connector_id == "smartsheet_sync" else "removed_in_jira"
+                ), "external_id": link.external_id,
                     "detected_at": datetime.utcnow().isoformat()}
                 result["deleted"] += 1; changed = True
                 continue
