@@ -51,7 +51,6 @@ export default function YouTubeGiveawayPage() {
         <section className="giveaway-gift" aria-labelledby="featured-gift">
           <div className="giveaway-section-heading">
             <h2 id="featured-gift" tabIndex={-1}>Inside the gift box</h2>
-            {!prizesConfirmed && <p>We’ll update this list as items are added.</p>}
           </div>
           <ul className="giveaway-prizes">
             {prizes.map(({ name, description, icon }, index) => {

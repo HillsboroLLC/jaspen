@@ -8,7 +8,7 @@ import { formatGiveawayDate, formatPrizeValue, giveawayCampaign, giveawayContact
 
 const youtubeGuidelines = 'https://support.google.com/youtube/answer/9288567';
 
-function SponsorContact({ approved }) {
+function SponsorContact() {
   return (
     <>
       <p>Hillsboro Row LLC, doing business as JASPEN</p>
@@ -18,12 +18,11 @@ function SponsorContact({ approved }) {
         Raleigh, NC 27609<br />
         <a href={`mailto:${giveawayContact}`}>{giveawayContact}</a>
       </address>
-      {!approved && <p>Use of the registered agent address for giveaway correspondence is pending sponsor confirmation and legal review.</p>}
     </>
   );
 }
 
-function PolicyPage({ title, description, path, approved, children }) {
+function PolicyPage({ title, description, path, children }) {
   return (
     <GiveawayLayout>
       <Seo title={title} description={description} canonicalPath={path} noindex />
@@ -33,7 +32,6 @@ function PolicyPage({ title, description, path, approved, children }) {
           Back to the giveaway
         </Link>
         <header className="giveaway-policy-heading">
-          {!approved && <span className="giveaway-status">Development draft</span>}
           <h1>{title}</h1>
           <p>{description}</p>
         </header>
@@ -51,18 +49,16 @@ function EntryDate({ date }) {
 export function GiveawayRulesPage() {
   const status = useGiveawayStatus();
   const prizes = status.prizeItems ?? giveawayCampaign.prizes;
-  const approved = Boolean(status.rulesVersion);
 
   return (
     <PolicyPage
       title="Official Rules"
-      description={`JASPEN YouTube giveaway celebrating ${giveawayCampaign.milestone} subscribers.${approved ? '' : ' Final approval is required before entries open.'}`}
-      approved={approved}
+      description={`JASPEN YouTube giveaway celebrating ${giveawayCampaign.milestone} subscribers.`}
       path={giveawayCampaign.rulesUrl}
     >
       <section>
         <h2>Sponsor and contact</h2>
-        <SponsorContact approved={approved} />
+        <SponsorContact />
         {status.effectiveAt && <p>Effective date · <EntryDate date={status.effectiveAt} /></p>}
       </section>
       <section>
@@ -90,7 +86,7 @@ export function GiveawayRulesPage() {
       </section>
       <section>
         <h2>Prize and approximate retail value</h2>
-        <p>One winner will receive one complete JASPEN gift package. {status.prizeItems ? 'The package includes the following items.' : 'The proposed items are listed below. We’ll update the list as items are added.'}</p>
+        <p>One winner will receive a complete JASPEN gift package, including the items below.</p>
         <ul>{prizes.map(({ name, description }) => <li key={name}>{name} · {description}</li>)}</ul>
         <p>Approximate retail value · {formatPrizeValue(status.prizeValueCents) ?? 'TBD'}</p>
         <p>The prize has no cash alternative and is nontransferable except as necessary and permitted by law. JASPEN may substitute an unavailable item with an item of equal or greater value. The winner is responsible for applicable taxes.</p>
@@ -131,18 +127,16 @@ export function GiveawayRulesPage() {
 
 export function GiveawayPrivacyPage() {
   const status = useGiveawayStatus();
-  const approved = Boolean(status.privacyVersion);
 
   return (
     <PolicyPage
       title="Giveaway Privacy Notice"
-      description={`How JASPEN handles information for the ${giveawayCampaign.milestone}-subscriber YouTube giveaway.${approved ? '' : ' Final approval is required before entries open.'}`}
-      approved={approved}
+      description={`How JASPEN handles information for the ${giveawayCampaign.milestone}-subscriber YouTube giveaway.`}
       path={giveawayCampaign.privacyUrl}
     >
       <section>
         <h2>Responsible organization</h2>
-        <SponsorContact approved={approved} />
+        <SponsorContact />
       </section>
       <section>
         <h2>Information we collect and why</h2>
@@ -156,13 +150,13 @@ export function GiveawayPrivacyPage() {
       </section>
       <section>
         <h2>Service providers and security</h2>
-        <p>{status.disclosures?.serviceProviders ?? 'Our giveaway uses JASPEN’s existing hosting, database and rate-limiting infrastructure and transactional SMTP email delivery. Fulfillment providers may receive the winner’s delivery information as needed to ship the prize. The production vendors and processor disclosures will be confirmed before entries open.'}</p>
+        <p>{status.disclosures?.serviceProviders ?? 'Our giveaway uses JASPEN’s existing hosting, database and rate-limiting infrastructure and transactional SMTP email delivery. Fulfillment providers may receive the winner’s delivery information as needed to ship the prize.'}</p>
         <p>We use access controls, encrypted transmission and storage of name, email, and shipping information, abuse controls, and an audit trail for administrative actions.</p>
       </section>
       <section>
         <h2>Retention and deletion</h2>
         <p>We delete unsuccessful entrants’ personal entry information from operational systems within 90 days after entries close, unless a legal obligation requires longer retention. We retain winner information only as long as reasonably necessary to fulfill the prize and satisfy required records, tax, and legal obligations. After operational deletion, we keep only the minimum evidence needed for compliance and audit.</p>
-        <p>{status.disclosures?.backupRetention ?? 'Deleted records can remain in restricted backups until those backups expire. The backup retention schedule and the process for reapplying deletions after a restore will be confirmed before entries open.'}</p>
+        <p>{status.disclosures?.backupRetention ?? 'Deleted records can remain in restricted backups until those backups expire.'}</p>
       </section>
       <section>
         <h2>Privacy requests and children’s privacy</h2>

@@ -181,11 +181,6 @@
   font-size: clamp(2rem, 4.3vw, 3.25rem);
 }
 
-.giveaway-section-heading p {
-  margin-top: var(--space-3);
-  color: var(--giveaway-muted);
-}
-
 .giveaway-prizes {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
