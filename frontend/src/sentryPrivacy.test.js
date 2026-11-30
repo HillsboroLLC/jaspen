@@ -65,3 +65,10 @@ test('breadcrumb scrubber drops console and fetch bodies but keeps useful metada
     data: { method: 'POST', status_code: 500, url: `https://jaspen.ai/s/${REDACTED}` },
   }));
 });
+
+it('redacts giveaway verification fragments from telemetry URLs', () => {
+  const raw = 'https://example.org/youtube/giveaway/verify#token=fake-one-time-token';
+  const event = scrubSentryEvent({ request: { url: raw, data: { token: 'fake-one-time-token' } } });
+  expect(JSON.stringify(event)).not.toContain('fake-one-time-token');
+  expect(event.request.url).toContain('[REDACTED]');
+});

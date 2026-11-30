@@ -45,6 +45,20 @@
           "value": "no-referrer"
         }
       ]
+    },
+    {
+      "source": "/youtube/giveaway/verify",
+      "headers": [
+        { "key": "Cache-Control", "value": "no-store" },
+        { "key": "Referrer-Policy", "value": "no-referrer" },
+        { "key": "X-Robots-Tag", "value": "noindex, nofollow, noarchive" }
+      ]
     }
+  ],
+  "rewrites": [
+    { "source": "/youtube/giveaway", "destination": "/index.html" },
+    { "source": "/youtube/giveaway/rules", "destination": "/index.html" },
+    { "source": "/youtube/giveaway/privacy", "destination": "/index.html" },
+    { "source": "/youtube/giveaway/verify", "destination": "/index.html" }
   ]
 }

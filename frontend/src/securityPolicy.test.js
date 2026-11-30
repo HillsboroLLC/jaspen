@@ -43,3 +43,14 @@ describe('production browser security policy', () => {
     expect(frameSrc).toContain('https://*.adtrafficquality.google');
   });
 });
+
+test('giveaway routes load directly and verification is neither cached nor indexed', () => {
+  const routes = ['/youtube/giveaway', '/youtube/giveaway/rules', '/youtube/giveaway/privacy', '/youtube/giveaway/verify'];
+  routes.forEach(source => expect(vercelConfig.rewrites).toContainEqual({ source, destination: '/index.html' }));
+  const verify = vercelConfig.headers.find(rule => rule.source === routes[3]);
+  expect(verify.headers).toEqual(expect.arrayContaining([
+    { key: 'Cache-Control', value: 'no-store' },
+    { key: 'Referrer-Policy', value: 'no-referrer' },
+    { key: 'X-Robots-Tag', value: 'noindex, nofollow, noarchive' },
+  ]));
+});

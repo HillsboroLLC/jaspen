@@ -1,5 +1,6 @@
 const REDACTED = '[REDACTED]';
 const SHARE_PATH = /(\/(?:s|api\/v1\/shares\/(?:public|manage))\/)[^/?#\s]+/gi;
+const GIVEAWAY_VERIFY_FRAGMENT = /(\/youtube\/giveaway\/verify(?:\?[^#\s]*)?#)[^\s]+/gi;
 const CREDENTIAL_PATTERNS = [
   /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi,
   /\beyJ[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{12,}\b/g,
@@ -7,7 +8,9 @@ const CREDENTIAL_PATTERNS = [
 ];
 
 export function redactSentryText(value) {
-  let text = String(value || '').replace(SHARE_PATH, `$1${REDACTED}`);
+  let text = String(value || '')
+    .replace(SHARE_PATH, `$1${REDACTED}`)
+    .replace(GIVEAWAY_VERIFY_FRAGMENT, `$1${REDACTED}`);
   CREDENTIAL_PATTERNS.forEach((pattern) => {
     text = text.replace(pattern, REDACTED);
   });

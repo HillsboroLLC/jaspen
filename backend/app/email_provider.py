@@ -38,6 +38,7 @@ class TransactionalEmailProvider:
         text_body,
         html_body,
         attachments=(),
+        reply_to=None,
     ):
         configured_sender = current_app.config.get("MAIL_DEFAULT_SENDER")
         sender_name = str(current_app.config.get("DECISION_ASSET_EMAIL_SENDER_NAME") or "Jaspen").strip()
@@ -49,7 +50,7 @@ class TransactionalEmailProvider:
             subject=subject,
             recipients=[recipient],
             sender=formataddr((sender_name, sender_address)),
-            reply_to=current_app.config.get("DECISION_ASSET_EMAIL_REPLY_TO") or None,
+            reply_to=reply_to or current_app.config.get("DECISION_ASSET_EMAIL_REPLY_TO") or None,
         )
         message.body = text_body
         message.html = html_body

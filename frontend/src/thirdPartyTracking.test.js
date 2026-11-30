@@ -73,3 +73,8 @@ test('index.html no longer loads trackers on every route', () => {
   expect(html).not.toMatch(/<script[^>]+adsbygoogle/);
   expect(html).not.toMatch(/gtag\('config'/);
 });
+
+test.each(['/youtube/giveaway', '/youtube/giveaway/verify', '/youtube/giveaway/rules', '/youtube/giveaway/privacy'])(
+  'does not load trackers on %s',
+  (path) => expect(trackingPolicy(path)).toEqual({ analytics: false, ads: false }),
+);
