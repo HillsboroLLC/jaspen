@@ -43,6 +43,12 @@ it('keeps the disabled form in the hero before the gift link and accepts no data
   expect(within(entryCard).getByText('Entry dates will be announced after JASPEN reaches 500 YouTube subscribers.')).toBeInTheDocument();
   expect(within(form).getByLabelText('Name')).toBeDisabled();
   expect(within(form).getByLabelText('Email address')).toBeDisabled();
+  expect(within(form).getByLabelText('State or jurisdiction of residence')).toBeDisabled();
+  const eligibility = within(form).getByRole('checkbox', { name: /18 or older, a legal resident of one of the 50 United States or Washington, D.C./ });
+  expect(eligibility).toBeDisabled();
+  expect(eligibility).toHaveAccessibleDescription(/employees and officers.*immediate households are ineligible/);
+  expect(within(form).getByRole('checkbox', { name: 'I accept the Official Rules.' })).toBeDisabled();
+  expect(within(form).getByRole('checkbox', { name: 'I acknowledge the Giveaway Privacy Notice.' })).toBeDisabled();
   expect(within(form).getByRole('button', { name: 'Enter the giveaway' })).toBeDisabled();
   expect(new FormData(form).entries().next().done).toBe(true);
   expect(fireEvent.submit(form)).toBe(false);

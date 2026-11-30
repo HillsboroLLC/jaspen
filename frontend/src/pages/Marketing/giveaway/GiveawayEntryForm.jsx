@@ -88,21 +88,23 @@ export default function GiveawayEntryForm({ status }) {
           <fieldset disabled={!isOpen || submitting} className="giveaway-entry-fields">
             <label>Name <input name="name" type="text" maxLength={120} autoComplete="name" required /></label>
             <label>Email address <input name="email" type="email" maxLength={254} autoComplete="email" required /></label>
-            {isOpen && (
-              <>
-                <label className="giveaway-entry-wide">
-                  State or jurisdiction of residence
-                  <select name="residence" defaultValue="" autoComplete="address-level1" required>
-                    <option value="">Select your state or D.C.</option>
-                    {residenceOptions.map(({ code, name }) => <option key={code} value={code}>{name}</option>)}
-                  </select>
-                </label>
-                <label className="giveaway-checkbox"><input name="ageEligible" type="checkbox" required /> I am 18 or older and meet the eligibility requirements.</label>
-                <label className="giveaway-checkbox"><input name="acceptRules" type="checkbox" required /> I accept the Official Rules.</label>
-                <label className="giveaway-checkbox"><input name="acknowledgePrivacy" type="checkbox" required /> I acknowledge the Giveaway Privacy Notice.</label>
-                <div hidden><label>Leave blank <input name="website" type="text" tabIndex={-1} autoComplete="off" /></label></div>
-              </>
-            )}
+            <label className="giveaway-entry-wide">
+              State or jurisdiction of residence
+              <select name="residence" defaultValue="" autoComplete="address-level1" required>
+                <option value="">Select your state or D.C.</option>
+                {residenceOptions.map(({ code, name }) => <option key={code} value={code}>{name}</option>)}
+              </select>
+            </label>
+            <label className="giveaway-checkbox">
+              <input name="ageEligible" type="checkbox" aria-describedby="giveaway-eligibility-exclusions" required />
+              I am 18 or older, a legal resident of one of the 50 United States or Washington, D.C., and eligible under the Official Rules.
+            </label>
+            <p id="giveaway-eligibility-exclusions" className="giveaway-entry-wide">
+              The sponsor’s employees and officers, people administering the giveaway, and members of their immediate households are ineligible.
+            </p>
+            <label className="giveaway-checkbox"><input name="acceptRules" type="checkbox" required /> I accept the Official Rules.</label>
+            <label className="giveaway-checkbox"><input name="acknowledgePrivacy" type="checkbox" required /> I acknowledge the Giveaway Privacy Notice.</label>
+            {isOpen && <div hidden><label>Leave blank <input name="website" type="text" tabIndex={-1} autoComplete="off" /></label></div>}
             <button type="submit">{submitting ? 'Please wait…' : 'Enter the giveaway'}</button>
           </fieldset>
         </form>
