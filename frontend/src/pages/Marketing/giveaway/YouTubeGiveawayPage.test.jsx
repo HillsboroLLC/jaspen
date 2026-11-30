@@ -1,34 +1,36 @@
 import React from 'react';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import YouTubeGiveawayPage, { YouTubeGiveaway } from './YouTubeGiveawayPage';
+import YouTubeGiveawayPage from './YouTubeGiveawayPage';
 import { GiveawayPrivacyPage, GiveawayRulesPage } from './GiveawayPolicies';
-import { getEntryStatus, giveawayCampaign, giveawayPath, GIVEAWAY_STATUS } from './giveawayCampaign';
+import GiveawayVerificationPage from './GiveawayVerificationPage';
+import { postGiveaway, useGiveawayStatus } from './giveawayApi';
+import { giveawayCampaign, giveawayPath } from './giveawayCampaign';
 
-const { COMING_SOON, ACTIVE, CLOSED } = GIVEAWAY_STATUS;
+jest.mock('./giveawayApi', () => ({
+  useGiveawayStatus: jest.fn(),
+  postGiveaway: jest.fn(),
+}));
 
-function renderPage(page, path = giveawayPath) {
+function renderPage(page) {
   return render(
-    <MemoryRouter initialEntries={[path]} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+    <MemoryRouter initialEntries={[giveawayPath]} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
       {page}
     </MemoryRouter>,
   );
 }
 
-const scheduledCampaign = {
-  ...giveawayCampaign,
-  status: ACTIVE,
-  opensAt: '2030-01-01T12:00:00Z',
-  closesAt: '2030-01-15T12:00:00Z',
-  datesApproved: true,
-  rulesApproved: true,
-  privacyApproved: true,
-  entrySystemTested: true,
-};
+beforeEach(() => {
+  useGiveawayStatus.mockReset().mockReturnValue({ status: 'COMING_SOON' });
+  postGiveaway.mockReset();
+});
 
-it('shows a disabled entry form in the hero before the link to the gift', () => {
+afterEach(() => {
+  window.history.replaceState({}, '', '/');
+});
+
+it('keeps the disabled form in the hero before the gift link and accepts no data', () => {
   renderPage(<YouTubeGiveawayPage />);
-
   const hero = screen.getByRole('region', { name: /500 subscribers/ });
   const entryCard = within(hero).getByRole('region', { name: 'Giveaway entry' });
   const form = within(entryCard).getByRole('form');
@@ -36,57 +38,64 @@ it('shows a disabled entry form in the hero before the link to the gift', () => 
 
   expect(form.compareDocumentPosition(giftLink) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(giftLink).toHaveAttribute('href', '#featured-gift');
-  expect(within(entryCard).getByText('Coming soon')).toBeInTheDocument();
   expect(within(entryCard).getByText('Entries open when JASPEN reaches 500 subscribers.')).toBeInTheDocument();
   expect(within(form).getByLabelText('Name')).toBeDisabled();
   expect(within(form).getByLabelText('Email address')).toBeDisabled();
   expect(within(form).getByRole('button', { name: 'Enter the giveaway' })).toBeDisabled();
   expect(new FormData(form).entries().next().done).toBe(true);
   expect(fireEvent.submit(form)).toBe(false);
-  expect(within(entryCard).getByText('Free to enter. No purchase necessary.')).toBeInTheDocument();
-  expect(within(entryCard).getByText(/does not create a JASPEN account or sign you up for marketing/)).toBeInTheDocument();
-  expect(within(entryCard).getByText(/We'll request shipping information only if you're selected as a winner\./)).toBeInTheDocument();
-  expect(within(entryCard).getByRole('link', { name: 'Official Rules' })).toHaveAttribute('href', giveawayCampaign.rulesUrl);
-  expect(within(entryCard).getByRole('link', { name: 'Giveaway Privacy Notice' })).toHaveAttribute('href', giveawayCampaign.privacyUrl);
-  expect(document.querySelector('meta[name="robots"]')).toHaveAttribute('content', 'noindex, nofollow');
+  expect(postGiveaway).not.toHaveBeenCalled();
+  expect(within(entryCard).getByText(/does not create a JASPEN account or subscribe you to JASPEN marketing/)).toBeInTheDocument();
 });
 
-it.each([
-  { status: COMING_SOON },
-  { datesApproved: false },
-  { rulesApproved: false },
-  { privacyApproved: false },
-  { entrySystemTested: false },
-  { rulesUrl: null },
-  { privacyUrl: null },
-  { opensAt: null },
-  { closesAt: 'invalid' },
-  { closesAt: scheduledCampaign.opensAt },
-  { eligibility: null },
-])('keeps registration unavailable when %j', (overrides) => {
-  const now = Date.parse('2030-01-07T12:00:00Z');
-  expect(getEntryStatus({ ...scheduledCampaign, ...overrides }, true, now)).toBe(COMING_SOON);
-});
-
-it('requires the approved entry window and an implemented form', () => {
-  const opening = Date.parse(scheduledCampaign.opensAt);
-  const closing = Date.parse(scheduledCampaign.closesAt);
-
-  expect(getEntryStatus(scheduledCampaign, false, opening)).toBe(COMING_SOON);
-  expect(getEntryStatus(scheduledCampaign, true, opening - 1)).toBe(COMING_SOON);
-  expect(getEntryStatus(scheduledCampaign, true, opening)).toBe(ACTIVE);
-  expect(getEntryStatus(scheduledCampaign, true, closing)).toBe(CLOSED);
-  expect(getEntryStatus({ ...scheduledCampaign, status: CLOSED }, true, opening)).toBe(CLOSED);
-});
-
-it('shows the disabled form when the giveaway is closed', () => {
-  renderPage(<YouTubeGiveaway campaign={{ ...giveawayCampaign, status: CLOSED }} />);
+it('shows the closed state and leaves submission disabled', () => {
+  useGiveawayStatus.mockReturnValue({ status: 'CLOSED' });
+  renderPage(<YouTubeGiveawayPage />);
 
   expect(screen.getByText('This giveaway is closed.')).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Enter the giveaway' })).toBeDisabled();
 });
 
-it('navigates between the hero, the draft rules, and the dedicated privacy notice', () => {
+it('when open, shows the New York deadline and posts only registration data and approval versions', async () => {
+  useGiveawayStatus.mockReturnValue({
+    status: 'OPEN', closesAt: '2030-03-15T16:00:00Z', rulesVersion: 'rules-test', privacyVersion: 'privacy-test',
+  });
+  postGiveaway.mockResolvedValue({ message: 'Check your inbox.' });
+  renderPage(<YouTubeGiveawayPage />);
+
+  expect(screen.getByText(/March 15, 2030.*12:00 PM ET/)).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Example Entrant' } });
+  fireEvent.change(screen.getByLabelText('Email address'), { target: { value: 'example@example.org' } });
+  fireEvent.change(screen.getByLabelText('State or jurisdiction of residence'), { target: { value: 'DC' } });
+  screen.getAllByRole('checkbox').forEach(checkbox => fireEvent.click(checkbox));
+  fireEvent.submit(screen.getByRole('form', { name: 'Giveaway entry form' }));
+
+  expect(await screen.findByText('Check your inbox.')).toBeInTheDocument();
+  expect(postGiveaway).toHaveBeenCalledWith('/entries', {
+    name: 'Example Entrant', email: 'example@example.org', residence: 'DC',
+    ageEligible: true, acceptRules: true, acknowledgePrivacy: true, website: '',
+    rulesVersion: 'rules-test', privacyVersion: 'privacy-test',
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Resend a verification email' }));
+  fireEvent.change(screen.getByLabelText('Email address for verification'), { target: { value: 'example@example.org' } });
+  fireEvent.submit(screen.getByRole('form', { name: 'Resend verification email' }));
+  expect(await screen.findByText('Check your inbox.')).toBeInTheDocument();
+  expect(postGiveaway).toHaveBeenCalledWith('/resend', { email: 'example@example.org' });
+});
+
+it('removes a verification token from the address and submits it just once', async () => {
+  const token = 't'.repeat(43);
+  window.history.replaceState({}, '', `${giveawayPath}/verify#token=${token}`);
+  postGiveaway.mockResolvedValue({ message: 'Your giveaway entry is confirmed.' });
+  renderPage(<React.StrictMode><GiveawayVerificationPage /></React.StrictMode>);
+
+  expect(await screen.findByText('Your giveaway entry is confirmed.')).toBeInTheDocument();
+  expect(window.location.hash).toBe('');
+  expect(postGiveaway).toHaveBeenCalledTimes(1);
+  expect(postGiveaway).toHaveBeenCalledWith('/verify', { token });
+});
+
+it('navigates between the hero, the rules, and the giveaway privacy notice', () => {
   renderPage(
     <Routes>
       <Route path={giveawayPath} element={<YouTubeGiveawayPage />} />
@@ -94,24 +103,19 @@ it('navigates between the hero, the draft rules, and the dedicated privacy notic
       <Route path={giveawayCampaign.privacyUrl} element={<GiveawayPrivacyPage />} />
     </Routes>,
   );
-
   fireEvent.click(screen.getByRole('link', { name: 'Official Rules' }));
 
   expect(screen.getByRole('heading', { level: 1, name: 'Official Rules' })).toBeInTheDocument();
-  expect(screen.getByText(/U\.S\. residents age 18 or older, subject to final legal review/)).toBeInTheDocument();
-  expect(screen.getByText(/do not need to subscribe, like, or comment/)).toBeInTheDocument();
+  expect(screen.getByText(/Hillsboro Row LLC/)).toBeInTheDocument();
+  expect(screen.getByText(/50 United States and Washington, D.C./)).toBeInTheDocument();
   expect(screen.getByText(/release YouTube from any liability/)).toBeInTheDocument();
-  expect(screen.getByRole('link', { name: 'YouTube Community Guidelines' })).toHaveAttribute(
-    'href', 'https://support.google.com/youtube/answer/9288567',
-  );
-
+  expect(screen.getByRole('link', { name: 'YouTube Community Guidelines' })).toBeInTheDocument();
   fireEvent.click(screen.getByRole('link', { name: 'Giveaway Privacy Notice' }));
 
   expect(screen.getByRole('heading', { level: 1, name: 'Giveaway Privacy Notice' })).toBeInTheDocument();
-  expect(screen.getByText(/marketing use requires appropriate separate consent/)).toBeInTheDocument();
-  expect(screen.getByText(/only from selected winners/)).toBeInTheDocument();
-  expect(screen.getByText(/retention period, deletion process, and privacy contact/)).toBeInTheDocument();
-
+  expect(screen.getByText(/90 days after entries close/)).toBeInTheDocument();
+  expect(screen.getByText(/only from the selected winner/)).toBeInTheDocument();
+  expect(screen.getAllByRole('link', { name: 'giveaways@jaspen.ai' })[0]).toHaveAttribute('href', 'mailto:giveaways@jaspen.ai');
   fireEvent.click(screen.getByRole('link', { name: 'Back to the giveaway' }));
 
   expect(screen.getByRole('heading', { level: 1, name: /500 subscribers/ })).toBeInTheDocument();

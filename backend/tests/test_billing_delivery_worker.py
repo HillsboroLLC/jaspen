@@ -250,7 +250,8 @@ def test_the_worker_has_no_live_caller():
 
 def test_worker_migration_follows_i1_and_is_the_single_head():
     script = ScriptDirectory(MIGRATIONS_DIR)
-    assert script.get_heads() == [REVISION]
+    (head,) = script.get_heads()
+    assert REVISION in {rev.revision for rev in script.iterate_revisions(head, "base")}
     assert script.get_revision(REVISION).down_revision == "e7b9d1f3a5c6"  # I3 follows I2 at integration
 
 

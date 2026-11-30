@@ -2,42 +2,29 @@ import bottleReference from './bottle-reference.jpg';
 
 export const giveawayPath = '/youtube/giveaway';
 
-export const GIVEAWAY_STATUS = {
-  COMING_SOON: 'coming-soon',
-  ACTIVE: 'active',
-  CLOSED: 'closed',
-};
+export const giveawaySlug = 'youtube-500';
+export const giveawayContact = 'giveaways@jaspen.ai';
 
-export function getEntryStatus(campaign, hasEntryForm, now = Date.now()) {
-  const { COMING_SOON, ACTIVE, CLOSED } = GIVEAWAY_STATUS;
-  if (campaign.status === CLOSED) return CLOSED;
+const dateFormat = new Intl.DateTimeFormat('en-US', {
+  dateStyle: 'long',
+  timeStyle: 'short',
+  timeZone: 'America/New_York',
+});
 
-  const opensAt = Date.parse(campaign.opensAt);
-  const closesAt = Date.parse(campaign.closesAt);
-  const ready = campaign.status === ACTIVE && hasEntryForm
-    && campaign.rulesUrl && campaign.rulesApproved
-    && campaign.privacyUrl && campaign.privacyApproved
-    && campaign.datesApproved && campaign.entrySystemTested && campaign.eligibility
-    && opensAt < closesAt;
+export function formatGiveawayDate(value) {
+  return Number.isFinite(Date.parse(value)) ? `${dateFormat.format(new Date(value))} ET` : null;
+}
 
-  if (!ready || now < opensAt) return COMING_SOON;
-  return now < closesAt ? ACTIVE : CLOSED;
+export function formatPrizeValue(cents) {
+  return Number.isInteger(cents)
+    ? new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(cents / 100)
+    : null;
 }
 
 export const giveawayCampaign = {
   milestone: 500,
   name: 'YouTube giveaway',
   description: 'Thank you for being part of the Jaspen YouTube community. We’re putting together a special gift to celebrate our first subscriber milestone.',
-  status: GIVEAWAY_STATUS.COMING_SOON,
-  opensAt: null,
-  closesAt: null,
-  datesApproved: false,
-  rulesApproved: false,
-  privacyApproved: false,
-  entrySystemTested: false,
-  eligibility: 'U.S. residents age 18 or older',
-  retailValue: null,
-  prizesConfirmed: false,
   rulesUrl: `${giveawayPath}/rules`,
   privacyUrl: `${giveawayPath}/privacy`,
   giftImage: {

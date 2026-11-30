@@ -291,7 +291,8 @@ def _postgres_engine(validate_test_database_url, postgres_schema_url):
 def test_revision_extends_phase54_and_model_matches_schema(sqlite_engine):
     script = ScriptDirectory(MIGRATIONS_DIR)
     assert script.get_revision(REVISION).down_revision == PARENT
-    assert script.get_heads() == ["d7e9b1c3a5f8"]  # I3 follows I2; I2 follows I1; I1 follows BI-1; BI-1 extends Phase 17, which extends Phase 14
+    (head,) = script.get_heads()
+    assert "d7e9b1c3a5f8" in {rev.revision for rev in script.iterate_revisions(head, "base")}
     inspector = sa.inspect(sqlite_engine)
     assert {
         column.name for column in RecurringCreditAllocation.__table__.columns

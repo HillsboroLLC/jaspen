@@ -571,6 +571,14 @@ def create_app():
             )
         return resp
 
+    app.config.update(
+        GIVEAWAY_ENABLED=_as_bool(os.getenv('GIVEAWAY_ENABLED'), default=False),
+        GIVEAWAY_MAIL_ENABLED=_as_bool(os.getenv('GIVEAWAY_MAIL_ENABLED'), default=False),
+        GIVEAWAY_ENCRYPTION_KEY=os.getenv('GIVEAWAY_ENCRYPTION_KEY', ''),
+        GIVEAWAY_FRONTEND_ORIGIN=os.getenv('GIVEAWAY_FRONTEND_ORIGIN', ''),
+        GIVEAWAY_TRUSTED_PROXY=os.getenv('GIVEAWAY_TRUSTED_PROXY', ''),
+    )
+
     # —— Register blueprints —— #
     from .routes.auth      import auth_bp
     from .routes.admin     import admin_bp
@@ -592,6 +600,9 @@ def create_app():
     from .routes.public_intake import public_intake_bp
     from .routes.leads import leads_bp
     from .routes.promotions import promotions_bp
+    from .routes.giveaways import giveaways_bp
+    from .routes.giveaway_admin import giveaway_admin_bp
+    from .giveaway_cli import register_giveaway_cli
     from .routes.decision_records import decision_records_bp
     from .routes.decision_impact import decision_impact_bp
     from .routes.decision_profile import decision_profile_bp
@@ -627,6 +638,9 @@ def create_app():
     app.register_blueprint(public_intake_bp, url_prefix='/api/v1/public/intake')
     app.register_blueprint(leads_bp, url_prefix='/api/v1/public')
     app.register_blueprint(promotions_bp, url_prefix='/api/v1/public/promotions')
+    app.register_blueprint(giveaways_bp, url_prefix='/api/v1/public/giveaways')
+    app.register_blueprint(giveaway_admin_bp, url_prefix='/api/v1/admin/giveaways')
+    register_giveaway_cli(app)
     app.register_blueprint(decision_records_bp, url_prefix='/api/v1/decision-records')
     app.register_blueprint(decision_impact_bp, url_prefix='/api/v1/decision-impact')
     app.register_blueprint(decision_profile_bp, url_prefix='/api/v1/decision-profile')

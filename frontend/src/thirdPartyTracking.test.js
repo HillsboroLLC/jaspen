@@ -110,3 +110,8 @@ describe('staging loads no analytics or ads', () => {
     expect(STAGING_HOST_PATTERN.source).toBe(stagingRule.has[0].value);
   });
 });
+
+test.each(['/youtube/giveaway', '/youtube/giveaway/verify', '/youtube/giveaway/rules', '/youtube/giveaway/privacy'])(
+  'does not load trackers on %s',
+  (path) => expect(trackingPolicy(path)).toEqual({ analytics: false, ads: false }),
+);
