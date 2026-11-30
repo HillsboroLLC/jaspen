@@ -2,57 +2,72 @@ import React from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowDown, CalendarDays, Package, PenLine, Milk } from 'lucide-react';
 import Seo from '../../../shared/components/Seo';
-import { giveawayCampaign, giveawayPath } from './giveawayCampaign';
-import '../MarketingPages.css';
-import './YouTubeGiveawayPage.css';
+import GiveawayLayout from './GiveawayLayout';
+import { getEntryStatus, giveawayCampaign, giveawayPath, GIVEAWAY_STATUS } from './giveawayCampaign';
 
 const prizeIcons = { bottle: Milk, calendar: CalendarDays, pen: PenLine, box: Package };
 
-const entryStatus = {
-  'coming-soon': {
-    label: 'Coming soon',
-    detail: 'Entries aren’t open yet.',
-  },
-  active: {
-    label: 'Open for entries',
-    detail: 'Enter below for a chance to win.',
-  },
-  closed: {
-    label: 'Closed',
-    detail: 'This giveaway is closed.',
-  },
+const entryStatusLabels = {
+  [GIVEAWAY_STATUS.COMING_SOON]: 'Coming soon',
+  [GIVEAWAY_STATUS.ACTIVE]: 'Open for entries',
+  [GIVEAWAY_STATUS.CLOSED]: 'Closed',
 };
 
-function PolicyLink({ href, children }) {
-  return href ? <a href={href}>{children}</a> : <span>{children} to be announced</span>;
+function GiveawayEntryCard({ campaign, milestone, status, EntryForm }) {
+  const canEnter = status === GIVEAWAY_STATUS.ACTIVE;
+
+  return (
+    <section className="giveaway-entry-details" aria-labelledby="giveaway-entry-heading">
+      <div className="giveaway-entry-heading">
+        <h2 id="giveaway-entry-heading">Giveaway entry</h2>
+        <span className="giveaway-status">{entryStatusLabels[status]}</span>
+      </div>
+      {status === GIVEAWAY_STATUS.COMING_SOON && (
+        <p className="giveaway-opening">Entries open when JASPEN reaches {milestone} subscribers.</p>
+      )}
+      {status === GIVEAWAY_STATUS.CLOSED && <p>This giveaway is closed.</p>}
+      {canEnter ? <EntryForm campaign={campaign} /> : (
+        <form
+          aria-label="Giveaway entry form"
+          onSubmit={(event) => event.preventDefault()}
+        >
+          <fieldset disabled className="giveaway-entry-fields">
+            <label>
+              Name
+              <input type="text" />
+            </label>
+            <label>
+              Email address
+              <input type="email" />
+            </label>
+            <button type="submit">Enter the giveaway</button>
+          </fieldset>
+        </form>
+      )}
+      <p>Free to enter. No purchase necessary.</p>
+      <p>Entering does not create a JASPEN account or sign you up for marketing. We'll request shipping information only if you're selected as a winner.</p>
+      <ul className="giveaway-policies">
+        {campaign.rulesUrl && <li><Link to={campaign.rulesUrl}>Official Rules</Link></li>}
+        {campaign.privacyUrl && <li><Link to={campaign.privacyUrl}>Giveaway Privacy Notice</Link></li>}
+      </ul>
+    </section>
+  );
 }
 
 export function YouTubeGiveaway({ campaign, EntryForm }) {
-  const canEnter = Boolean(
-    campaign.status === 'active' && campaign.showEntryForm && EntryForm
-    && campaign.entryDates && campaign.eligibility && campaign.rulesUrl && campaign.privacyUrl,
-  );
-  const status = campaign.status === 'closed' || canEnter ? campaign.status : 'coming-soon';
-  const { label, detail } = entryStatus[status];
   const { giftImage } = campaign;
+  const status = getEntryStatus(campaign, Boolean(EntryForm));
   const milestone = new Intl.NumberFormat('en-US').format(campaign.milestone);
   const title = `${milestone}-subscriber ${campaign.name}`;
 
   return (
-    <div className="youtube-giveaway">
+    <GiveawayLayout campaignName={campaign.name}>
       <Seo
         title={title}
         description={campaign.description}
         canonicalPath={giveawayPath}
-        noindex={status === 'coming-soon'}
+        noindex={status === GIVEAWAY_STATUS.COMING_SOON}
       />
-      <header className="giveaway-header">
-        <div className="marketing-container giveaway-header-inner">
-          <Link to="/" className="giveaway-brand" aria-label="Jaspen home">JASPEN</Link>
-          <span className="giveaway-header-label">{campaign.name}</span>
-        </div>
-      </header>
-
       <main className="marketing-container giveaway-main">
         <section className="giveaway-hero" aria-labelledby="giveaway-title">
           <div className="giveaway-hero-copy">
@@ -61,8 +76,9 @@ export function YouTubeGiveaway({ campaign, EntryForm }) {
               <span className="giveaway-thanks">Thank you.</span>
             </h1>
             <p>{campaign.description}</p>
-            <a className="giveaway-button" href={canEnter ? '#giveaway-entry' : '#featured-gift'}>
-              {canEnter ? 'Enter the giveaway' : 'Explore the gift'}
+            <GiveawayEntryCard campaign={campaign} milestone={milestone} status={status} EntryForm={EntryForm} />
+            <a className="giveaway-button" href="#featured-gift">
+              Explore the gift
               <ArrowDown aria-hidden="true" size={16} />
             </a>
           </div>
@@ -100,34 +116,8 @@ export function YouTubeGiveaway({ campaign, EntryForm }) {
             Approximate retail value <strong>{campaign.retailValue ?? 'To be confirmed'}</strong>
           </p>
         </section>
-
-        <section className="giveaway-registration" aria-labelledby="giveaway-entry">
-          <div className="giveaway-entry-summary">
-            <span className="giveaway-status">{label}</span>
-            <h2 id="giveaway-entry" tabIndex={-1}>Giveaway entry</h2>
-            <p>{detail}</p>
-            <p>Free to enter. No purchase necessary.</p>
-          </div>
-          <div className="giveaway-entry-details">
-            <p>Entry dates: {campaign.entryDates ?? 'To be announced'}</p>
-            <p>Eligibility: {campaign.eligibility ?? 'To be announced'}</p>
-            {canEnter && <EntryForm campaign={campaign} />}
-            <p>Entering this giveaway does not create a JASPEN account or subscribe you to JASPEN marketing communications.</p>
-            <ul className="giveaway-policies">
-              <li><PolicyLink href={campaign.rulesUrl}>Official rules</PolicyLink></li>
-              <li><PolicyLink href={campaign.privacyUrl}>Giveaway privacy notice</PolicyLink></li>
-            </ul>
-          </div>
-        </section>
       </main>
-
-      <footer className="giveaway-footer">
-        <div className="marketing-container giveaway-footer-inner">
-          <Link to="/" className="giveaway-brand" aria-label="Jaspen home">JASPEN</Link>
-          <p>© {new Date().getFullYear()} Jaspen. All rights reserved.</p>
-        </div>
-      </footer>
-    </div>
+    </GiveawayLayout>
   );
 }
 
