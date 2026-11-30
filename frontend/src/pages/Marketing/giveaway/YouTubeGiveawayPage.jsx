@@ -33,7 +33,7 @@ export default function YouTubeGiveawayPage() {
               <span className="giveaway-thanks">Thank you.</span>
             </h1>
             <p>{campaign.description}</p>
-            <GiveawayEntryForm status={status} milestone={milestone} />
+            <GiveawayEntryForm status={status} />
             <a className="giveaway-button" href="#featured-gift">
               Explore the gift
               <ArrowDown aria-hidden="true" size={16} />

@@ -4,7 +4,7 @@ import { Link } from 'react-router-dom';
 import Seo from '../../../shared/components/Seo';
 import GiveawayLayout from './GiveawayLayout';
 import { useGiveawayStatus } from './giveawayApi';
-import { formatGiveawayDate, formatPrizeValue, giveawayCampaign, giveawayContact, giveawayPath } from './giveawayCampaign';
+import { formatGiveawayDate, formatPrizeValue, giveawayCampaign, giveawayContact, giveawayDateAnnouncement, giveawayPath } from './giveawayCampaign';
 
 const youtubeGuidelines = 'https://support.google.com/youtube/answer/9288567';
 
@@ -45,7 +45,7 @@ function PolicyPage({ title, description, path, approved, children }) {
 
 function EntryDate({ date }) {
   const label = formatGiveawayDate(date);
-  return label ? <time dateTime={date}>{label}</time> : 'To be confirmed';
+  return label ? <time dateTime={date}>{label}</time> : null;
 }
 
 export function GiveawayRulesPage() {
@@ -63,7 +63,7 @@ export function GiveawayRulesPage() {
       <section>
         <h2>Sponsor and contact</h2>
         <SponsorContact approved={approved} />
-        <p>Effective date · <EntryDate date={status.effectiveAt} /></p>
+        {status.effectiveAt && <p>Effective date · <EntryDate date={status.effectiveAt} /></p>}
       </section>
       <section>
         <h2>Eligibility</h2>
@@ -76,8 +76,12 @@ export function GiveawayRulesPage() {
       <section>
         <h2>Entry period</h2>
         <p>Entries open after JASPEN reaches {giveawayCampaign.milestone} YouTube subscribers and the sponsor authorizes opening. The entry period is 14 calendar days, measured in America/New_York.</p>
-        <p>Opening date and time · <EntryDate date={status.opensAt} /></p>
-        <p>Entry and email verification deadline · <EntryDate date={status.closesAt} /></p>
+        {status.opensAt && status.closesAt ? (
+          <>
+            <p>Opening date and time · <EntryDate date={status.opensAt} /></p>
+            <p>Entry and email verification deadline · <EntryDate date={status.closesAt} /></p>
+          </>
+        ) : <p><strong>{giveawayDateAnnouncement}</strong></p>}
       </section>
       <section>
         <h2>How to enter</h2>

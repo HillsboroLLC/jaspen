@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { formatGiveawayDate, giveawayCampaign } from './giveawayCampaign';
+import { formatGiveawayDate, giveawayCampaign, giveawayDateAnnouncement } from './giveawayCampaign';
 import { postGiveaway } from './giveawayApi';
 
 const jurisdictions = (
@@ -22,8 +22,9 @@ const residenceOptions = jurisdictions.map((code, index) => ({ code, name: state
 
 const statusLabels = { COMING_SOON: 'Coming soon', OPEN: 'Open for entries', CLOSED: 'Closed' };
 
-export default function GiveawayEntryForm({ status, milestone }) {
+export default function GiveawayEntryForm({ status }) {
   const isOpen = status.status === 'OPEN';
+  const openingDate = formatGiveawayDate(status.opensAt);
   const [submitting, setSubmitting] = useState(false);
   const [accepted, setAccepted] = useState(false);
   const [showResend, setShowResend] = useState(false);
@@ -78,7 +79,7 @@ export default function GiveawayEntryForm({ status, milestone }) {
         <span className="giveaway-status">{statusLabels[status.status]}</span>
       </div>
       {status.status === 'COMING_SOON' && (
-        <p className="giveaway-opening">Entries open when JASPEN reaches {milestone} subscribers.</p>
+        <p className="giveaway-opening">{openingDate ? `Entries open ${openingDate}.` : giveawayDateAnnouncement}</p>
       )}
       {isOpen && <p className="giveaway-opening">Entry and email verification deadline: {formatGiveawayDate(status.closesAt)}.</p>}
       {status.status === 'CLOSED' && <p>This giveaway is closed.</p>}

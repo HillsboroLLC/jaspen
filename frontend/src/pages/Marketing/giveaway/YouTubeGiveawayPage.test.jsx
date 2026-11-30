@@ -38,7 +38,7 @@ it('keeps the disabled form in the hero before the gift link and accepts no data
 
   expect(form.compareDocumentPosition(giftLink) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(giftLink).toHaveAttribute('href', '#featured-gift');
-  expect(within(entryCard).getByText('Entries open when JASPEN reaches 500 subscribers.')).toBeInTheDocument();
+  expect(within(entryCard).getByText('Entry dates will be announced after JASPEN reaches 500 YouTube subscribers.')).toBeInTheDocument();
   expect(within(form).getByLabelText('Name')).toBeDisabled();
   expect(within(form).getByLabelText('Email address')).toBeDisabled();
   expect(within(form).getByRole('button', { name: 'Enter the giveaway' })).toBeDisabled();
@@ -107,6 +107,9 @@ it('navigates between the hero, the rules, and the giveaway privacy notice', () 
 
   expect(screen.getByRole('heading', { level: 1, name: 'Official Rules' })).toBeInTheDocument();
   expect(screen.getByText(/Hillsboro Row LLC/)).toBeInTheDocument();
+  expect(screen.getByText('Entry dates will be announced after JASPEN reaches 500 YouTube subscribers.')).toBeInTheDocument();
+  expect(screen.queryByText(/Opening date and time/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/Entry and email verification deadline/)).not.toBeInTheDocument();
   expect(screen.getByText(/50 United States and Washington, D.C./)).toBeInTheDocument();
   expect(screen.getByText(/release YouTube from any liability/)).toBeInTheDocument();
   expect(screen.getByRole('link', { name: 'YouTube Community Guidelines' })).toBeInTheDocument();
@@ -119,4 +122,12 @@ it('navigates between the hero, the rules, and the giveaway privacy notice', () 
   fireEvent.click(screen.getByRole('link', { name: 'Back to the giveaway' }));
 
   expect(screen.getByRole('heading', { level: 1, name: /500 subscribers/ })).toBeInTheDocument();
+});
+
+it('shows the opening time on the coming-soon card after dates are announced', () => {
+  useGiveawayStatus.mockReturnValue({ status: 'COMING_SOON', opensAt: '2030-03-01T17:00:00Z' });
+  renderPage(<YouTubeGiveawayPage />);
+
+  expect(screen.getByText(/Entries open March 1, 2030.*12:00 PM ET/)).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Enter the giveaway' })).toBeDisabled();
 });

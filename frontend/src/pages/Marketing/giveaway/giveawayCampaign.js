@@ -57,3 +57,6 @@ export const giveawayCampaign = {
     },
   ],
 };
+
+export const giveawayDateAnnouncement =
+  `Entry dates will be announced after JASPEN reaches ${new Intl.NumberFormat('en-US').format(giveawayCampaign.milestone)} YouTube subscribers.`;
