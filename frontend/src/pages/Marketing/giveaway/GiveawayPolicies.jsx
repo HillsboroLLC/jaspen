@@ -4,7 +4,7 @@ import { Link } from 'react-router-dom';
 import Seo from '../../../shared/components/Seo';
 import GiveawayLayout from './GiveawayLayout';
 import { useGiveawayStatus } from './giveawayApi';
-import { formatGiveawayDate, formatPrizeValue, giveawayCampaign, giveawayContact, giveawayDateAnnouncement, giveawayPath } from './giveawayCampaign';
+import { formatGiveawayDate, formatPrizeValue, giveawayCampaign, giveawayContact, giveawayDateAnnouncement, giveawayGiftDetails, giveawayPath } from './giveawayCampaign';
 
 const youtubeGuidelines = 'https://support.google.com/youtube/answer/9288567';
 
@@ -49,6 +49,7 @@ function EntryDate({ date }) {
 export function GiveawayRulesPage() {
   const status = useGiveawayStatus();
   const prizes = status.prizeItems ?? giveawayCampaign.prizes;
+  const prizeValue = formatPrizeValue(status.prizeValueCents);
 
   return (
     <PolicyPage
@@ -67,7 +68,8 @@ export function GiveawayRulesPage() {
       </section>
       <section>
         <h2>No purchase or payment necessary</h2>
-        <p>Entry is free. You can enter without a JASPEN account or without subscribing to JASPEN on YouTube, liking a video, commenting, or sharing content.</p>
+        <p><strong>No purchase or payment is necessary to enter or win. A purchase will not increase your chances of winning.</strong></p>
+        <p>You can enter without a JASPEN account or without subscribing to JASPEN on YouTube, liking a video, commenting, or sharing content.</p>
       </section>
       <section>
         <h2>Entry period</h2>
@@ -86,9 +88,11 @@ export function GiveawayRulesPage() {
       </section>
       <section>
         <h2>Prize and approximate retail value</h2>
-        <p>One winner will receive a complete JASPEN gift package, including the items below.</p>
+        <p>{status.prizeItems
+          ? 'One winner will receive the JASPEN gift package listed below.'
+          : 'JASPEN is putting together a gift package for one winner. The items below are planned for the package.'}</p>
         <ul>{prizes.map(({ name, description }) => <li key={name}>{name} · {description}</li>)}</ul>
-        <p>Approximate retail value · {formatPrizeValue(status.prizeValueCents) ?? 'TBD'}</p>
+        <p>{prizeValue ? `Approximate retail value · ${prizeValue}` : giveawayGiftDetails}</p>
         <p>The prize has no cash alternative and is nontransferable except as necessary and permitted by law. JASPEN may substitute an unavailable item with an item of equal or greater value. The winner is responsible for applicable taxes.</p>
       </section>
       <section>
@@ -140,7 +144,7 @@ export function GiveawayPrivacyPage() {
       </section>
       <section>
         <h2>Information we collect and why</h2>
-        <p>We collect your name, email address, age and eligibility declarations, and state or jurisdiction. We record entry and verification timestamps, verification status, and the versions of the rules you accepted and the notice you acknowledged. We use limited security information for rate limiting, duplicate prevention, fraud prevention, and auditing.</p>
+        <p>We collect your name, email address, and state or jurisdiction and ask you to confirm your age eligibility. We record entry and verification timestamps, verification status, and the versions of the rules you accepted and the notice you acknowledged. We use limited security information for rate limiting, duplicate prevention, fraud prevention, and auditing.</p>
         <p>We use this information to administer entries, verify email and eligibility, prevent abuse, select and notify a winner, fulfill the prize, and maintain legally required administrative records. We request mailing and shipping information only from the selected winner after confirming eligibility.</p>
       </section>
       <section>
@@ -151,12 +155,12 @@ export function GiveawayPrivacyPage() {
       <section>
         <h2>Service providers and security</h2>
         <p>{status.disclosures?.serviceProviders ?? 'Our giveaway uses JASPEN’s existing hosting, database and rate-limiting infrastructure and transactional SMTP email delivery. Fulfillment providers may receive the winner’s delivery information as needed to ship the prize.'}</p>
-        <p>We use access controls, encrypted transmission and storage of name, email, and shipping information, abuse controls, and an audit trail for administrative actions.</p>
+        <p>We encrypt names, email addresses, and winner shipping addresses before storing them in the giveaway database. We use access controls, rate limits, and an audit trail for administrative actions.</p>
       </section>
       <section>
         <h2>Retention and deletion</h2>
         <p>We delete unsuccessful entrants’ personal entry information from operational systems within 90 days after entries close, unless a legal obligation requires longer retention. We retain winner information only as long as reasonably necessary to fulfill the prize and satisfy required records, tax, and legal obligations. After operational deletion, we keep only the minimum evidence needed for compliance and audit.</p>
-        <p>{status.disclosures?.backupRetention ?? 'Deleted records can remain in restricted backups until those backups expire.'}</p>
+        <p>{status.disclosures?.backupRetention ?? 'Deleted records may remain in backups until those backups expire.'}</p>
       </section>
       <section>
         <h2>Privacy requests and children’s privacy</h2>

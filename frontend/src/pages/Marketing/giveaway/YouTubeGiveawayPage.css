@@ -47,6 +47,25 @@
   background: var(--giveaway-accent);
 }
 
+.giveaway-header-campaign {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+}
+
+.giveaway-youtube-mark {
+  display: inline-grid;
+  min-width: 44px;
+  min-height: 44px;
+  place-items: center;
+  color: #ff0033;
+}
+
+.giveaway-youtube-mark svg {
+  width: 32px;
+  height: auto;
+}
+
 .giveaway-header-label {
   color: var(--giveaway-accent);
   font-size: 0.78rem;
@@ -84,6 +103,16 @@
   font-size: clamp(3.25rem, 6vw, 5.9rem);
 }
 
+.giveaway-title-upcoming > span {
+  text-wrap: balance;
+}
+
+@media (min-width: 661px) {
+  .giveaway-hero .giveaway-title-upcoming {
+    font-size: clamp(3.25rem, 5vw, 4.25rem);
+  }
+}
+
 .giveaway-milestone,
 .giveaway-thanks {
   display: block;
@@ -103,12 +132,34 @@
   font-size: clamp(1.04rem, 1.7vw, 1.2rem);
 }
 
+.giveaway-hero-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-5);
+  margin-top: var(--space-8);
+}
+
+.giveaway-channel-link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 44px;
+  color: var(--giveaway-ink);
+  font-size: 0.9rem;
+  font-weight: 600;
+  text-underline-offset: 0.2em;
+}
+
+.giveaway-channel-link:hover {
+  color: var(--giveaway-accent);
+}
+
 .giveaway-button {
   display: inline-flex;
   align-items: center;
   gap: var(--space-3);
   min-height: 48px;
-  margin-top: var(--space-8);
   padding: 10px 18px;
   border-radius: var(--radius-sm);
   background: var(--giveaway-ink);
@@ -487,7 +538,7 @@
     font-size: clamp(2.85rem, 11vw, 4.3rem);
   }
 
-  .giveaway-button {
+  .giveaway-hero-actions {
     margin-top: var(--space-5);
   }
 

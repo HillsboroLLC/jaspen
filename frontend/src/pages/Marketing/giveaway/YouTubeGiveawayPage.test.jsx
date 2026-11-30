@@ -39,7 +39,10 @@ it('keeps the disabled form in the hero before the gift link and accepts no data
   expect(form.compareDocumentPosition(giftLink) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(giftLink).toHaveAttribute('href', '#featured-gift');
   expect(within(hero).getByText('More items to come')).toBeInTheDocument();
-  expect(screen.getByText('TBD')).toBeInTheDocument();
+  expect(screen.getByText('Gift package details and value will be updated before entries open.')).toBeInTheDocument();
+  expect(within(hero).getByRole('heading', { level: 1, name: 'The road to 500 subscribers. A special thank-you is on the way.' })).toBeInTheDocument();
+  expect(within(hero).getByRole('link', { name: 'Visit our YouTube channel' })).toHaveAttribute('href', 'https://www.youtube.com/@discoverjaspen');
+  expect(screen.getByRole('link', { name: 'JASPEN on YouTube' })).toHaveAttribute('href', 'https://www.youtube.com/@discoverjaspen');
   expect(within(entryCard).getByText('Entry dates will be announced after JASPEN reaches 500 YouTube subscribers.')).toBeInTheDocument();
   expect(within(form).getByLabelText('Name')).toBeDisabled();
   expect(within(form).getByLabelText('Email address')).toBeDisabled();
@@ -67,11 +70,14 @@ it('shows the closed state and leaves submission disabled', () => {
 it('when open, shows the New York deadline and posts only registration data and approval versions', async () => {
   useGiveawayStatus.mockReturnValue({
     status: 'OPEN', closesAt: '2030-03-15T16:00:00Z', rulesVersion: 'rules-test', privacyVersion: 'privacy-test',
+    prizeItems: [{ name: 'Approved gift item', description: 'Synthetic test prize.' }], prizeValueCents: 12345,
   });
   postGiveaway.mockResolvedValue({ message: 'Check your inbox.' });
   renderPage(<YouTubeGiveawayPage />);
 
   expect(screen.getByText(/March 15, 2030.*12:00 PM ET/)).toBeInTheDocument();
+  expect(screen.getByRole('heading', { name: 'Approved gift item' })).toBeInTheDocument();
+  expect(screen.getByText('$123.45')).toBeInTheDocument();
   fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Example Entrant' } });
   fireEvent.change(screen.getByLabelText('Email address'), { target: { value: 'example@example.org' } });
   fireEvent.change(screen.getByLabelText('State or jurisdiction of residence'), { target: { value: 'DC' } });
@@ -117,7 +123,8 @@ it('navigates between the hero, the rules, and the giveaway privacy notice', () 
   expect(screen.getByText(/Hillsboro Row LLC/)).toBeInTheDocument();
   expect(screen.getByText(/4030 Wake Forest Road, Ste 349/)).toBeInTheDocument();
   expect(screen.queryByText(/development draft|final approval|pending sponsor confirmation/i)).not.toBeInTheDocument();
-  expect(screen.getByText(/Approximate retail value · TBD/)).toBeInTheDocument();
+  expect(screen.getByText('Gift package details and value will be updated before entries open.')).toBeInTheDocument();
+  expect(screen.getByText('No purchase or payment is necessary to enter or win. A purchase will not increase your chances of winning.')).toBeInTheDocument();
   expect(screen.getByText('Entry dates will be announced after JASPEN reaches 500 YouTube subscribers.')).toBeInTheDocument();
   expect(screen.queryByText(/Opening date and time/)).not.toBeInTheDocument();
   expect(screen.queryByText(/Entry and email verification deadline/)).not.toBeInTheDocument();
@@ -128,6 +135,7 @@ it('navigates between the hero, the rules, and the giveaway privacy notice', () 
 
   expect(screen.getByRole('heading', { level: 1, name: 'Giveaway Privacy Notice' })).toBeInTheDocument();
   expect(screen.getByText(/90 days after entries close/)).toBeInTheDocument();
+  expect(screen.getByText(/We encrypt names, email addresses, and winner shipping addresses before storing them/)).toBeInTheDocument();
   expect(screen.getByText(/4030 Wake Forest Road, Ste 349/)).toBeInTheDocument();
   expect(screen.queryByText(/development draft|final approval|will be confirmed before entries open/i)).not.toBeInTheDocument();
   expect(screen.getByText(/only from the selected winner/)).toBeInTheDocument();

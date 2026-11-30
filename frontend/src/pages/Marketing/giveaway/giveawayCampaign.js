@@ -4,6 +4,8 @@ export const giveawayPath = '/youtube/giveaway';
 
 export const giveawaySlug = 'youtube-500';
 export const giveawayContact = 'giveaways@jaspen.ai';
+export const youtubeChannelUrl = 'https://www.youtube.com/@discoverjaspen';
+export const giveawayGiftDetails = 'Gift package details and value will be updated before entries open.';
 
 const dateFormat = new Intl.DateTimeFormat('en-US', {
   dateStyle: 'long',

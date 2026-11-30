@@ -1,10 +1,10 @@
 import React from 'react';
-import { ArrowDown, CalendarDays, Package, PenLine, Milk } from 'lucide-react';
+import { ArrowDown, ArrowUpRight, CalendarDays, Package, PenLine, Milk } from 'lucide-react';
 import Seo from '../../../shared/components/Seo';
 import GiveawayLayout from './GiveawayLayout';
 import GiveawayEntryForm from './GiveawayEntryForm';
 import { useGiveawayStatus } from './giveawayApi';
-import { formatPrizeValue, giveawayCampaign, giveawayPath } from './giveawayCampaign';
+import { formatPrizeValue, giveawayCampaign, giveawayGiftDetails, giveawayPath, youtubeChannelUrl } from './giveawayCampaign';
 
 const prizeIcons = { bottle: Milk, calendar: CalendarDays, pen: PenLine, box: Package };
 
@@ -14,6 +14,8 @@ export default function YouTubeGiveawayPage() {
   const { giftImage } = campaign;
   const prizes = status.prizeItems ?? campaign.prizes;
   const prizesConfirmed = Boolean(status.prizeItems);
+  const prizeValue = formatPrizeValue(status.prizeValueCents);
+  const approachingMilestone = status.status === 'COMING_SOON' && !status.opensAt;
   const milestone = new Intl.NumberFormat('en-US').format(campaign.milestone);
   const title = `${milestone}-subscriber ${campaign.name}`;
 
@@ -28,16 +30,24 @@ export default function YouTubeGiveawayPage() {
       <main className="marketing-container giveaway-main">
         <section className="giveaway-hero" aria-labelledby="giveaway-title">
           <div className="giveaway-hero-copy">
-            <h1 id="giveaway-title">
-              <span className="giveaway-milestone">{milestone} subscribers</span>{' '}
-              <span className="giveaway-thanks">Thank you.</span>
+            <h1 id="giveaway-title" className={approachingMilestone ? 'giveaway-title-upcoming' : undefined}>
+              <span className="giveaway-milestone">
+                {approachingMilestone ? `The road to ${milestone} subscribers.` : `${milestone} subscribers`}
+              </span>{' '}
+              <span className="giveaway-thanks">{approachingMilestone ? 'A special thank-you is on the way.' : 'Thank you.'}</span>
             </h1>
             <p>{campaign.description}</p>
             <GiveawayEntryForm status={status} />
-            <a className="giveaway-button" href="#featured-gift">
-              Explore the gift
-              <ArrowDown aria-hidden="true" size={16} />
-            </a>
+            <div className="giveaway-hero-actions">
+              <a className="giveaway-button" href="#featured-gift">
+                Explore the gift
+                <ArrowDown aria-hidden="true" size={16} />
+              </a>
+              <a className="giveaway-channel-link" href={youtubeChannelUrl}>
+                Visit our YouTube channel
+                <ArrowUpRight aria-hidden="true" size={16} />
+              </a>
+            </div>
           </div>
 
           <figure className="giveaway-figure">
@@ -65,7 +75,7 @@ export default function YouTubeGiveawayPage() {
             })}
           </ul>
           <p className="giveaway-value">
-            Approximate retail value <strong>{formatPrizeValue(status.prizeValueCents) ?? 'TBD'}</strong>
+            {prizeValue ? <>Approximate retail value <strong>{prizeValue}</strong></> : giveawayGiftDetails}
           </p>
         </section>
       </main>
