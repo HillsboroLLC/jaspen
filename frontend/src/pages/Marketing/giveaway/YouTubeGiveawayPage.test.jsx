@@ -40,7 +40,7 @@ it('keeps the disabled form in the hero before the gift link and accepts no data
   expect(giftLink).toHaveAttribute('href', '#featured-gift');
   expect(within(hero).getByText('More items to come')).toBeInTheDocument();
   expect(screen.getByText('Gift package details and value will be updated before entries open.')).toBeInTheDocument();
-  expect(within(hero).getByRole('heading', { level: 1, name: 'The road to 500 subscribers. A special thank-you is on the way.' })).toBeInTheDocument();
+  expect(within(hero).getByRole('heading', { level: 1, name: 'The road to 500 subscribers. A special thank you is on the way.' })).toBeInTheDocument();
   expect(within(hero).getByRole('link', { name: 'Visit our YouTube channel' })).toHaveAttribute('href', 'https://www.youtube.com/@discoverjaspen');
   expect(screen.getByRole('link', { name: 'JASPEN on YouTube' })).toHaveAttribute('href', 'https://www.youtube.com/@discoverjaspen');
   expect(within(entryCard).getByText('Entry dates will be announced after JASPEN reaches 500 YouTube subscribers.')).toBeInTheDocument();

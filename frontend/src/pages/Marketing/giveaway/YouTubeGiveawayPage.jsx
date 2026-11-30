@@ -34,7 +34,7 @@ export default function YouTubeGiveawayPage() {
               <span className="giveaway-milestone">
                 {approachingMilestone ? `The road to ${milestone} subscribers.` : `${milestone} subscribers`}
               </span>{' '}
-              <span className="giveaway-thanks">{approachingMilestone ? 'A special thank-you is on the way.' : 'Thank you.'}</span>
+              <span className="giveaway-thanks">{approachingMilestone ? 'A special thank you is on the way.' : 'Thank you.'}</span>
             </h1>
             <p>{campaign.description}</p>
             <GiveawayEntryForm status={status} />
