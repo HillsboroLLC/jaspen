@@ -90,9 +90,9 @@ export function GiveawayRulesPage() {
       </section>
       <section>
         <h2>Prize and approximate retail value</h2>
-        <p>One winner will receive one complete JASPEN gift package. {status.prizeItems ? 'The package includes the following items.' : 'The proposed items are listed below. Final contents will be published before entries open.'}</p>
+        <p>One winner will receive one complete JASPEN gift package. {status.prizeItems ? 'The package includes the following items.' : 'The proposed items are listed below. We’ll update the list as items are added.'}</p>
         <ul>{prizes.map(({ name, description }) => <li key={name}>{name} · {description}</li>)}</ul>
-        <p>Approximate retail value · {formatPrizeValue(status.prizeValueCents) ?? 'To be confirmed'}</p>
+        <p>Approximate retail value · {formatPrizeValue(status.prizeValueCents) ?? 'TBD'}</p>
         <p>The prize has no cash alternative and is nontransferable except as necessary and permitted by law. JASPEN may substitute an unavailable item with an item of equal or greater value. The winner is responsible for applicable taxes.</p>
       </section>
       <section>

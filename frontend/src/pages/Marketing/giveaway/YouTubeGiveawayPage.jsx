@@ -55,7 +55,7 @@ export default function YouTubeGiveawayPage() {
         <section className="giveaway-gift" aria-labelledby="featured-gift">
           <div className="giveaway-section-heading">
             <h2 id="featured-gift" tabIndex={-1}>Inside the gift box</h2>
-            {!prizesConfirmed && <p>Proposed items. Final selection to be confirmed.</p>}
+            {!prizesConfirmed && <p>We’ll update this list as items are added.</p>}
           </div>
           <ul className="giveaway-prizes">
             {prizes.map(({ name, description, icon }, index) => {
@@ -70,7 +70,7 @@ export default function YouTubeGiveawayPage() {
             })}
           </ul>
           <p className="giveaway-value">
-            Approximate retail value <strong>{formatPrizeValue(status.prizeValueCents) ?? 'To be confirmed'}</strong>
+            Approximate retail value <strong>{formatPrizeValue(status.prizeValueCents) ?? 'TBD'}</strong>
           </p>
         </section>
       </main>

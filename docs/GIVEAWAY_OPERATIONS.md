@@ -29,11 +29,12 @@ The giveaway creates no accounts, leads, subscriptions, or marketing records.
 
 ## Release prerequisites
 
-1. Confirm the gift image, package, and total retail value before opening.
-   Choose and announce the 14-day New York entry window only after JASPEN
-   reaches 500 YouTube subscribers. Confirm the rules and notice effective
-   date at that time and obtain explicit sponsor approval before opening.
-   Keep a non-personal reference to that approval.
+1. Update the proposed gift list and image as items are added. The
+   approximate retail value stays TBD during development. Choose and
+   announce the 14-day New York entry window only after JASPEN reaches
+   500 YouTube subscribers. At activation, publish the gift contents and
+   value, confirm the policy effective date, and record explicit sponsor
+   approval for opening.
 2. Obtain legal review of the rules, address authorization, applicable age-of-majority rules, both policy
    versions, eligibility and exclusions, required disclosures and any
    registration, bonding, winner-list or tax reporting obligations. Final

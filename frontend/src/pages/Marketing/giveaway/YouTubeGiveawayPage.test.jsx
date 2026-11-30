@@ -38,6 +38,8 @@ it('keeps the disabled form in the hero before the gift link and accepts no data
 
   expect(form.compareDocumentPosition(giftLink) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(giftLink).toHaveAttribute('href', '#featured-gift');
+  expect(screen.getByText('We’ll update this list as items are added.')).toBeInTheDocument();
+  expect(screen.getByText('TBD')).toBeInTheDocument();
   expect(within(entryCard).getByText('Entry dates will be announced after JASPEN reaches 500 YouTube subscribers.')).toBeInTheDocument();
   expect(within(form).getByLabelText('Name')).toBeDisabled();
   expect(within(form).getByLabelText('Email address')).toBeDisabled();
@@ -107,6 +109,7 @@ it('navigates between the hero, the rules, and the giveaway privacy notice', () 
 
   expect(screen.getByRole('heading', { level: 1, name: 'Official Rules' })).toBeInTheDocument();
   expect(screen.getByText(/Hillsboro Row LLC/)).toBeInTheDocument();
+  expect(screen.getByText(/Approximate retail value · TBD/)).toBeInTheDocument();
   expect(screen.getByText('Entry dates will be announced after JASPEN reaches 500 YouTube subscribers.')).toBeInTheDocument();
   expect(screen.queryByText(/Opening date and time/)).not.toBeInTheDocument();
   expect(screen.queryByText(/Entry and email verification deadline/)).not.toBeInTheDocument();
