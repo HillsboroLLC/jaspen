@@ -68,6 +68,7 @@ const RentCalculatorPage = lazy(() => import('./tools/rent/components/RentCalcul
 const ReworkCostCalculatorPage = lazy(() => import('./tools/reworkCost/components/ReworkCostCalculatorPage'));
 const ArticleReviewPage = lazy(() => import('./pages/ArticleReview/ArticleReviewPage'));
 const FounderCampaignPage = lazy(() => import('./pages/Marketing/FounderCampaignPage'));
+const YouTubeGiveawayPage = lazy(() => import('./pages/Marketing/giveaway/YouTubeGiveawayPage'));
 const LimitedTimeTerms = lazy(() => import('./pages/Marketing/LimitedTimeTerms'));
 
 function AnimatedAppRoutes({ withShell }) {
@@ -96,6 +97,7 @@ function AnimatedAppRoutes({ withShell }) {
             <Route path="/pages/privacy"  element={withShell(<Privacy />, { title: 'Privacy policy', showHeader: false, fullBleed: true, noPadding: true })} />
             <Route path="/pages/terms"    element={withShell(<Terms />, { title: 'Terms of service', showHeader: false, fullBleed: true, noPadding: true })} />
             <Route path="/pages/support"  element={withShell(<Support />, { title: 'Support', showHeader: false, fullBleed: true, noPadding: true })} />
+            <Route path="/youtube/giveaway" element={withShell(<YouTubeGiveawayPage />, { title: 'YouTube giveaway', showHeader: false, fullBleed: true, noPadding: true })} />
             <Route path="/pages/jaspen-score" element={withShell(<JaspenScorePage />, { title: 'Jaspen Score', showHeader: false, fullBleed: true, noPadding: true })} />
             <Route path="/pages/jaspen" element={withShell(<JaspenPage />, { title: 'Jaspen — Execution Intelligence', showHeader: false, fullBleed: true, noPadding: true })} />
             <Route path="/pages/project-management" element={withShell(<ProjectManagementPage />, { title: 'Project Management | Jaspen', showHeader: false, fullBleed: true, noPadding: true })} />
