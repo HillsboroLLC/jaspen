@@ -581,18 +581,18 @@ def _run_rehearsal(database_url):
         "revisions": {row["session_id"]: row["revision"] for row in session_rows.values()},
     }
 
-    _alembic(database_url, "upgrade", "head")
+    _alembic(database_url, "upgrade", MIGRATION_REVISION)
     engine.dispose()
     engine = sa.create_engine(database_url)
     _assert_upgraded(engine, before)
     first_snapshot = _database_snapshot(engine)
 
-    _alembic(database_url, "upgrade", "head")
+    _alembic(database_url, "upgrade", MIGRATION_REVISION)
     engine.dispose()
     engine = sa.create_engine(database_url)
     assert _database_snapshot(engine) == first_snapshot
 
-    _alembic(database_url, "downgrade", "f1a2b3c4d5e6")
+    _alembic(database_url, "downgrade", PRODUCTION_REVISION)
     engine.dispose()
     engine = sa.create_engine(database_url)
     _assert_downgraded(engine, first_snapshot)
