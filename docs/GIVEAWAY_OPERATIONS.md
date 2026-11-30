@@ -83,9 +83,12 @@ Before deployment, the authorized operator must confirm that the live
 database revision matches the expected parent `a4d7c9e2f105`. Stop for
 review if it differs. Test the exact candidate in an isolated preview with
 an explicitly configured `REACT_APP_API_BASE` for a disposable backend and
-database. Keep the disabled shared staging environment separate. Merging the
-release PR to `main` triggers deployment and requires independent audit and
-the sponsor's explicit approval.
+database. Allow only the exact preview backend origin in the preview security
+policy and confirm a successful status response in the browser. The default
+coming-soon display also appears when the status request fails, so rendering
+alone cannot verify connectivity. Keep the disabled shared staging environment
+separate. Merging the release PR to `main` triggers deployment and requires
+independent audit and the sponsor's explicit approval.
 
 ## Administrator workflow
 
