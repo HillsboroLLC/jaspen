@@ -44,11 +44,7 @@ export default function YouTubeGiveawayPage() {
             <div className="giveaway-photo">
               <img src={giftImage.src} alt={giftImage.alt} width={giftImage.width} height={giftImage.height} />
             </div>
-            <figcaption>
-              {prizesConfirmed ? 'Featured gift' : 'Proposed gift'}
-              <span aria-hidden="true">/</span>
-              {giftImage.caption}
-            </figcaption>
+            <figcaption>{prizesConfirmed ? 'Featured gift' : 'More items to come'}</figcaption>
           </figure>
         </section>
 

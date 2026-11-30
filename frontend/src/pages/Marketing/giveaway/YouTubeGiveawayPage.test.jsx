@@ -38,6 +38,7 @@ it('keeps the disabled form in the hero before the gift link and accepts no data
 
   expect(form.compareDocumentPosition(giftLink) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(giftLink).toHaveAttribute('href', '#featured-gift');
+  expect(within(hero).getByText('More items to come')).toBeInTheDocument();
   expect(screen.getByText('We’ll update this list as items are added.')).toBeInTheDocument();
   expect(screen.getByText('TBD')).toBeInTheDocument();
   expect(within(entryCard).getByText('Entry dates will be announced after JASPEN reaches 500 YouTube subscribers.')).toBeInTheDocument();

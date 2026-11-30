@@ -30,7 +30,6 @@ export const giveawayCampaign = {
   giftImage: {
     src: bottleReference,
     alt: 'Reference photo of a Monaco Blue bottle with vertical JASPEN personalization',
-    caption: 'Bottle reference',
     width: 518,
     height: 812,
   },
