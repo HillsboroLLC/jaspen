@@ -37,3 +37,86 @@ before any cutover.
 
 The existing deployment path remains in place until a separately approved
 replacement satisfies this contract and has a tested rollback path.
+
+## Routine release procedure
+
+This procedure uses the current GitHub and Vercel integration while the host
+cutover is pending. Use the [cutover runbook](production-security-cutover.md)
+for separately approved host or credential changes.
+
+### Prepare and verify
+
+1. Confirm the release base and candidate SHA. Work in a separate worktree.
+   Compare the candidate against the live release and its target branch, and
+   check for unrelated commits, environment changes, and migrations. Push only
+   the authorized `codex/*` branch and open a draft against the approved
+   target. Production releases target `main`.
+2. Read the PR, commits, checks, and failing job logs through the GitHub
+   connector. Use Git for authorized branch pushes. If a routine PR write is
+   unavailable through the connector, use the signed-in GitHub browser for
+   draft creation, PR description edits, and marking ready. Check the PR URL,
+   head SHA, base, and resulting state after each write. An account that can
+   administer a repository can still have an integration with fewer privileges.
+3. Run the related tests and build, and watch CI. If checks fail, compare the
+   exact failures against the unchanged base. Record reproduced baseline
+   failures separately from candidate regressions. Stop for the release owner's
+   decision before advancing a release with failed checks or a changed
+   candidate. Required GitHub checks and branch rules remain in force.
+4. Use an isolated preview with a disposable database when the release changes
+   persisted behavior. For browser and API changes, exercise desktop and
+   mobile, confirm the successful API response in the browser, and test the
+   relevant disabled or failure states. Rehearse any migration from the
+   expected live revision. For a same-origin preview, direct the frontend API
+   base to the preview HTTPS origin and use the preview's own database.
+   Use approved temporary infrastructure and remove the preview after testing.
+   The [giveaway handoff](GIVEAWAY_OPERATIONS.md#release-from-main) documents
+   the campaign-specific checks.
+5. Run the read-only operator's `prod`, `deploys`, and `vercel` checks as
+   applicable. Invoke `jaspen-ops` directly by its literal absolute path with
+   the managed escalation setting. Use `selfcheck` when diagnosing the
+   operator. Record only the release SHA, service state, current revision, or
+   build status needed for the release. Confirm the current GitHub production
+   reviewer, bypass setting, and permitted branch in repository settings.
+   Separately verify the Vercel production branch and domain auto-assignment.
+   A successful Vercel build alone does not establish how it reaches the live
+   domain.
+6. Put the candidate SHA, scope, test results, deployment order, and rollback
+   reference in the PR. Mark it ready after required checks and any owner
+   decisions are recorded. Leave the production merge and approval to the
+   release owner.
+
+### Publish and verify
+
+- The GitHub backend job runs on `main` in the `production` environment and
+  waits for Lydia's approval. If Vercel tracks `main` with automatic production
+  domain assignment, the merge can publish the frontend independently. For
+  that setup, confirm Lydia authorizes frontend publication by merging and
+  that the release is safe while the backend is still on the previous SHA.
+  If publication is manual, Lydia promotes the matching Vercel build after
+  the backend is healthy. Keep the verified settings in place for the release.
+- After Lydia approves the release, monitor the existing jobs to completion
+  with GitHub and the operator. Match the deployed release to the merge, confirm
+  the live revision and service state when applicable, and smoke-test the
+  public feature. Report the first actionable failure and the documented
+  rollback. Rollback also needs approval.
+- Lydia retains production deployment approvals and approval for purchases,
+  billing changes, and sensitive credential operations. Routine authorized
+  branch, PR, CI, preview, and documentation work uses the paths above.
+
+### Access failures
+
+- A GitHub connector write can return HTTP 403 even when its repository
+  metadata shows admin permissions. Use the signed-in GitHub browser for the
+  authorized routine action. If controls fail to load, check whether GitHub
+  page assets are blocked. Restore only access to the observed GitHub UI
+  asset host, \`github.githubassets.com\`, through the managed allowlist. Do not expand repository or
+  credential permissions for an asset failure.
+- If the operator still reports a sandbox denial after a direct escalated
+  invocation, report the specific failed command. The Mac policy owner can
+  restore the existing command-scoped execution rule in the effective
+  managed profile and verify it in a fresh session. Keep direct reads of
+  credential stores blocked. Until the rule works, Lydia can run the single
+  required operator command in Mac Terminal and return its status fields.
+- Use the browser's manual handoff for login or step-up authentication when
+  required. Keep purchased resources, billing, credential changes, and live
+  branch controls outside routine release preparation.

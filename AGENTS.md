@@ -38,6 +38,7 @@ The AI owns the conversation, the user's intent, and the judgment. The code owns
   - one commit per item;
   - never push, merge, or deploy unless explicitly told to;
   - never force-push or rewrite shared history.
+- **Release preparation and verification:** follow the [routine release procedure](docs/production-deployment-least-privilege-contract.md#routine-release-procedure) for authorized read-only checks and PR preparation.
 - **Never print, log, or commit secrets.**
 
 ## Working efficiently (usage is limited)
