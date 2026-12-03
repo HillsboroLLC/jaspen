@@ -21,6 +21,19 @@ import React, { useState } from 'react';
 const OPEN = '[[choice]]';
 const CLOSE = '[[/choice]]';
 
+// An assistant can emit artifact cards after its reply. They do not consume
+// the reply's choice, but a later user turn or in-flight reply does.
+export function latestConversationTurn(messages) {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message?.role === 'user' || message?.streaming || message?.pending) return message;
+    if (message && !message.artifact && !message._isProactiveHint && String(message.text || '').trim()) {
+      return message;
+    }
+  }
+  return null;
+}
+
 // Returns { text, choice }: `text` is the prose with the choice block removed,
 // `choice` is the parsed object (or null). An UNCLOSED block (mid-stream) is
 // hidden from `text` so the raw tag never flashes.
