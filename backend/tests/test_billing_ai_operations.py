@@ -500,18 +500,143 @@ def test_usage_above_the_hold_uses_one_atomic_supplemental_reservation(db):
     assert len(keys) == 1
 
 
-def test_a_failed_supplement_caps_the_charge_and_absorbs_the_excess(db):
+def test_a_short_balance_supplement_takes_what_remains_and_absorbs_only_the_rest(db):
+    """The Dec 2 staging overrun: the charge reconciles to the delivered usage as far as the balance goes."""
     session = db.session
     ns = world(session, credits=40)
     result = authorize(session, ns)  # holds 36 of 40
     call(session, result.operation_id, tokens=(3000, 3000))  # 54 due; only 4 more exist
     done = settle_delivered_operation(session, operation_id=result.operation_id, delivered_attempt_number=1)
-    assert (done.charged_credits, done.supplemental_credits, done.absorbed_credits) == (36, 0, 18)
+    assert (done.charged_credits, done.supplemental_credits, done.absorbed_credits) == (40, 4, 14)
     [row] = absorbed(session, result.operation_id)
-    assert (row.reason, row.absorbed_credits) == ("above_reservation_cap", 18)
-    # F2: the absorbed cost is only the part the capped charge did not recover (0.054 - 36/1000 USD).
-    assert (Decimal(row.computed_cost_usd), Decimal(row.absorbed_cost_usd)) == (Decimal("0.054"), Decimal("0.018"))
-    assert sums(session, ns.account) == (4, 0)
+    assert (row.reason, row.absorbed_credits) == ("above_reservation_cap", 14)
+    # F2: the absorbed cost is only the part the capped charge did not recover (0.054 - 40/1000 USD).
+    assert (Decimal(row.computed_cost_usd), Decimal(row.absorbed_cost_usd)) == (Decimal("0.054"), Decimal("0.014"))
+    assert sums(session, ns.account) == (0, 0)  # never negative
+    assert charged(session, result.operation_id) + row.absorbed_credits == 54  # every credit of usage accounted
+
+
+def test_a_supplement_never_exceeds_the_reservation_ceiling(db):
+    session = db.session
+    ns = world(session, runaway={"max_reserved_credits": 40})
+    result = authorize(session, ns)  # holds 36; the ceiling leaves room for 4 more
+    call(session, result.operation_id, tokens=(3000, 3000))  # 54 due
+    done = settle_delivered_operation(session, operation_id=result.operation_id, delivered_attempt_number=1)
+    assert (done.charged_credits, done.supplemental_credits, done.absorbed_credits) == (40, 4, 14)
+    assert sums(session, ns.account) == (500 - 40, 0)
+
+
+def test_settling_twice_never_charges_twice(db):
+    session = db.session
+    ns = world(session, credits=40)
+    result = authorize(session, ns)
+    call(session, result.operation_id, tokens=(3000, 3000))
+    first = settle_delivered_operation(session, operation_id=result.operation_id, delivered_attempt_number=1)
+    again = settle_delivered_operation(session, operation_id=result.operation_id, delivered_attempt_number=1)
+    assert again.replay and (again.charged_credits, again.absorbed_credits) == (first.charged_credits,
+                                                                                 first.absorbed_credits)
+    assert sums(session, ns.account) == (0, 0) and len(absorbed(session, result.operation_id)) == 1
+
+
+# ---------------------------------------------------------------------------
+# The first hold is priced at the selected model, not the costliest candidate
+# ---------------------------------------------------------------------------
+
+# Fixture rates with the same ratio as the configured Sonnet and Opus prices.
+SONNET, OPUS = ("anthropic", "sonnet-test"), ("anthropic", "opus-test")
+MODEL_RATES = {SONNET: ("3", "15"), OPUS: ("5", "25"), GEMINI: ("1", "5")}
+# The runtime's first-hold token assumption (billing_runtime_ai.INITIAL_*_BOUND): 2000 in, 1000 out.
+TURN_IN, TURN_OUT = 2000, 1000
+SONNET_HOLD, OPUS_HOLD = 21, 35  # (2000*3 + 1000*15) / 1M * 1000; (2000*5 + 1000*25) / 1M * 1000
+
+
+def model_world(session, credits=500, **capacity_overrides):
+    ns = account(session, credits=credits)
+    ns.pricing = pricing(session, rates=MODEL_RATES)
+    ns.capacity = capacity(session, [ns.tier], **capacity_overrides)
+    return ns
+
+
+def turn(session, ns, op_id=None, *, reserve_for):
+    return authorize(session, ns, op_id, candidates=(OPUS, SONNET, GEMINI), max_in=TURN_IN, max_out=TURN_OUT,
+                     reserve_for=reserve_for)
+
+
+@pytest.mark.parametrize("selected,hold", [(SONNET, SONNET_HOLD), (OPUS, OPUS_HOLD), (GEMINI, 7), (None, OPUS_HOLD)])
+def test_the_first_hold_is_priced_at_the_selected_model(db, selected, hold):
+    session = db.session
+    ns = model_world(session)
+    result = turn(session, ns, reserve_for=list(selected) if selected else None)
+    assert (result.outcome, result.required_credits, result.held_credits) == ("authorized", hold, hold)
+    assert sums(session, ns.account) == (500 - hold, hold)
+    # Every candidate stays authorized for fallbacks and tool calls.
+    assert session.get(AIBillingOperation, result.operation_id).candidates_json == [
+        list(OPUS), list(SONNET), list(GEMINI)]
+
+
+def test_a_balance_between_the_sonnet_and_opus_holds_starts_sonnet_work_only(db):
+    """The staging demo: 114.79 credits could not start a 126-credit Opus-priced hold for Sonnet work."""
+    session = db.session
+    ns = model_world(session, credits=30)
+    opus = turn(session, ns, reserve_for=list(OPUS))
+    assert (opus.outcome, opus.required_credits, opus.available_credits) == ("credit_exhausted", OPUS_HOLD, 30)
+    assert session.get(AIBillingOperation, opus.operation_id) is None  # a refusal writes nothing
+    sonnet = turn(session, ns, reserve_for=list(SONNET))
+    assert (sonnet.outcome, sonnet.held_credits) == ("authorized", SONNET_HOLD)
+    assert sums(session, ns.account) == (30 - SONNET_HOLD, SONNET_HOLD)
+
+
+def test_preflight_prices_the_selected_model_too(db):
+    session = db.session
+    ns = model_world(session, credits=30)
+    op_id = operation(session, ns)
+    ask = dict(operation_id=op_id, actor_user_id=ns.owner, candidates=[OPUS, SONNET], max_input_tokens=TURN_IN,
+               max_output_tokens=TURN_OUT)
+    assert preflight_ai_operation(session, **ask, reserve_for=list(SONNET))["required_credits"] == SONNET_HOLD
+    assert preflight_ai_operation(session, **ask)["required_credits"] == OPUS_HOLD
+
+
+def test_the_selected_model_must_be_a_candidate(db):
+    session = db.session
+    ns = model_world(session)
+    op_id = operation(session, ns)
+    before = row_counts(session)
+    refused(session, ai.AIBillingError, "one of the operation's candidates", authorize, session, ns, op_id,
+            candidates=(SONNET,), reserve_for=list(OPUS))
+    refused(session, ai.AIBillingError, "pair", authorize, session, ns, op_id, candidates=(SONNET,),
+            reserve_for="anthropic/sonnet-test")
+    assert row_counts(session) == before
+
+
+def test_a_replay_must_name_the_same_selected_model(db):
+    session = db.session
+    ns = model_world(session)
+    first = turn(session, ns, reserve_for=list(SONNET))
+    again = turn(session, ns, first.operation_id, reserve_for=list(SONNET))
+    assert again.replay and again.held_credits == SONNET_HOLD
+    refused(session, AIBillingConflictError, "different facts", turn, session, ns, first.operation_id,
+            reserve_for=list(OPUS))
+    assert sums(session, ns.account) == (500 - SONNET_HOLD, SONNET_HOLD)
+
+
+def test_a_fallback_to_a_costlier_candidate_settles_its_actual_usage(db):
+    session = db.session
+    ns = model_world(session)
+    result = turn(session, ns, reserve_for=list(SONNET))
+    call(session, result.operation_id, model=OPUS, tokens=(2000, 1000))  # 35 due on a 21 hold
+    done = settle_delivered_operation(session, operation_id=result.operation_id, delivered_attempt_number=1)
+    assert (done.charged_credits, done.supplemental_credits, done.absorbed_credits) == (OPUS_HOLD, 14, 0)
+    assert sums(session, ns.account) == (500 - OPUS_HOLD, 0)
+
+
+def test_a_cheaper_delivery_releases_the_rest_of_the_hold(db):
+    session = db.session
+    ns = model_world(session)
+    result = turn(session, ns, reserve_for=list(OPUS))
+    call(session, result.operation_id, model=SONNET, tokens=(1000, 200))  # 6 due on a 35 hold
+    done = settle_delivered_operation(session, operation_id=result.operation_id, delivered_attempt_number=1)
+    assert (done.charged_credits, done.released_credits, done.absorbed_credits) == (6, 29, 0)
+    assert sums(session, ns.account) == (500 - 6, 0)
 
 
 def test_quality_or_satisfaction_cannot_reach_settlement():
@@ -1329,6 +1454,37 @@ def test_postgres_concurrent_authorizations_never_overcommit_the_balance():
         assert sorted(outcomes) == ["authorized"] * 2 + ["credit_exhausted"] * 4
         with migrated_session(engine) as session:
             assert sums(session, ns.account) == (100 - 72, 72)
+    finally:
+        engine.dispose()
+
+
+@PG
+def test_postgres_concurrent_short_balance_settlements_never_overdraw():
+    """Two delivered turns that each need more than is left: together they charge the balance, never more."""
+    engine = _migrated_engine()
+    try:
+        ns = _pg_world(engine, credits=100)  # two 36-credit holds leave 28
+        with migrated_session(engine) as session:
+            ops = [authorize(session, ns).operation_id for _ in range(2)]
+            session.commit()
+            for op_id in ops:
+                call(session, op_id, tokens=(3000, 3000))  # 54 due each
+            session.commit()
+        barrier = threading.Barrier(len(ops))
+
+        def run(op_id):
+            with migrated_session(engine) as session:
+                barrier.wait()
+                done = settle_delivered_operation(session, operation_id=op_id, delivered_attempt_number=1)
+                session.commit()
+                return done
+
+        with ThreadPoolExecutor(len(ops)) as pool:
+            results = list(pool.map(run, ops))
+        assert sum(r.charged_credits for r in results) == 100
+        assert sum(r.charged_credits + r.absorbed_credits for r in results) == 108
+        with migrated_session(engine) as session:
+            assert sums(session, ns.account) == (0, 0)
     finally:
         engine.dispose()
 

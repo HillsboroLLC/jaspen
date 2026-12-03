@@ -163,6 +163,7 @@ def execute_customer_operation(user, *, generate, operation_type, request_payloa
         # runs through Phase 12 and the reliable-delivery worker; a legacy one keeps the path below unchanged.
         from .billing_cutover import modern_context
         from .billing_runtime_ai import execute_modern_operation, modern_idempotency_key, operation_organization_id
+        from .routes.ai_agent import _model_type_reservation_route
         context = modern_context(db.session, family='ai_reservation',
                                  organization_id=operation_organization_id(db.session, user, thread_id))
         if context is not None:
@@ -174,6 +175,7 @@ def execute_customer_operation(user, *, generate, operation_type, request_payloa
                                                  request_payload=request_payload),
                 max_tokens=max_tokens, thread_id=thread_id, validate=validate, prompt_family=prompt_family,
                 prepare=prepare_modern_response,
+                reservation_model=_model_type_reservation_route(model_type),
             )
 
     raw_key = _request_idempotency_key(idempotency_key)

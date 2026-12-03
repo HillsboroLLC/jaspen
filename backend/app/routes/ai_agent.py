@@ -5834,7 +5834,21 @@ def _max_output_tokens_for_plan(plan_key):
     return int(max(256, caps.get(normalized_plan, caps["free"])))
 
 
-def _insufficient_credits_payload(user, required_credits, *, billing_context=None):
+def _credit_amount_label(value):
+    """A credit amount as customers read it: whole credits, else one decimal."""
+    rounded = round(float(value or 0), 1)
+    return f"{int(rounded):,}" if rounded == int(rounded) else f"{rounded:,.1f}"
+
+
+def _insufficient_credits_payload(user, required_credits, *, billing_context=None, available_credits=None):
+    """The 402 body for a request the member's credits cannot start.
+
+    ``available_credits`` (internal units) is what the member can spend, when
+    the caller knows it. With some credits left that are not enough for this
+    request, the answer says so with both amounts (``insufficient_credits``);
+    an empty balance, or an unknown one, keeps the monthly-limit answer
+    (``thinking_power_exhausted``). Provider costs never appear here.
+    """
     if billing_context is None:
         usage_state = get_usage_meter_state(user, current_app.config)
         plan_key = to_public_plan(user.subscription_plan)
@@ -5851,12 +5865,13 @@ def _insufficient_credits_payload(user, required_credits, *, billing_context=Non
     remaining_tokens = usage_state.get("remaining")
     remaining_credits = tokens_to_credits(remaining_tokens, precision=1)
     reset_at = usage_state.get("reset_at")
-    return {
+    required = tokens_to_credits(int(required_credits or 0), precision=1)
+    payload = {
         "error": "You've reached your monthly thinking power. Add credits, upgrade, or wait for your reset.",
         "code": "thinking_power_exhausted",
         "legacy_code": "credits_exhausted",
         "upgrade_url": "/account?tab=billing",
-        "required_credits": tokens_to_credits(int(required_credits or 0), precision=1),
+        "required_credits": required,
         "credits_remaining": remaining_credits,
         "plan_key": plan_key,
         "monthly_credit_limit": tokens_to_credits(usage_state.get("monthly_limit"), precision=0),
@@ -5864,6 +5879,22 @@ def _insufficient_credits_payload(user, required_credits, *, billing_context=Non
         "cycle_reset_at": reset_at.isoformat() if reset_at else None,
         "suggestion": "Add credits, upgrade your plan, or continue after reset.",
     }
+    if available_credits is not None:
+        available = tokens_to_credits(max(0, int(available_credits)), precision=1)
+        payload["available_credits"] = available
+        payload["credits_remaining"] = available  # the balance this decision was made on
+        if int(available_credits) > 0:
+            payload.update({
+                "error": (
+                    f"This request needs at least {_credit_amount_label(required)} credits of thinking power, "
+                    f"and you have {_credit_amount_label(available)} left. "
+                    "Add credits, upgrade, or wait for your reset."
+                ),
+                "code": "insufficient_credits",
+                "legacy_code": "insufficient_credits",
+                "suggestion": "Add credits, upgrade your plan, or continue after reset.",
+            })
+    return payload
 
 
 def _reserve_preflight_credits(user, model_type, *, token_hint=None):
@@ -12929,6 +12960,78 @@ def _conversation_routing_signals(user_message, chat_history, *, attachments=Non
     }
 
 
+def _conversation_route_plan(user_message, chat_history, model_selection, *, session=None,
+                             intake_context=None, view_context=None, attachments=None):
+    """A conversation turn's provider routes, in the order generation tries them.
+
+    The one source for both the reply (``_generate_assistant_reply_core`` and its
+    streaming twin) and the turn's credit reservation, so the reservation is
+    priced at the model the turn actually uses. With attachments the turn uses
+    one Anthropic route (``routes`` holds only it). Pure: reads configuration
+    and the given context, writes nothing.
+    """
+    routing_signals = _conversation_routing_signals(
+        user_message,
+        chat_history,
+        attachments=attachments,
+        session=session,
+        view_context=view_context,
+    )
+    if attachments:
+        legacy_routes = [{
+            "provider": "anthropic",
+            "model_key": "attachment_required",
+            "model": _anthropic_model_for_selection(model_selection),
+        }]
+    else:
+        objective = normalize_strategy_objective(
+            ((intake_context or {}).get("objective") if isinstance(intake_context, dict) else None) or "balanced"
+        )
+        intent = _classify_turn_intent(view_context, user_message)
+        legacy_routes = _resolve_generation_routes(model_selection, objective, intent=intent)
+    routes, decision = _resolve_governed_routes(
+        legacy_routes,
+        operation_type="conversation",
+        text=user_message,
+        **routing_signals,
+    )
+    if attachments:
+        routes = [next((route for route in routes if route.get("provider") == "anthropic"), legacy_routes[0])]
+    return {"routes": routes, "decision": decision, "legacy_routes": legacy_routes, "signals": routing_signals}
+
+
+def _conversation_reservation_model(user_message, chat_history, model_selection, *, session=None,
+                                    attachments=None):
+    """The (provider, model) a conversation turn routes to first: its credit reservation is priced there.
+
+    None when it cannot be told, and the reservation then holds the costliest
+    configured model (fail safe). Never fails the turn.
+    """
+    session = session if isinstance(session, dict) else {}
+    try:
+        routes = _conversation_route_plan(
+            user_message, chat_history, model_selection, session=session,
+            intake_context=session.get("intake_context"), view_context=session.get("view_context"),
+            attachments=attachments,
+        )["routes"]
+    except Exception:
+        current_app.logger.exception("conversation reservation route could not be resolved")
+        return None
+    if not routes:
+        return None
+    return routes[0].get("provider"), routes[0].get("model")
+
+
+def _model_type_reservation_route(model_type):
+    """The (provider, model) a governed operation for ``model_type`` routes to first, or None."""
+    normalized = normalize_model_type(model_type) or "orbit"
+    backing = (get_model_catalog(current_app.config, include_backing_ids=True).get(normalized) or {})
+    routes = _resolve_generation_routes({"model_type": normalized, "llm_model": backing.get("llm_model")})
+    if not routes:
+        return None
+    return routes[0].get("provider"), routes[0].get("model")
+
+
 def _conversation_provider_unavailable_error(*, failover_log, governance_decision, legacy_routes):
     error = ConversationProviderUnavailable(ANALYSIS_UNAVAILABLE_MESSAGE)
     usage = _attach_failover_usage(
@@ -13323,30 +13426,14 @@ def _generate_assistant_reply_core(
 ):
     if isinstance(session, dict):
         session.pop("_fact_update_failure", None)
-    routing_signals = _conversation_routing_signals(
-        user_message,
-        chat_history,
-        attachments=attachments,
-        session=session,
-        view_context=view_context,
+    route_plan = _conversation_route_plan(
+        user_message, chat_history, model_selection, session=session, intake_context=intake_context,
+        view_context=view_context, attachments=attachments,
     )
+    routing_signals = route_plan["signals"]
     if attachments:
-        legacy_model = _anthropic_model_for_selection(model_selection)
-        legacy_routes = [{
-            "provider": "anthropic",
-            "model_key": "attachment_required",
-            "model": legacy_model,
-        }]
-        routes, decision = _resolve_governed_routes(
-            legacy_routes,
-            operation_type="conversation",
-            text=user_message,
-            **routing_signals,
-        )
-        selected_route = next(
-            (route for route in routes if route.get("provider") == "anthropic"),
-            legacy_routes[0],
-        )
+        legacy_routes, decision = route_plan["legacy_routes"], route_plan["decision"]
+        selected_route = route_plan["routes"][0]
         routed_selection = {**(model_selection or {}), "llm_model": selected_route["model"]}
         result = _generate_assistant_reply_anthropic(
             user_message,
@@ -13375,17 +13462,8 @@ def _generate_assistant_reply_core(
             user_id=user_id, thread_id=thread_id, actions=actions, project=project,
         )
         return reply, usage, actions, mutations, undo_snapshot
-    objective = normalize_strategy_objective(
-        ((intake_context or {}).get("objective") if isinstance(intake_context, dict) else None) or "balanced"
-    )
-    intent = _classify_turn_intent(view_context, user_message)
-    legacy_routes = _resolve_generation_routes(model_selection, objective, intent=intent)
-    routes, governance_decision = _resolve_governed_routes(
-        legacy_routes,
-        operation_type="conversation",
-        text=user_message,
-        **routing_signals,
-    )
+    legacy_routes, routes = route_plan["legacy_routes"], route_plan["routes"]
+    governance_decision = route_plan["decision"]
     last_error = None
     failover_log = []
     for route in routes:
@@ -13534,30 +13612,14 @@ def _stream_assistant_reply_events_core(
 ):
     if isinstance(session, dict):
         session.pop("_fact_update_failure", None)
-    routing_signals = _conversation_routing_signals(
-        user_message,
-        chat_history,
-        attachments=attachments,
-        session=session,
-        view_context=view_context,
+    route_plan = _conversation_route_plan(
+        user_message, chat_history, model_selection, session=session, intake_context=intake_context,
+        view_context=view_context, attachments=attachments,
     )
+    routing_signals = route_plan["signals"]
     if attachments:
-        legacy_model = _anthropic_model_for_selection(model_selection)
-        legacy_routes = [{
-            "provider": "anthropic",
-            "model_key": "attachment_required",
-            "model": legacy_model,
-        }]
-        routes, governance_decision = _resolve_governed_routes(
-            legacy_routes,
-            operation_type="conversation",
-            text=user_message,
-            **routing_signals,
-        )
-        selected_route = next(
-            (route for route in routes if route.get("provider") == "anthropic"),
-            legacy_routes[0],
-        )
+        legacy_routes, governance_decision = route_plan["legacy_routes"], route_plan["decision"]
+        selected_route = route_plan["routes"][0]
         routed_selection = {**(model_selection or {}), "llm_model": selected_route["model"]}
         buffered = list(_stream_assistant_reply_events_anthropic(
             user_message,
@@ -13594,17 +13656,8 @@ def _stream_assistant_reply_events_core(
                 operation_type="conversation",
             )
         return
-    objective = normalize_strategy_objective(
-        ((intake_context or {}).get("objective") if isinstance(intake_context, dict) else None) or "balanced"
-    )
-    intent = _classify_turn_intent(view_context, user_message)
-    legacy_routes = _resolve_generation_routes(model_selection, objective, intent=intent)
-    routes, governance_decision = _resolve_governed_routes(
-        legacy_routes,
-        operation_type="conversation",
-        text=user_message,
-        **routing_signals,
-    )
+    legacy_routes, routes = route_plan["legacy_routes"], route_plan["routes"]
+    governance_decision = route_plan["decision"]
     failover_log = []
     last_error = None
     for route in routes:
@@ -15752,7 +15805,7 @@ def _modern_turn_payload_credits(turn, payload, outcome, raw_usage=None):
 
 
 def _submit_modern_turn(turn, *, produce, finish, streaming, route, idempotency_key, request_fingerprint,
-                        project=None, save_before_generation=False):
+                        project=None, save_before_generation=False, reservation_model=None):
     """Submit one durable turn and save its customer payload before settlement."""
     from app import billing_runtime_ai as modern_ai
 
@@ -15789,6 +15842,7 @@ def _submit_modern_turn(turn, *, produce, finish, streaming, route, idempotency_
         request_fingerprint=request_fingerprint, prompt_family="conversation",
         before_authorize=save_user_turn if save_before_generation else None, prepare_response=prepare_response,
         prepare_failure=prepare_response if save_before_generation else None,
+        reservation_model=reservation_model,
     )
 
 
@@ -15832,9 +15886,12 @@ def _submit_modern_conversation_turn(turn, req, *, streaming):
             mutations=value["mutations"], undo_snapshot=value["undo_snapshot"], streaming=streaming,
         )
 
+    reservation_model = _conversation_reservation_model(
+        req.user_message, req.chat_history, req.model_selection, session=turn.session, attachments=req.attachments)
     return _submit_modern_turn(turn, produce=produce, finish=finish, streaming=streaming, route=req.route,
                                idempotency_key=req.idempotency_key, request_fingerprint=req.request_fingerprint,
-                               project=req.project, save_before_generation=True)
+                               project=req.project, save_before_generation=True,
+                               reservation_model=reservation_model)
 
 
 def _modern_turn_failure(turn, req, pending, outcome):
@@ -18565,6 +18622,8 @@ def conversation_regenerate():
             streaming=stream_requested, route=request.endpoint, idempotency_key=idempotency_key,
             request_fingerprint=request_fingerprint,
             project=turn_project,
+            reservation_model=_conversation_reservation_model(
+                user_message, regen_history, model_selection, session=session),
         )
         if stream_requested:
             return _stream_modern_conversation_turn(turn, None, submission)

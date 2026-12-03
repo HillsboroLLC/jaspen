@@ -140,3 +140,72 @@ def test_work_organization_uses_the_callers_canonical_project(db):
         assert rt.operation_organization_id(session, other, "duplicate") == work_org.id
         assert rt.operation_organization_id(session, other) == work_org.id
     assert rt.operation_organization_id(session, other, "duplicate") == unrelated.id
+
+
+# ---------------------------------------------------------------------------
+# The first hold is priced at the model the work routes to
+# ---------------------------------------------------------------------------
+
+CANDIDATES = [("anthropic", "claude-haiku-4-5"), ("anthropic", "claude-opus-4-8"),
+              ("anthropic", "claude-sonnet-5"), ("google", "gemini-pro-test")]
+
+
+@pytest.mark.parametrize("provider,model,expected", [
+    ("anthropic", "claude-sonnet-5", ("anthropic", "claude-sonnet-5")),
+    ("gemini", "gemini-pro-test", ("google", "gemini-pro-test")),  # routes say gemini; pricing says google
+    ("anthropic", "claude-unpriced", None),
+    (None, None, None),
+])
+def test_a_route_names_its_priced_candidate(provider, model, expected):
+    assert rt.reservation_candidate(CANDIDATES, provider, model) == expected
+
+
+@pytest.mark.parametrize("model_type,model", [
+    ("pluto", "claude-haiku-4-5"), ("orbit", "claude-sonnet-5"), ("titan", "claude-opus-4-8"),
+])
+@pytest.mark.parametrize("api_key", [None, "test-key-not-real"])
+def test_a_governed_operation_reserves_at_its_model_type(app, monkeypatch, model_type, model, api_key):
+    from app.routes.ai_agent import _model_type_reservation_route
+
+    monkeypatch.setitem(app.config, "ANTHROPIC_API_KEY", api_key)
+    with app.test_request_context():
+        assert _model_type_reservation_route(model_type) == ("anthropic", model)
+
+
+def test_a_conversation_reserves_at_the_route_its_reply_uses(app, monkeypatch):
+    from app.routes import ai_agent
+
+    monkeypatch.setitem(app.config, "ANTHROPIC_API_KEY", "test-key-not-real")
+    with app.test_request_context():
+        for model_type, model in (("orbit", "claude-sonnet-5"), ("titan", "claude-opus-4-8")):
+            selection = {"model_type": model_type, "llm_model": model}
+            plan = ai_agent._conversation_route_plan("Should we bid?", [], selection)
+            assert ai_agent._conversation_reservation_model("Should we bid?", [], selection) == (
+                plan["routes"][0]["provider"], plan["routes"][0]["model"]) == ("anthropic", model)
+        attached = ai_agent._conversation_reservation_model(
+            "Read this", [], {"model_type": "orbit", "llm_model": "claude-sonnet-5"}, attachments=[{"name": "a"}])
+        assert attached == ("anthropic", "claude-sonnet-5")
+
+        def broken(*_a, **_k):
+            raise RuntimeError("routing unavailable")
+
+        monkeypatch.setattr(ai_agent, "_conversation_route_plan", broken)
+        # Unknown: the reservation falls back to the costliest candidate; the turn is never failed here.
+        assert ai_agent._conversation_reservation_model("Hi", [], {"model_type": "orbit"}) is None
+
+
+def test_the_insufficient_credit_answer_distinguishes_an_empty_balance(app, db):
+    from app.routes.ai_agent import _insufficient_credits_payload
+
+    user = _user(db.session)
+    db.session.commit()
+    with app.test_request_context():
+        short = _insufficient_credits_payload(user, 75_600, available_credits=50_000)
+        empty = _insufficient_credits_payload(user, 75_600, available_credits=0)
+        unknown = _insufficient_credits_payload(user, 75_600)
+    assert (short["code"], short["required_credits"], short["available_credits"]) == ("insufficient_credits", 75.6, 50)
+    assert short["error"].startswith("This request needs at least 75.6 credits") and "50 left" in short["error"]
+    assert (empty["code"], empty["available_credits"]) == ("thinking_power_exhausted", 0)
+    assert empty["error"] == unknown["error"] == (
+        "You've reached your monthly thinking power. Add credits, upgrade, or wait for your reset.")
+    assert unknown["code"] == "thinking_power_exhausted" and "available_credits" not in unknown

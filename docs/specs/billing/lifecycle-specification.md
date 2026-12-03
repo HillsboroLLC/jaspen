@@ -109,9 +109,14 @@ billing behavior is unchanged until the approved AI usage integration phase
   quality, determines billability.
 - A delivered response settles the actual billable usage of the provider
   attempt that produced it, converted under the bound pricing-policy version,
-  floored at zero and capped by the reservation unless an atomic supplemental
-  reservation succeeds. Usage above that cap is recorded as Jaspen-absorbed,
-  never silently dropped.
+  floored at zero and capped by the reservation plus one atomic supplemental
+  reservation of what the reservation ceiling and the member's spendable
+  balance allow; a balance is never made negative. Usage above that cap is
+  recorded as Jaspen-absorbed, never silently dropped.
+- The first hold is priced at the model the work is routed to (its bound
+  rates for the runtime's first-hold token assumption), not at the costliest
+  configured model; other configured models stay authorized for fallbacks and
+  tool calls. When the routed model cannot be told, the costliest is held.
 - Response quality, accuracy, usefulness, or customer satisfaction never
   determines billability.
 - Unused reservation is released in the same transaction as settlement.

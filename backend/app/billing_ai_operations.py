@@ -17,8 +17,9 @@ billability policy of 2026-11-11 as amended by the founder on 2026-11-16 and
   arrives is recorded as delivered (never charged, never re-reserved);
 * a delivered response settles the actual billable usage of the provider
   attempt that produced it, converted under the bound pricing version, capped
-  by the reservation unless one atomic supplemental reservation succeeds;
-  usage above the cap is recorded as Jaspen-absorbed, never dropped;
+  by the reservation plus one atomic supplemental reservation of what the
+  reservation ceiling and the spendable balance allow (never a negative
+  balance); usage above that cap is recorded as Jaspen-absorbed, never dropped;
 * undelivered attempts, failed attempts before a fallback delivers, and usage
   that is not provider-reported are never charged; they are recorded as
   Jaspen-absorbed with evidence;
@@ -829,8 +830,32 @@ def _request_bound(runaway, max_input_tokens, max_output_tokens, required):
     return None
 
 
+def _reserve_pair(pairs, reserve_for):
+    """The candidate the first hold is priced at: the model selected for the work, or None.
+
+    ``None`` keeps the conservative rule (the most expensive candidate) for a
+    caller that does not know which model its work will use. A named model must
+    be one of the operation's candidates, so the hold is always priced by the
+    bound pricing version.
+    """
+    if reserve_for is None:
+        return None
+    if not isinstance(reserve_for, (list, tuple)) or len(reserve_for) != 2:
+        raise AIBillingError("reserve_for is a (provider, model) pair")
+    pair = (_text(reserve_for[0], "provider", 32), _text(reserve_for[1], "model", 255))
+    if pair not in pairs:
+        raise AIBillingError("reserve_for must be one of the operation's candidates")
+    return pair
+
+
+def _required_credits(rates, per_usd, max_input_tokens, max_output_tokens, reserve_pair):
+    """The first hold: the selected model's cost at the token assumption, else the costliest candidate's."""
+    priced = [rates[reserve_pair]] if reserve_pair is not None else list(rates.values())
+    return max(1, max(_credits(_cost(rate, max_input_tokens, max_output_tokens), per_usd) for rate in priced))
+
+
 def preflight_ai_operation(session, *, operation_id, actor_user_id, candidates, max_input_tokens,
-                           max_output_tokens):
+                           max_output_tokens, reserve_for=None):
     """Pure availability query (D06): no lock, no claim, no row is written."""
     op = session.get(AIOperation, operation_id)
     if op is None or op.organization_id is None:
@@ -842,11 +867,9 @@ def preflight_ai_operation(session, *, operation_id, actor_user_id, candidates, 
     at = _clock(session)
     pricing, per_usd = _effective_pricing(session, at)
     pairs = _candidates(candidates)
-    required = max(1, max(
-        _credits(_cost(_rate(session, pricing.id, p, m), _count(max_input_tokens, "max_input_tokens"),
-                       _count(max_output_tokens, "max_output_tokens")), per_usd)
-        for p, m in pairs
-    ))
+    rates = {pair: _rate(session, pricing.id, *pair) for pair in pairs}
+    required = _required_credits(rates, per_usd, _count(max_input_tokens, "max_input_tokens"),
+                                 _count(max_output_tokens, "max_output_tokens"), _reserve_pair(pairs, reserve_for))
     capacity, rules = _effective_capacity(session, at)
     tier_key, _tier_rules = _tier(session, account.id, rules, at)
     available = sum(a for _lot, a in _spendable(session, account.id, actor_user_id, at, lock=False))
@@ -860,8 +883,13 @@ def preflight_ai_operation(session, *, operation_id, actor_user_id, candidates, 
 
 def authorize_ai_operation(session, *, operation_id, actor_user_id, step_key, candidates, max_input_tokens,
                            max_output_tokens, root_operation_id=None, resumed_from_operation_id=None,
-                           unavailable_providers=None):
+                           unavailable_providers=None, reserve_for=None):
     """Bind pricing and capacity, reserve credits, then authorize capacity (D06, D21, D22).
+
+    ``reserve_for`` names the candidate the work is routed to: the first hold is
+    priced at that model's bound rates. The other candidates stay authorized
+    (fallbacks and tool calls), and settlement charges the actual usage of
+    whichever model delivered. Without it, the costliest candidate is held.
 
     The hold is a reservation lease: the running worker renews it with
     ``renew_ai_operation_reservation`` and no provider call may start after
@@ -874,16 +902,20 @@ def authorize_ai_operation(session, *, operation_id, actor_user_id, step_key, ca
     _require_read_committed(session)
     step_key = _text(step_key, "step_key", 160)
     pairs = _candidates(candidates)
+    reserve_pair = _reserve_pair(pairs, reserve_for)
     max_input_tokens = _count(max_input_tokens, "max_input_tokens")
     max_output_tokens = _count(max_output_tokens, "max_output_tokens")
     if (root_operation_id is None) != (resumed_from_operation_id is None):
         raise AIBillingError("a resumed operation names both its root and the operation it resumes")
-    fingerprint = _fingerprint({
+    facts = {
         "operation": operation_id, "actor": actor_user_id, "step": step_key,
         "candidates": [list(p) for p in pairs], "max_input_tokens": max_input_tokens,
         "max_output_tokens": max_output_tokens, "root": root_operation_id,
         "resumed_from": resumed_from_operation_id,
-    })
+    }
+    if reserve_pair is not None:  # absent keeps earlier operations' fingerprints unchanged
+        facts["reserve_for"] = list(reserve_pair)
+    fingerprint = _fingerprint(facts)
 
     op_row = session.get(AIOperation, operation_id)
     if op_row is None or op_row.organization_id is None:
@@ -922,8 +954,7 @@ def authorize_ai_operation(session, *, operation_id, actor_user_id, step_key, ca
     capacity, rules = _effective_capacity(session, at)
     tier_key, tier_rules = _tier(session, account.id, rules, at)
     runaway = rules["runaway"]
-    required = max(1, max(_credits(_cost(rate, max_input_tokens, max_output_tokens), per_usd)
-                          for rate in rates.values()))
+    required = _required_credits(rates, per_usd, max_input_tokens, max_output_tokens, reserve_pair)
     exceeded = _request_bound(runaway, max_input_tokens, max_output_tokens, required)
     if exceeded is not None:
         raise RunawayLimitError(f"the requested operation exceeds the policy's {exceeded} bound", limit=exceeded)
@@ -1363,10 +1394,14 @@ def settle_delivered_operation(session, *, operation_id, delivered_attempt_numbe
     held = sum(amount for _e, amount in holds)
     supplemental = 0
     if due > held:
-        need = due - held
+        # One atomic supplemental hold for what the delivered usage still needs, limited to what the
+        # reservation ceiling and the member's spendable balance allow: the charge reconciles to the
+        # actual usage as far as the balance goes, and a balance never goes negative. Any rest is
+        # recorded below as Jaspen-absorbed.
         lots = _spendable(session, op.billing_account_id, op.actor_user_id, at)
-        room = int(reservation.authorized_amount) - reserved_total
-        if need <= room and need <= sum(a for _l, a in lots):
+        room = max(0, int(reservation.authorized_amount) - reserved_total)
+        need = min(due - held, room, sum(a for _l, a in lots))
+        if need > 0:
             _hold(session, op, reservation, need, lots, round_number=2, at=at)
             supplemental = need
             holds, _total = _open_holds(session, reservation.id)

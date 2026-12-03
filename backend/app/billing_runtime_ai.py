@@ -42,10 +42,14 @@ SETTLEMENT_MARGIN_SECONDS = 15
 class ModernOperationRefused(RuntimeError):
     """A modern operation could not start; ``code`` is operational, never customer wording."""
 
-    def __init__(self, code, detail=None, *, billing_context=None):
+    def __init__(self, code, detail=None, *, billing_context=None, required_credits=None, available_credits=None):
         super().__init__(detail or code)
         self.code = code
         self.billing_context = billing_context
+        # A credit refusal's facts in ledger units, for the customer's message: what this request needed and
+        # what the member could spend. Never provider costs.
+        self.required_credits = required_credits
+        self.available_credits = available_credits
 
 
 def input_token_bound(input_characters):
@@ -191,6 +195,18 @@ def configured_candidates(session, config):
     return candidates
 
 
+def reservation_candidate(candidates, provider, model):
+    """The configured candidate a route's ``(provider, model)`` names, or None.
+
+    Routes name Gemini as ``gemini``; Phase 12 prices it as ``google``.
+    """
+    if not provider or not model:
+        return None
+    provider = "google" if str(provider).strip().lower() in ("gemini", "google") else str(provider).strip().lower()
+    pair = (provider, str(model).strip())
+    return pair if pair in {tuple(c) for c in candidates} else None
+
+
 def _run_registered(ctx):
     """The worker executor: run the submitting process's in-memory generation under the call recorder."""
     from .ai_providers import observer as provider_observer
@@ -267,15 +283,25 @@ def _find_replay(session, *, context, user_id, key, fingerprint):
     ):
         raise ModernOperationRefused("idempotency_conflict")
     if session.get(AIDeliveryJob, operation.id) is None:
-        raise ModernOperationRefused(operation.error_code or "delivery_pending", billing_context=context)
+        refusal = ((operation.metadata_json or {}).get("credit_refusal") or {}) if isinstance(
+            operation.metadata_json, dict) else {}
+        raise ModernOperationRefused(operation.error_code or "delivery_pending", billing_context=context,
+                                     required_credits=refusal.get("required_credits"),
+                                     available_credits=refusal.get("available_credits"))
     return operation.id
 
 
 def submit_modern_operation(session, *, context, user_id, operation_type, generate, max_output_tokens,
                             config, provider_timeout_seconds, thread_id=None, route=None, streaming=None,
                             idempotency_key=None, request_fingerprint=None, prompt_family=None,
-                            before_authorize=None, prepare_response=None, prepare_failure=None):
+                            before_authorize=None, prepare_response=None, prepare_failure=None,
+                            reservation_model=None):
     """Claim, authorize and submit one modern operation; commits.
+
+    ``reservation_model`` is the ``(provider, model)`` the work is routed to; the
+    first hold is priced at that model. Every configured candidate stays
+    authorized for fallbacks and tool calls. When the model is unknown or not
+    priced, the costliest candidate is held (fail safe).
 
     Returns the operation ID and its local pending executor, if this request
     created the operation. A retry follows the durable job of the winner.
@@ -299,16 +325,25 @@ def submit_modern_operation(session, *, context, user_id, operation_type, genera
             )
             if before_authorize is not None:
                 before_authorize()
+            candidates = configured_candidates(session, config)
+            provider, model = tuple(reservation_model) if reservation_model else (None, None)
+            reserve_for = reservation_candidate(candidates, provider, model)
             auth = authorize_ai_operation(
                 session, operation_id=operation.id, actor_user_id=str(user_id), step_key=f"{operation_type}:1",
-                candidates=[list(pair) for pair in configured_candidates(session, config)],
+                candidates=[list(pair) for pair in candidates],
                 max_input_tokens=INITIAL_INPUT_BOUND,
                 max_output_tokens=max(1, min(int(max_output_tokens or 1), INITIAL_OUTPUT_BOUND)),
+                reserve_for=list(reserve_for) if reserve_for is not None else None,
             )
             refusal = None
+            refusal_facts = {}
             if auth.outcome != "authorized":
                 refusal = auth.outcome
                 operation.status, operation.error_code = "failed", refusal
+                if refusal == "credit_exhausted":
+                    refusal_facts = {"required_credits": int(auth.required_credits),
+                                     "available_credits": int(auth.available_credits or 0)}
+                    operation.metadata_json = {**(operation.metadata_json or {}), "credit_refusal": refusal_facts}
             else:
                 try:
                     worker.submit_delivery(
@@ -331,7 +366,7 @@ def submit_modern_operation(session, *, context, user_id, operation_type, genera
         raise
     session.commit()  # the job is durable before any provider call
     if refusal is not None:
-        raise ModernOperationRefused(refusal, billing_context=context)
+        raise ModernOperationRefused(refusal, billing_context=context, **refusal_facts)
     pending = _REGISTRY[operation.id] = _Pending(generate, prepare_response, prepare_failure)
     worker.start_in_process(operation.id)
     return operation.id, pending
@@ -395,7 +430,8 @@ def _jsonable(value):
 
 
 def execute_modern_operation(user, *, context, generate, operation_type, idempotency_key, request_fingerprint,
-                             max_tokens, thread_id=None, validate=None, prompt_family=None, prepare=None):
+                             max_tokens, thread_id=None, validate=None, prompt_family=None, prepare=None,
+                             reservation_model=None):
     """``ai_runtime.execute_customer_operation`` for a modern organization: the same ``(value, usage,
     settlement)`` contract, through Phase 12 and the worker. A failure is never charged and raises the
     generation's own error, as the legacy path does."""
@@ -428,6 +464,7 @@ def execute_modern_operation(user, *, context, generate, operation_type, idempot
         provider_timeout_seconds=anthropic_provider.request_timeout_seconds(), thread_id=thread_id,
         streaming=False, idempotency_key=idempotency_key, request_fingerprint=request_fingerprint,
         prompt_family=prompt_family, prepare_response=prepare_response if prepare is not None else None,
+        reservation_model=reservation_model,
     )
     try:
         outcome = wait_for_outcome(operation_id=operation_id, context=context, user_id=user.id,
