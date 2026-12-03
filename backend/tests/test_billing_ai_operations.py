@@ -1227,6 +1227,8 @@ def test_sqlite_migration_matches_models_guards_and_downgrade_is_safe(tmp_path):
         flask_db.metadata.create_all(engine, tables=tables)
         with _ops(engine):
             module.upgrade()
+            # Prompt-cache usage columns (a9c1e3b5d7f2) are part of the current models.
+            ScriptDirectory(MIGRATIONS_DIR).get_revision("a9c1e3b5d7f2").module.upgrade()
         _assert_models_match(engine)
         with engine.connect() as connection:
             names = set(connection.execute(sa.text("SELECT name FROM sqlite_master WHERE type='trigger'")).scalars())
@@ -1274,7 +1276,7 @@ def _migrated_engine():
     engine = sa.create_engine(url, pool_size=12, max_overflow=4)
     with engine.connect() as connection:
         revision = connection.execute(sa.text("SELECT version_num FROM alembic_version")).scalar_one_or_none()
-    if revision not in {REVISION, "d2f4a6c8e0b3", "f3a5c7e9b1d2", "c8a9989843b5", "a1f3c5e7b9d0", "e7b9d1f3a5c6", "d7e9b1c3a5f8"}:
+    if revision not in {REVISION, "d2f4a6c8e0b3", "f3a5c7e9b1d2", "c8a9989843b5", "a1f3c5e7b9d0", "e7b9d1f3a5c6", "d7e9b1c3a5f8", "a9c1e3b5d7f2"}:
         engine.dispose()
         pytest.fail(f"Phase 12 migrated tests require Alembic head {REVISION} or Phase 14; found {revision!r}")
     return engine

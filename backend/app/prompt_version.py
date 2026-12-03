@@ -61,6 +61,15 @@ PROMPT_FAMILIES = {
     # renderers in other modules whose framing text the sections include.
     'conversation': (_AI_AGENT, (
         '_SYSTEM_PROMPT_PREFIX',
+        '_PROMPT_SEGMENTS',
+        '_PROMPT_CORE',
+        '_PROMPT_DATA_ANALYSIS',
+        '_PROMPT_SCORECARD_EDITING',
+        '_PROMPT_EXECUTION',
+        '_system_prompt_prefix',
+        '_decision_stage',
+        '_SCORED_STAGE_TOOLS',
+        '_tools_for_stage',
         '_build_agent_system_prompt',
         '_build_shared_system_prompt',
         '_original_intake_prompt_suffix',

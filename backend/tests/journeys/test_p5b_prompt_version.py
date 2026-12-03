@@ -135,7 +135,7 @@ def test_editing_a_cross_module_prompt_renderer_changes_the_conversation_version
 
 
 def test_editing_listed_prompt_text_changes_the_version(app):
-    edited = _edit_source("app.routes.ai_agent", "_SYSTEM_PROMPT_PREFIX = (", "_SYSTEM_PROMPT_PREFIX = (  ")
+    edited = _edit_source("app.routes.ai_agent", "Think like a top-tier operator", "Think like a top-tier  operator")
     assert pv.compute_prompt_version("conversation", sources=edited) != pv.compute_prompt_version("conversation")
 
 

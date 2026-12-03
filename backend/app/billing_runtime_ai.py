@@ -107,13 +107,16 @@ class Phase12CallRecorder:
             component = "tool_iteration"
         max_input = input_token_bound(request.get("input_characters"))
         max_output = max(1, int(request.get("max_output_tokens") or 1))
-        self._ctx.check_call(attempt_number=self._attempt, call_index=self._call_index, provider=provider,
-                             model=model, max_input_tokens=max_input, max_output_tokens=max_output)
+        checked = self._ctx.check_call(attempt_number=self._attempt, call_index=self._call_index,
+                                       provider=provider, model=model, max_input_tokens=max_input,
+                                       max_output_tokens=max_output)
         return {"attempt": self._attempt, "call_index": self._call_index, "component": component,
-                "provider": provider, "model": model, "requested_at": self._ctx.now()}
+                "provider": provider, "model": model, "requested_at": self._ctx.now(),
+                # Phase 12 prices cached input for this model: the adapter may ask the provider to cache.
+                "cache_pricing": bool(isinstance(checked, dict) and checked.get("cache_pricing"))}
 
     def after_call(self, handle, outcome, *, input_tokens, output_tokens, error=None, status_code=None,
-                   request_id=None):
+                   request_id=None, cache_write_tokens=None, cache_read_tokens=None):
         reported = input_tokens is not None and output_tokens is not None
         mapped = {"succeeded": "succeeded", "abandoned": "cancelled"}.get(outcome)
         if mapped is None:
@@ -127,6 +130,9 @@ class Phase12CallRecorder:
             requested_at=handle["requested_at"], finished_at=self._ctx.now(),
             error_category=None if mapped == "succeeded" else (type(error).__name__ if error else mapped),
             provider_request_id=request_id,
+            **({"cache_write_input_tokens": int(cache_write_tokens or 0),
+                "cache_read_input_tokens": int(cache_read_tokens or 0)}
+               if reported and (cache_write_tokens or cache_read_tokens) else {}),
         )
         self.recorded_calls += 1
         if mapped == "succeeded":

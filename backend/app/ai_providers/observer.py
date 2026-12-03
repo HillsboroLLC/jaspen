@@ -55,20 +55,28 @@ def input_characters(*parts):
 
 
 class ObservedCall:
-    """One announced request; reports exactly once."""
+    """One announced request; reports exactly once.
+
+    ``cache_pricing`` is the observer's word that cached input of this request can be priced exactly; only
+    then may the adapter ask the provider to cache. Cached input is reported apart from ``input_tokens``
+    (the provider's uncached remainder) and only when there is some.
+    """
 
     def __init__(self, observer, handle):
         self._observer = observer
         self._handle = handle
         self._reported = False
+        self.cache_pricing = bool(isinstance(handle, dict) and handle.get("cache_pricing"))
 
     def report(self, outcome, *, input_tokens=None, output_tokens=None, error=None, status_code=None,
-               request_id=None):
+               request_id=None, cache_write_tokens=None, cache_read_tokens=None):
         if self._reported:
             return
         self._reported = True
+        cached = ({"cache_write_tokens": int(cache_write_tokens or 0), "cache_read_tokens": int(cache_read_tokens or 0)}
+                  if (cache_write_tokens or cache_read_tokens) else {})
         self._observer.after_call(self._handle, outcome, input_tokens=input_tokens, output_tokens=output_tokens,
-                                  error=error, status_code=status_code, request_id=request_id)
+                                  error=error, status_code=status_code, request_id=request_id, **cached)
 
 
 def announce(provider, model, *, max_output_tokens, input_chars):

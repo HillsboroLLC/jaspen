@@ -125,6 +125,15 @@ class UnpricedModelError(AIBillingError):
     """A provider/model has no exact rate in the bound pricing version."""
 
 
+class OperationCreditLimitError(AIBillingError):
+    """The operation's recorded cost already reaches what the account can pay; no further provider call starts.
+
+    Not resumable: more credits are needed. Work already delivered settles as usual, capped at the balance.
+    """
+
+    limit = "operation_credits"
+
+
 class CapacityPolicyRequiredError(AIBillingError):
     """No effective, valid capacity policy covers this account (fail closed)."""
 
@@ -254,11 +263,47 @@ def _credits(cost_usd, credits_per_usd):
     return int(product.to_integral_value(rounding=ROUND_CEILING))
 
 
-def _cost(rate, input_tokens, output_tokens):
-    """Exact USD cost of a token quantity under one bound per-1M rate entry."""
+# Prompt-cache rates live on the bound rate entry (``cache_tool_rate_json``), in USD per 1M tokens, so they are
+# versioned and approved with the rest of the pricing. A 5-minute cache write and a cache read are the only
+# cache token kinds Jaspen sends; a version without them never prices (or permits) cached requests.
+CACHE_WRITE_RATE_KEY = "cache_write_5m_input"
+CACHE_READ_RATE_KEY = "cache_read_input"
+
+
+def cache_rates(rate):
+    """``(write, read)`` USD per 1M cached input tokens from a rate entry, or ``None`` when it prices no cache."""
+    table = getattr(rate, "cache_tool_rate_json", None)
+    if not isinstance(table, dict):
+        return None
+    try:
+        write, read = Decimal(str(table[CACHE_WRITE_RATE_KEY])), Decimal(str(table[CACHE_READ_RATE_KEY]))
+    except (KeyError, ArithmeticError, ValueError):
+        return None
+    if not (write.is_finite() and read.is_finite()) or write < 0 or read < 0:
+        return None
+    return write, read
+
+
+def _cost(rate, input_tokens, output_tokens, cache_write_tokens=0, cache_read_tokens=0):
+    """Exact USD cost of a token quantity under one bound per-1M rate entry.
+
+    ``input_tokens`` is the uncached input; cached input is priced at the entry's own cache rates. Cached
+    tokens under an entry with no cache rates are never priced by guess: the model is unpriced for them.
+    """
+    cached = int(cache_write_tokens or 0) or int(cache_read_tokens or 0)
     with _exact():
-        return (Decimal(input_tokens) * Decimal(rate.input_rate)
-                + Decimal(output_tokens) * Decimal(rate.output_rate)) / MILLION
+        cost = (Decimal(input_tokens) * Decimal(rate.input_rate)
+                + Decimal(output_tokens) * Decimal(rate.output_rate))
+        if cached:
+            rates = cache_rates(rate)
+            if rates is None:
+                raise UnpricedModelError(f"{rate.provider}/{rate.model} has no cache rate in the bound pricing version")
+            cost += Decimal(int(cache_write_tokens or 0)) * rates[0] + Decimal(int(cache_read_tokens or 0)) * rates[1]
+        return cost / MILLION
+
+
+def _cached_tokens(call):
+    return int(getattr(call, "cache_write_input_tokens", None) or 0), int(getattr(call, "cache_read_input_tokens", None) or 0)
 
 
 def _call_cost(session, call):
@@ -266,7 +311,7 @@ def _call_cost(session, call):
     if call.usage_label == "unknown":
         return None
     rate = session.get(ProviderRateEntry, call.provider_rate_entry_id)
-    return _cost(rate, int(call.input_tokens), int(call.output_tokens))
+    return _cost(rate, int(call.input_tokens), int(call.output_tokens), *_cached_tokens(call))
 
 
 def _total_cost(session, calls):
@@ -677,9 +722,10 @@ def _window(session, *, op, member, window, candidates, at):
         # evidence rows (retries and replayed settlements add nothing). Failed and
         # undelivered work is bounded by the operation windows, concurrency and
         # runaway bounds instead (founder decision 2026-11-17).
-        stamped = [(_utc(t), int(i) + int(o)) for t, i, o in session.execute(
+        stamped = [(_utc(t), int(i) + int(o) + int(cw or 0) + int(cr or 0)) for t, i, o, cw, cr in session.execute(
             select(AIProviderCallUsage.recorded_at, AIProviderCallUsage.input_tokens,
-                   AIProviderCallUsage.output_tokens)
+                   AIProviderCallUsage.output_tokens, AIProviderCallUsage.cache_write_input_tokens,
+                   AIProviderCallUsage.cache_read_input_tokens)
             .join(AIBillingOperation, AIBillingOperation.operation_id == AIProviderCallUsage.operation_id)
             .where(*filters, AIBillingOperation.delivery_status == "delivered",
                    AIProviderCallUsage.attempt_number == AIBillingOperation.delivered_attempt_number,
@@ -1045,7 +1091,10 @@ def _lease_limit(op):
 
 def _recorded_tokens(session, operation_id):
     return int(session.execute(
-        select(func.coalesce(func.sum(AIProviderCallUsage.input_tokens + AIProviderCallUsage.output_tokens), 0))
+        select(func.coalesce(func.sum(
+            AIProviderCallUsage.input_tokens + AIProviderCallUsage.output_tokens
+            + func.coalesce(AIProviderCallUsage.cache_write_input_tokens, 0)
+            + func.coalesce(AIProviderCallUsage.cache_read_input_tokens, 0)), 0))
         .where(AIProviderCallUsage.operation_id == operation_id, AIProviderCallUsage.usage_label != "unknown")
     ).scalar_one() or 0)
 
@@ -1091,10 +1140,34 @@ def check_provider_call(session, *, operation_id, attempt_number, call_index, pr
             AIProviderCallUsage.attempt_number == attempt_number,
             AIProviderCallUsage.call_index == call_index)).first() is not None:
         raise AIBillingConflictError("this provider call identity was already recorded")
+    _require_affordable_next_call(session, op, at)
     return {
         "execution_deadline_at": _utc(op.execution_deadline_at), "lease_expires_at": _utc(op.expires_at),
         "remaining_operation_tokens": int(op.max_operation_tokens) - used,
+        # The caller may ask the provider to cache only what this version can price exactly.
+        "cache_pricing": cache_rates(_rate(session, op.pricing_policy_version_id, provider, model)) is not None,
     }
+
+
+def _require_affordable_next_call(session, op, at):
+    """Operation budget: refuse another provider call once the work already done costs what the account can pay.
+
+    The account can pay this operation's open hold plus the member's spendable credits. The first call always
+    starts (authorization already reserved for it), so a turn never fails before it begins; each later round
+    starts only while the recorded cost is below that amount. So at most one call's cost can exceed the
+    balance, instead of a whole tool loop that ends at a late credit refusal. Nothing is written.
+    """
+    calls = [c for c in _calls(session, op.operation_id) if c.usage_label != "unknown"]
+    if not calls:
+        return
+    spent = _credits(_total_cost(session, calls), _bound_conversion(session, op))
+    reservation = _reservation(session, op.operation_id)
+    held = sum(amount for _entry, amount in _open_holds(session, reservation.id)[0]) if reservation else 0
+    available = sum(amount for _lot, amount in _spendable(session, op.billing_account_id, op.actor_user_id, at,
+                                                           lock=False))
+    if spent >= held + available:
+        raise OperationCreditLimitError(
+            "the operation's recorded cost reaches what the account can pay; no further provider call starts")
 
 
 def renew_ai_operation_reservation(session, *, operation_id):
@@ -1129,7 +1202,8 @@ def renew_ai_operation_reservation(session, *, operation_id):
 def record_provider_call(session, *, operation_id, attempt_number, call_index, component, provider, model,
                          outcome, usage_label, input_tokens=None, output_tokens=None, requested_at,
                          finished_at=None, error_category=None, provider_request_id=None,
-                         provider_reported_cost_usd=None):
+                         provider_reported_cost_usd=None, cache_write_input_tokens=None,
+                         cache_read_input_tokens=None):
     """Record one provider call of the operation (retry, fallback, tool, context: one operation).
 
     Evidence of provider usage is recorded even after the lease lapsed, so
@@ -1142,11 +1216,17 @@ def record_provider_call(session, *, operation_id, attempt_number, call_index, c
     attempt_number = _count(attempt_number, "attempt_number", minimum=1)
     call_index = _count(call_index, "call_index")
     if usage_label == "unknown":
-        if input_tokens is not None or output_tokens is not None:
+        if any(v is not None for v in (input_tokens, output_tokens, cache_write_input_tokens,
+                                       cache_read_input_tokens)):
             raise AIBillingError("unknown usage carries no token counts")
     else:
         input_tokens = _count(input_tokens, "input_tokens")
         output_tokens = _count(output_tokens, "output_tokens")
+        # Cached input is recorded only when the provider reported some; ``None`` keeps earlier rows' facts.
+        if cache_write_input_tokens is not None:
+            cache_write_input_tokens = _count(cache_write_input_tokens, "cache_write_input_tokens") or None
+        if cache_read_input_tokens is not None:
+            cache_read_input_tokens = _count(cache_read_input_tokens, "cache_read_input_tokens") or None
     if outcome != "succeeded" and not error_category:
         raise AIBillingError("a failed call needs its error category")
     reported_cost = None if provider_reported_cost_usd is None else Decimal(str(provider_reported_cost_usd))
@@ -1158,6 +1238,8 @@ def record_provider_call(session, *, operation_id, attempt_number, call_index, c
         "error": error_category, "request_id": provider_request_id,
         "reported_cost": str(reported_cost) if reported_cost is not None else None,
     }
+    if cache_write_input_tokens or cache_read_input_tokens:  # absent keeps uncached calls' fingerprints unchanged
+        facts["cache_write"], facts["cache_read"] = cache_write_input_tokens, cache_read_input_tokens
     fingerprint = _fingerprint(facts)
     # Account then operation: the settlement lock order, since late evidence can change absorbed totals.
     op = _locked_operation(session, operation_id)
@@ -1186,8 +1268,10 @@ def record_provider_call(session, *, operation_id, attempt_number, call_index, c
         operation_id=operation_id, attempt_number=attempt_number, call_index=call_index, component=component,
         provider=provider, model=model, provider_rate_entry_id=rate.id, outcome=outcome,
         error_category=error_category, usage_label=usage_label, input_tokens=input_tokens,
-        output_tokens=output_tokens, provider_reported_cost_usd=reported_cost,
-        computed_cost_usd=None if usage_label == "unknown" else _cost(rate, input_tokens, output_tokens),
+        output_tokens=output_tokens, cache_write_input_tokens=cache_write_input_tokens,
+        cache_read_input_tokens=cache_read_input_tokens, provider_reported_cost_usd=reported_cost,
+        computed_cost_usd=None if usage_label == "unknown" else _cost(
+            rate, input_tokens, output_tokens, cache_write_input_tokens, cache_read_input_tokens),
         provider_request_id=provider_request_id, requested_at=requested_at, finished_at=finished_at,
         recorded_at=at, request_fingerprint=fingerprint,
     )

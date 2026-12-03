@@ -76,6 +76,8 @@ def message_create(client, *, candidates, stream=False, **kwargs):
             with_options = getattr(client, "with_options", None) if call is not None else None
             request_client = with_options(max_retries=0) if callable(with_options) else client
             request_kwargs = dict(kwargs)
+            if call is not None and call.cache_pricing and prompt_caching_enabled():
+                request_kwargs = with_prompt_cache(request_kwargs)
             if not model_accepts_temperature(candidate):
                 request_kwargs.pop("temperature", None)
                 request_kwargs.pop("top_p", None)
@@ -96,9 +98,10 @@ def message_create(client, *, candidates, stream=False, **kwargs):
             last_error = exc
             continue
         if call is not None:
-            input_tokens, output_tokens = usage_counts(response)
+            input_tokens, output_tokens, cache_write, cache_read = usage_breakdown(response)
             call.report("succeeded", input_tokens=input_tokens, output_tokens=output_tokens,
-                        request_id=getattr(response, "id", None))
+                        request_id=getattr(response, "id", None), cache_write_tokens=cache_write,
+                        cache_read_tokens=cache_read)
         return response, candidate
     if last_error:
         raise last_error
@@ -127,9 +130,10 @@ class _ObservedStreamManager:
         if exc_type is None:
             try:
                 final = self._stream.get_final_message()
-                input_tokens, output_tokens = usage_counts(final)
+                input_tokens, output_tokens, cache_write, cache_read = usage_breakdown(final)
                 self._call.report("succeeded", input_tokens=input_tokens, output_tokens=output_tokens,
-                                  request_id=getattr(final, "id", None))
+                                  request_id=getattr(final, "id", None), cache_write_tokens=cache_write,
+                                  cache_read_tokens=cache_read)
             except Exception as error:  # usage unknown: reported, never guessed
                 self._call.report("abandoned", error=error)
         else:
@@ -276,13 +280,77 @@ def reply_usage(response, *, model):
     }
 
 
-def usage_counts(response):
-    """``(input_tokens, output_tokens)`` reported on a message (0 when absent)."""
+def usage_breakdown(response):
+    """``(uncached_input, output, cache_write_input, cache_read_input)`` reported on a message (0 when absent)."""
     usage = getattr(response, "usage", None)
-    return (
-        int(getattr(usage, "input_tokens", 0) or 0),
-        int(getattr(usage, "output_tokens", 0) or 0),
-    )
+    cached = []
+    for field in ("cache_creation_input_tokens", "cache_read_input_tokens"):
+        value = getattr(usage, field, None)  # absent or not a count (no caching): none
+        cached.append(value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0)
+    return (int(getattr(usage, "input_tokens", 0) or 0), int(getattr(usage, "output_tokens", 0) or 0), *cached)
+
+
+def usage_counts(response):
+    """``(input_tokens, output_tokens)`` reported on a message (0 when absent).
+
+    Input is the whole prompt the provider processed: the uncached remainder plus any prompt-cache writes and
+    reads, so context and usage measurements keep their meaning when caching is on. Billing reads the parts
+    separately (``usage_breakdown``).
+    """
+    uncached, output, cache_write, cache_read = usage_breakdown(response)
+    return uncached + cache_write + cache_read, output
+
+
+# ---------------------------------------------------------------------------
+# Prompt caching (Anthropic). Render order is tools -> system -> messages, and the cache is a prefix match.
+# ---------------------------------------------------------------------------
+
+# The fixed instructions end here; what follows in the system prompt is this conversation's own context.
+STATIC_SYSTEM_END = "</system_instructions>\n"
+_EPHEMERAL = {"type": "ephemeral"}  # the 5-minute cache, the only one Jaspen prices
+
+
+def prompt_caching_enabled():
+    """Operator switch (default off). Caching also needs a billing observer that prices cached input."""
+    try:
+        value = current_app.config.get("AI_PROMPT_CACHING_ENABLED")
+    except RuntimeError:  # no app context
+        value = None
+    if value is None:
+        value = os.getenv("AI_PROMPT_CACHING_ENABLED")
+    return str(value).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def with_prompt_cache(request_kwargs):
+    """The same request with two cache breakpoints; the text the model reads is unchanged.
+
+    1. The end of the fixed instructions: the tools and those instructions are identical across this stage
+       of every conversation, so later requests read them from the cache.
+    2. The last block of the conversation: the next round of the same turn reads everything before it.
+    """
+    request = dict(request_kwargs)
+    system = request.get("system")
+    if isinstance(system, str) and system:
+        head, marker, tail = system.partition(STATIC_SYSTEM_END)
+        if marker and tail:
+            request["system"] = [{"type": "text", "text": head + marker, "cache_control": dict(_EPHEMERAL)},
+                                 {"type": "text", "text": tail}]
+        else:
+            request["system"] = [{"type": "text", "text": system, "cache_control": dict(_EPHEMERAL)}]
+    messages = request.get("messages")
+    if isinstance(messages, list) and messages:
+        last = dict(messages[-1]) if isinstance(messages[-1], dict) else None
+        content = last.get("content") if last else None
+        if isinstance(content, str) and content:
+            last["content"] = [{"type": "text", "text": content, "cache_control": dict(_EPHEMERAL)}]
+        elif isinstance(content, list) and content and isinstance(content[-1], dict) \
+                and content[-1].get("type") in {"text", "tool_result", "image", "document"}:
+            last["content"] = [*content[:-1], {**content[-1], "cache_control": dict(_EPHEMERAL)}]
+        else:
+            last = None
+        if last is not None:
+            request["messages"] = [*messages[:-1], last]
+    return request
 
 
 def tool_use_blocks(content_blocks):

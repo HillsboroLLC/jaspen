@@ -91,8 +91,38 @@ def _pricing_spec(rules):
                 raise PolicyInstallError("each rate names a unique provider and model")
             rates[key] = (_decimal("input_rate", entry.get("input_rate")),
                           _decimal("output_rate", entry.get("output_rate")))
-    return {"rates": {f"{p}:{m}": list(v) for (p, m), v in sorted(rates.items())}, "source_reference": source,
+    spec = {"rates": {f"{p}:{m}": list(v) for (p, m), v in sorted(rates.items())}, "source_reference": source,
             "conversion": internal_units_per_provider_usd()}
+    cache = _cache_spec(pricing.get("cache"), rates)
+    if cache:  # absent keeps earlier rules files' version names unchanged
+        spec["cache_rates"] = cache
+    return spec
+
+
+def _cache_spec(cache, rates):
+    """Prompt-cache rates per model (USD per 1M tokens), from the provider's published multipliers of its input rate.
+
+    ``{"provider": "anthropic", "write_5m_multiplier": "1.25", "read_multiplier": "0.1"}``. Every rate entry of
+    that provider gets explicit write and read rates on its own row, so settlement and the database guard price
+    cached input from the version itself, never from code.
+    """
+    if cache is None:
+        return {}
+    if not isinstance(cache, dict):
+        raise PolicyInstallError("pricing.cache must be an object")
+    provider = str(cache.get("provider") or "").strip()
+    if not provider:
+        raise PolicyInstallError("pricing.cache names its provider")
+    write = Decimal(_decimal("write_5m_multiplier", cache.get("write_5m_multiplier")))
+    read = Decimal(_decimal("read_multiplier", cache.get("read_multiplier")))
+    priced = {}
+    for (rate_provider, model), (input_rate, _output_rate) in sorted(rates.items()):
+        if rate_provider == provider:
+            base = Decimal(input_rate)
+            priced[f"{rate_provider}:{model}"] = [str(base * write), str(base * read)]
+    if not priced:
+        raise PolicyInstallError("pricing.cache names a provider with no rates")
+    return priced
 
 
 def _capacity_spec(rules):
@@ -145,11 +175,16 @@ def _install_pricing(session, spec, now):
     )
     session.add(version)
     session.flush()
+    from .billing_ai_operations import CACHE_READ_RATE_KEY, CACHE_WRITE_RATE_KEY
+
     for key, (input_rate, output_rate) in spec["rates"].items():
         provider, model = key.split(":", 1)
+        cached = (spec.get("cache_rates") or {}).get(key)
         session.add(ProviderRateEntry(
             pricing_policy_version_id=version.id, provider=provider, model=model, currency="usd",
             unit_basis="per_1m_tokens", input_rate=input_rate, output_rate=output_rate,
+            cache_tool_rate_json=({CACHE_WRITE_RATE_KEY: cached[0], CACHE_READ_RATE_KEY: cached[1]}
+                                  if cached else None),
             source_reference=f"{TEST_LABEL}:{spec['source_reference']}"[:255], source_observed_at=now,
         ))
     session.flush()

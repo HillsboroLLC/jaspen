@@ -494,7 +494,8 @@ class DeliveryContext:
     def record_call(self, *, attempt_number, call_index, provider, model, outcome, usage_label,
                     requested_at, finished_at=None, component=None, input_tokens=None, output_tokens=None,
                     error_category=None, provider_request_id=None, provider_reported_cost_usd=None,
-                    duration_ms=None, status_code=None, operational_metadata=None):
+                    duration_ms=None, status_code=None, operational_metadata=None,
+                    cache_write_input_tokens=None, cache_read_input_tokens=None):
         """Record a provider call's usage (Phase 12) and operational attempt (Phase 17) whatever its outcome."""
         self.flush()
         facts = dict(
@@ -505,6 +506,9 @@ class DeliveryContext:
             provider_request_id=provider_request_id, provider_reported_cost_usd=provider_reported_cost_usd,
             duration_ms=duration_ms, status_code=status_code, operational_metadata=operational_metadata,
         )
+        if cache_write_input_tokens is not None or cache_read_input_tokens is not None:
+            facts.update(cache_write_input_tokens=cache_write_input_tokens,
+                         cache_read_input_tokens=cache_read_input_tokens)
         for attempt in range(SETTLE_ATTEMPTS):  # the record is fingerprint-idempotent, so a retry is safe
             try:
                 with self._worker._session() as session:

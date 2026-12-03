@@ -280,6 +280,10 @@ class AIProviderCallUsage(db.Model):
     usage_label = db.Column(db.String(16), nullable=False)
     input_tokens = db.Column(db.BigInteger, nullable=True)
     output_tokens = db.Column(db.BigInteger, nullable=True)
+    # Prompt-cache input the provider reported apart from ``input_tokens`` (the uncached remainder). NULL when
+    # the call wrote or read no cache: every call before caching, and every call of a provider that has none.
+    cache_write_input_tokens = db.Column(db.BigInteger, nullable=True)
+    cache_read_input_tokens = db.Column(db.BigInteger, nullable=True)
     provider_reported_cost_usd = db.Column(db.Numeric(*COST_USD), nullable=True)
     computed_cost_usd = db.Column(db.Numeric(*COST_USD), nullable=True)
     provider_request_id = db.Column(db.String(255), nullable=True)
@@ -307,6 +311,11 @@ class AIProviderCallUsage(db.Model):
         db.CheckConstraint(
             "provider_reported_cost_usd IS NULL OR provider_reported_cost_usd >= 0",
             name="ck_ai_provider_call_usage_reported_cost",
+        ),
+        db.CheckConstraint(
+            "(cache_write_input_tokens IS NULL OR (cache_write_input_tokens > 0 AND usage_label != 'unknown')) "
+            "AND (cache_read_input_tokens IS NULL OR (cache_read_input_tokens > 0 AND usage_label != 'unknown'))",
+            name="ck_ai_provider_call_usage_cache_tokens",
         ),
         db.CheckConstraint(
             "outcome = 'succeeded' OR error_category IS NOT NULL",

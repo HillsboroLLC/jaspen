@@ -250,7 +250,9 @@ def test_the_worker_has_no_live_caller():
 
 def test_worker_migration_follows_i1_and_is_the_single_head():
     script = ScriptDirectory(MIGRATIONS_DIR)
-    assert script.get_heads() == [REVISION]
+    # Prompt-cache usage (Dec 3 2026) follows the worker migration and is the head.
+    assert script.get_heads() == ["a9c1e3b5d7f2"]
+    assert script.get_revision("a9c1e3b5d7f2").down_revision == REVISION
     assert script.get_revision(REVISION).down_revision == "e7b9d1f3a5c6"  # I3 follows I2 at integration
 
 
@@ -726,7 +728,7 @@ def pg():
     engine = _migrated_engine()
     with engine.connect() as connection:
         revision = connection.execute(sa.text("SELECT version_num FROM alembic_version")).scalar_one()
-    if revision != REVISION:
+    if revision not in {REVISION, "a9c1e3b5d7f2"}:  # prompt-cache usage follows I3
         engine.dispose()
         pytest.fail(f"I3 journeys require Alembic head {REVISION}; found {revision!r}")
     try:
