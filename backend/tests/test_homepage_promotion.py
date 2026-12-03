@@ -162,7 +162,7 @@ def test_the_public_payload_shows_neither_a_date_nor_a_remaining_count(db):
 
 def test_turning_on_the_display_switches_populates_the_fields_the_modal_reads(db):
     _activate(db, show_remaining=True, sales_cap=1002, ends_at="2026-12-01T00:00:00+00:00", show_deadline=True)
-    state = public_promotion_state()
+    state = public_promotion_state(now=datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc))
 
     assert state["remaining"] == 1002
     assert state["deadline"] == "2026-12-01T00:00:00+00:00"
