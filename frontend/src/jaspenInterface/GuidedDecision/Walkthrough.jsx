@@ -40,12 +40,15 @@ const FEATURES = [
     body: 'Optional — pull in data from sources like Jira, Salesforce, or Snowflake to enrich your analysis.',
   },
   {
+    // Key kept as 'guidedDecision' so users who already saw this tip are not
+    // shown it again. The target is the whole AI toolbar: favorite AI
+    // assistants plus the Guided Decision lightbulb.
     key: 'guidedDecision',
-    selector: '.gd-nav-icon',
+    selector: '.jas-ai-toolbar',
     event: 'click',
     placement: 'bottom',
-    title: 'Need help framing your thoughts?',
-    body: 'Guided Decision helps you organize a complex situation before you begin.',
+    title: 'Explore ideas with AI',
+    body: 'Use Guided Decision to organize your thoughts, clarify objectives, and explore options. Or brainstorm with your favorite AI assistant and bring your discoveries back into JASPEN.',
   },
 ];
 
@@ -210,10 +213,12 @@ export default function Walkthrough({ user }) {
     end();
   };
 
+  // Narrow phones: keep the card inside the viewport with a 12px margin.
+  const tipWidth = Math.min(TT_WIDTH, window.innerWidth - 24);
   const tipLeft = clamp(
-    rect.left + rect.width / 2 - TT_WIDTH / 2,
+    rect.left + rect.width / 2 - tipWidth / 2,
     12,
-    window.innerWidth - TT_WIDTH - 12,
+    window.innerWidth - tipWidth - 12,
   );
   const tipPos =
     current.placement === 'top'
@@ -248,7 +253,7 @@ export default function Walkthrough({ user }) {
         );
       })()}
       {/* Coachmark */}
-      <div style={{ ...tooltip, ...tipPos }}>
+      <div style={{ ...tooltip, ...tipPos, width: tipWidth }}>
         <h3 style={tipTitle}>{current.title}</h3>
         <p style={tipBody}>{current.body}</p>
         <div style={tipFooter}>

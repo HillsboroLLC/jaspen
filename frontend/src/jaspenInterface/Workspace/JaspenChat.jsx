@@ -13397,11 +13397,15 @@ const handleSnapshotDelete = useCallback(async (snapshotId, label) => {
         {!sessionId && <div className="jas-titlebar-left" />}
 
         <div className="jas-titlebar-right">
-          <FavoriteAIBrainstorm
-            projectSummary={brainstormProjectSummary}
-            onAddToComposer={handleBrainstormUse}
-          />
-          <GuidedDecisionButton onClick={() => setGuidedDecisionOpen(true)} />
+          {/* AI toolbar: favorite AI assistants + Guided Decision. One group so
+              the onboarding coach can highlight the whole set together. */}
+          <div className="jas-ai-toolbar">
+            <FavoriteAIBrainstorm
+              projectSummary={brainstormProjectSummary}
+              onAddToComposer={handleBrainstormUse}
+            />
+            <GuidedDecisionButton onClick={() => setGuidedDecisionOpen(true)} />
+          </div>
           {showIntakeTopbarUtilities && (
             <button
               type="button"
