@@ -498,6 +498,11 @@
   gap: 6px;
   flex-shrink: 0;
 }
+.jas-ai-toolbar {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
 .jas-project-title {
   font-family: var(--font);
   font-size: 0.82rem;

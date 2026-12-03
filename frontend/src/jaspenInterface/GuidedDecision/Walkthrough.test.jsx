@@ -53,4 +53,34 @@ describe('Walkthrough composer ownership', () => {
     expect(input).toHaveValue('Score this now');
     expect(screen.queryByText('Add context.')).not.toBeInTheDocument();
   });
+  test('AI toolbar tip highlights the whole toolbar and keeps Dismiss / Got it', () => {
+    const user = { id: 'toolbar-user' };
+    markFeatureSeen(user, 'chat');
+    markFeatureSeen(user, 'objective');
+    markFeatureSeen(user, 'dataContext');
+    document.body.innerHTML = `
+      <div class="jas-ai-toolbar">
+        <button class="gd-nav-icon" aria-label="Brainstorm with ChatGPT"></button>
+        <button class="gd-nav-icon" aria-label="Open Guided Decision"></button>
+      </div>
+    `;
+    const toolbar = document.querySelector('.jas-ai-toolbar');
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    render(<Walkthrough user={user} />, { container: host });
+
+    act(() => { jest.advanceTimersByTime(750); });
+    expect(screen.getByText('Explore ideas with AI')).toBeInTheDocument();
+    expect(screen.getByText(/Use Guided Decision to organize your thoughts/)).toBeInTheDocument();
+    expect(screen.getByText(/bring your discoveries back into JASPEN\./)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Dismiss' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Got it' })).toBeInTheDocument();
+    // Ring wraps the toolbar's rect (100,100)-(500,180) plus padding.
+    expect(document.querySelector('.gd-coach-ring')).toHaveStyle({ top: '94px', left: '94px', width: '412px', height: '92px' });
+
+    // Clicking any toolbar icon counts as discovering it and closes the tip.
+    fireEvent.click(screen.getByRole('button', { name: 'Brainstorm with ChatGPT' }));
+    expect(screen.queryByText('Explore ideas with AI')).not.toBeInTheDocument();
+    expect(toolbar).toBeInTheDocument();
+  });
 });
