@@ -6,6 +6,7 @@ from app.connector_store import record_connector_read_result
 from app.models import ConnectorSyncLog
 from app.models_pm_sync import PmSyncBinding, PmSyncLink
 from app.pm_sync import jira_adapter
+from app.pm_sync.provider import get_provider
 from app.project_scope import authorized_thread_scope, scenarios_for_thread
 from app.scenarios_store import save_project_scenarios_data
 from sqlalchemy.orm.attributes import flag_modified
@@ -162,15 +163,20 @@ def preview(plan, group_under_epics=True):
 
 def create_binding(user, payload):
     connector_id = str(payload.get("connector_id") or "jira_sync").strip().lower()
-    if connector_id != "jira_sync":
-        raise ValueError("This milestone supports Jira only.")
+    if connector_id not in {"jira_sync", "smartsheet_sync"}:
+        raise ValueError("Choose Jira or Smartsheet for this plan.")
     thread_id = str(payload.get("thread_id") or "").strip()
     requested_plan_key = str(payload.get("plan_key") or "").strip()
-    project_key = str(payload.get("external_container_id") or payload.get("project_key") or "").strip()
+    project_key = str(
+        payload.get("external_container_id")
+        or payload.get("project_key")
+        or payload.get("sheet_id")
+        or ""
+    ).strip()
     mode = str(payload.get("mode") or "").strip().lower()
     policy = str(payload.get("conflict_policy") or "").strip().lower()
     if not thread_id or not project_key:
-        raise ValueError("Thread and Jira project are required.")
+        raise ValueError("Thread and project-tool destination are required.")
     if mode not in MODES:
         raise ValueError("Choose a sync mode before sending.")
     if policy not in POLICIES:
@@ -183,20 +189,32 @@ def create_binding(user, payload):
         thread_id=thread_id, plan_key=plan_key, connector_id=connector_id,
     ).first()
     if binding:
-        raise ValueError("This execution plan is already bound to Jira.")
-    jira = jira_adapter.assert_connected(user.id, project_key)
+        label = "Smartsheet" if connector_id == "smartsheet_sync" else "Jira"
+        raise ValueError(f"This execution plan is already bound to {label}.")
+    provider = get_provider(connector_id)
+    provider_config = provider.assert_connected(user.id, project_key)
     config = payload.get("config") if isinstance(payload.get("config"), dict) else {}
-    try:
-        start_date_field_id = jira_adapter.discover_start_date_field(jira)
-    except Exception:
-        start_date_field_id = None
-    config = {
-        "task_issue_type": str(config.get("task_issue_type") or "Task"),
-        "group_under_epics": bool(config.get("group_under_epics", True)),
-        "priority_map": config.get("priority_map") if isinstance(config.get("priority_map"), dict) else {},
-        "status_map": config.get("status_map") if isinstance(config.get("status_map"), dict) else {},
-        "start_date_field_id": str(config.get("start_date_field_id") or start_date_field_id or ""),
-    }
+    if connector_id == "jira_sync":
+        try:
+            start_date_field_id = jira_adapter.discover_start_date_field(provider_config)
+        except Exception:
+            start_date_field_id = None
+        config = {
+            "task_issue_type": str(config.get("task_issue_type") or "Task"),
+            "group_under_epics": bool(config.get("group_under_epics", True)),
+            "priority_map": config.get("priority_map") if isinstance(config.get("priority_map"), dict) else {},
+            "status_map": config.get("status_map") if isinstance(config.get("status_map"), dict) else {},
+            "start_date_field_id": str(config.get("start_date_field_id") or start_date_field_id or ""),
+        }
+        external_url = f"{provider_config['base_url']}/browse/{project_key}"
+    else:
+        config = {
+            "group_under_epics": False,
+            "field_mapping": config.get("field_mapping")
+            if isinstance(config.get("field_mapping"), dict) else {},
+            "human_owned_fields": ["owner", "owner_email"],
+        }
+        external_url = str(provider_config.get("permalink") or "") or None
     binding = PmSyncBinding(
         user_id=user.id,
         organization_id=(
@@ -207,7 +225,7 @@ def create_binding(user, payload):
         plan_key=plan_key,
         connector_id=connector_id,
         external_container_id=project_key,
-        external_container_url=f"{jira['base_url']}/browse/{project_key}",
+        external_container_url=external_url,
         mode=mode,
         conflict_policy=policy,
         field_policy_overrides=payload.get("field_policy_overrides") if isinstance(payload.get("field_policy_overrides"), dict) else {},
@@ -441,6 +459,181 @@ def ensure_task_parent(
     return True, expected
 
 
+def _push_smartsheet_binding(binding, plan, trigger="send", only_task_ids=None):
+    """Push one plan through the provider-neutral Smartsheet adapter.
+
+    The existing Jira path remains byte-for-byte in place below. Smartsheet
+    shares its binding ownership, plan scoping, durable links, retry state,
+    audit log, and B5 verification owner without inheriting Jira-only epics,
+    assignee mapping, or workflow transitions.
+    """
+    provider = get_provider(binding.connector_id)
+    config = provider.assert_connected(binding.user_id, binding.external_container_id)
+    all_tasks = [
+        task for task in (plan.get("tasks") or [])
+        if isinstance(task, dict) and str(task.get("id") or "").strip()
+    ]
+    task_filter = {str(task_id) for task_id in (only_task_ids or [])}
+    tasks = [
+        task for task in all_tasks
+        if not task_filter or str(task.get("id")) in task_filter
+    ]
+    existing = {
+        link.jaspen_id: link
+        for link in PmSyncLink.query.filter_by(
+            binding_id=binding.id, entity_type="task",
+        ).all()
+    }
+    result = {
+        "created": 0, "updated": 0, "dependencies": 0,
+        "failed": 0, "missing": 0, "errors": [],
+    }
+    pending = []
+    supported_fields = ("title", "status", "due_date")
+    for task in tasks:
+        task_id = str(task["id"])
+        link = existing.get(task_id)
+        external_id = str(link.external_id if link else "").strip()
+        if not external_id:
+            try:
+                recovered = provider.recover_item(config, binding, task_id)
+                external_id = str(
+                    (recovered or {}).get("external_id")
+                    or (recovered or {}).get("id")
+                    or ""
+                ).strip()
+            except Exception:
+                external_id = ""
+        if not external_id:
+            pending.append(task)
+            continue
+        try:
+            provider.update_item(
+                config,
+                binding,
+                external_id,
+                {field: task.get(field) for field in supported_fields},
+                task,
+            )
+            provider.set_identity(config, binding, external_id, "task", task_id)
+            snapshot = _snapshot(task)
+            snapshot["_synced_fields"] = list(supported_fields)
+            snapshot["_jaspen_owner"] = snapshot.get("owner")
+            snapshot["_jaspen_owner_email"] = snapshot.get("owner_email")
+            _upsert_link(binding, "task", task_id, external_id, snapshot=snapshot)
+            db.session.commit()
+            result["updated"] += 1
+        except Exception as exc:
+            db.session.rollback()
+            result["failed"] += 1
+            result["errors"].append({
+                "entity_type": "task", "jaspen_id": task_id, "error": str(exc),
+            })
+
+    if pending:
+        try:
+            created = provider.create_items(config, binding, [
+                {"entity_type": "task", "jaspen_id": str(task["id"]), "task": task}
+                for task in pending
+            ])
+            items = created.get("items") if isinstance(created, dict) else []
+            items = items if isinstance(items, list) else []
+            for index, task in enumerate(pending):
+                task_id = str(task["id"])
+                item = items[index] if index < len(items) and isinstance(items[index], dict) else {}
+                external_id = str(item.get("external_id") or item.get("id") or "").strip()
+                if not external_id:
+                    error = "Smartsheet did not return a row id."
+                    _upsert_link(
+                        binding, "task", task_id, snapshot=_snapshot(task),
+                        state="failed_create", error=error,
+                    )
+                    result["failed"] += 1
+                    result["errors"].append({
+                        "entity_type": "task", "jaspen_id": task_id, "error": error,
+                    })
+                    continue
+                snapshot = _snapshot(task)
+                snapshot["_synced_fields"] = list(supported_fields)
+                snapshot["_jaspen_owner"] = snapshot.get("owner")
+                snapshot["_jaspen_owner_email"] = snapshot.get("owner_email")
+                _upsert_link(binding, "task", task_id, external_id, snapshot=snapshot)
+                db.session.commit()
+                try:
+                    provider.set_identity(config, binding, external_id, "task", task_id)
+                except Exception as exc:
+                    # The durable row id is the retry fence. Keep it even when
+                    # optional recovery metadata needs repair on the next sync.
+                    link = PmSyncLink.query.filter_by(
+                        binding_id=binding.id, entity_type="task", jaspen_id=task_id,
+                    ).one()
+                    link.last_error = str(exc)[:4000]
+                    db.session.commit()
+                    result["failed"] += 1
+                    result["errors"].append({
+                        "entity_type": "task", "jaspen_id": task_id, "error": str(exc),
+                    })
+                    continue
+                result["created"] += 1
+        except Exception as exc:
+            db.session.rollback()
+            for task in pending:
+                task_id = str(task["id"])
+                _upsert_link(
+                    binding, "task", task_id, snapshot=_snapshot(task),
+                    state="failed_create", error=exc,
+                )
+                result["failed"] += 1
+                result["errors"].append({
+                    "entity_type": "task", "jaspen_id": task_id, "error": str(exc),
+                })
+            db.session.commit()
+
+    binding.last_push_at = _now()
+    if result["errors"]:
+        binding.status = "partial" if result["created"] or result["updated"] else "error"
+        binding.failure_count = int(binding.failure_count or 0) + 1
+        binding.next_retry_at = _now() + timedelta(minutes=min(60, 2 ** min(binding.failure_count, 5)))
+    else:
+        binding.status = "active"
+        binding.last_success_at = _now()
+        binding.failure_count = 0
+        binding.next_retry_at = None
+
+    from app.task_history import mark_task_pm_synced
+    active_links = {
+        link.jaspen_id: link.external_id
+        for link in PmSyncLink.query.filter_by(
+            binding_id=binding.id, entity_type="task", state="active",
+        ).all() if link.external_id
+    }
+    for task in all_tasks:
+        task_id = str(task.get("id") or "")
+        if task_id in active_links:
+            mark_task_pm_synced(
+                task, connector_id=binding.connector_id,
+                external_ref=active_links[task_id],
+            )
+    try:
+        _persist_task_commitments(binding, plan)
+    except (LookupError, ValueError):
+        pass
+    _record_log(binding, trigger, result)
+    db.session.commit()
+    result["success"] = not result["errors"]
+    result["binding"] = binding.to_dict()
+    if tasks:
+        record_connector_read_result(
+            binding.user_id,
+            binding.connector_id,
+            "plan_sync",
+            succeeded=result["success"],
+            read_result=result if result["success"] else None,
+            error_message=(result.get("errors") or [""])[0],
+        )
+    return result
+
+
 def push_binding(binding, plan=None, trigger="send", only_task_ids=None):
     from app.pm_sync.access import enforce_binding_owner, ensure_not_paused
 
@@ -448,6 +641,10 @@ def push_binding(binding, plan=None, trigger="send", only_task_ids=None):
     ensure_not_paused(binding)
     if plan is None:
         plan, _ = get_plan(binding.user_id, binding.thread_id, binding.plan_key, binding=binding)
+    if binding.connector_id == "smartsheet_sync":
+        return _push_smartsheet_binding(
+            binding, plan, trigger=trigger, only_task_ids=only_task_ids,
+        )
     config = jira_adapter.assert_connected(binding.user_id, binding.external_container_id)
     ensure_start_date_field(binding, config)
     all_tasks = [task for task in (plan.get("tasks") or []) if isinstance(task, dict) and str(task.get("id") or "").strip()]

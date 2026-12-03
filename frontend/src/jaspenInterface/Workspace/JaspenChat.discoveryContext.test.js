@@ -49,10 +49,13 @@ test('Jira is available but never auto-selected and the session chip controls pr
   expect(clientSource).toContain('data_context_connector_ids: Array.isArray(data_context_connector_ids)');
 });
 
-test('failed context is excluded from the AI connector list and visible marker', () => {
-  expect(source).toContain("!String(contextSourceData[id] || '').startsWith('__error__')");
+test('the browser sends attached connector IDs without fetching or prefixing provider data', () => {
+  expect(source).toContain('const successfulContextIds = selectedContextIds;');
   expect(source).toContain('const selectedContextLabels = successfulContextIds');
   expect(source).toContain('dataContextConnectorIds: successfulContextIds');
+  expect(source).not.toContain('formatConnectorContextForAgent');
+  expect(source).not.toContain('/api/v1/connectors/salesforce/pipeline/summary');
+  expect(source).not.toContain('/api/v1/connectors/snowflake/query');
 });
 
 test('blank and switched sessions clear per-session kit context and progress state', () => {
