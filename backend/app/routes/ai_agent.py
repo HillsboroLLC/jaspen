@@ -138,6 +138,14 @@ from app.sharing import PRESENTATION_COLOR_SLOTS, PRESENTATION_TEXT_SLOTS
 # every name below is used the same way it always was by the rest of this
 # file — nothing about authenticated workspace behavior changed. Do not
 # redefine any of these names here; edit app/intake_readiness.py instead.
+from app import knowledge_signals as knowledge_signals_store
+from app.conversation_title import (
+    apply_ai_title,
+    display_title,
+    needs_ai_title,
+    set_start_title,
+    set_user_title,
+)
 from app.intake_readiness import (
     ADAPTIVE_CONTEXT_PROFILES,
     BASELINE_TERMS,
@@ -10592,7 +10600,8 @@ def _execute_mutation_tool(tool_name, tool_input, *, user, user_id, thread_id, v
             except PermissionError as limit_error:
                 return _tool_error(str(limit_error), code="scenario_limit_reached")
 
-        session["name"] = requested_name or session.get("name") or "Jaspen Intake"
+        # Scoring an option names the scorecard, not the conversation: the
+        # thread keeps its own title (app.conversation_title).
         from ..decision_state import mark_option_scored
         mark_option_scored(session, option_key, requested_name)
         session["active_evaluation_id"] = evaluation_id
@@ -10760,7 +10769,7 @@ def _execute_mutation_tool(tool_name, tool_input, *, user, user_id, thread_id, v
         if not isinstance(target_session, dict):
             return _tool_error("Thread not found.", code="thread_not_found")
 
-        target_session["name"] = next_name
+        set_user_title(target_session, next_name)
         result_blob = target_session.get("result") if isinstance(target_session.get("result"), dict) else {}
         if isinstance(result_blob, dict):
             result_blob["project_name"] = next_name
@@ -14060,7 +14069,7 @@ def _record_failed_chat_usage(session, error, *, regenerated=False, attachments=
 
 def _persist_failed_conversation_turn(
     *, turn, chat_history, readiness,
-    user_message, error, attachments=None, name=None, model_type=None,
+    user_message, error, attachments=None, name=None, name_source=None, model_type=None,
 ):
     """Keep the user's message when no provider could answer, so they can
     retry. Saves through the turn, so only this turn's project is written."""
@@ -14072,6 +14081,8 @@ def _persist_failed_conversation_turn(
     session["pending_ai_retry"] = {"message": str(user_message or "").strip()}
     if name:
         session["name"] = name
+        if name_source:
+            session["name_source"] = name_source
     if model_type:
         session["model_type"] = model_type
     _record_failed_chat_usage(session, error, attachments=attachments, turn=turn)
@@ -15940,13 +15951,13 @@ class _TurnRequest:
     __slots__ = (
         "route", "user_message", "attachments", "chat_history",
         "previous_readiness", "readiness", "context_budget", "model_selection",
-        "idempotency_key", "request_fingerprint", "session_created", "name",
+        "idempotency_key", "request_fingerprint", "session_created", "name", "name_source",
         "project", "classify_decision_kit",
     )
 
     def __init__(self, *, route, user_message, attachments, chat_history,
                  previous_readiness, readiness, context_budget, model_selection,
-                 idempotency_key, request_fingerprint, session_created, name=None,
+                 idempotency_key, request_fingerprint, session_created, name=None, name_source=None,
                  project=None, classify_decision_kit=False):
         self.route = route                      # "conversation_start" | "conversation_continue"
         self.user_message = user_message
@@ -15960,6 +15971,7 @@ class _TurnRequest:
         self.request_fingerprint = request_fingerprint
         self.session_created = session_created
         self.name = name                        # conversation/start only
+        self.name_source = name_source          # conversation/start only
         self.project = project                  # TurnProject authorized by the route
         self.classify_decision_kit = classify_decision_kit
 
@@ -16050,6 +16062,7 @@ def _finish_conversation_turn(turn, req, *, reply, usage, actions, mutations, un
         session.pop(PENDING_MUTATION_UNDO_KEY, None)
     if is_start:
         session["name"] = req.name
+        session["name_source"] = req.name_source
     session["model_type"] = model_selection["model_type"]
     session["timestamp"] = _iso_now()
     session["status"] = "in_progress" if is_start or not ready else "ready_to_analyze"
@@ -16083,7 +16096,7 @@ def _finish_conversation_turn(turn, req, *, reply, usage, actions, mutations, un
             commit=not getattr(turn, "modern_persisting", False),
             details={
                 "thread_id": thread_id,
-                "name": req.name if is_start else (session.get("name") or "Jaspen Intake"),
+                "name": req.name if is_start else display_title(session),
                 "model_type": model_selection["model_type"],
                 "stream": bool(streaming),
                 "source": req.route,
@@ -16097,6 +16110,7 @@ def _finish_conversation_turn(turn, req, *, reply, usage, actions, mutations, un
         "session_id": thread_id,
         "reply": reply,
         "message": reply,
+        "title": display_title(session),
         "assistant_message_index": assistant_message_index,
         "model_type": model_selection["model_type"],
         "allowed_model_types": model_selection["allowed_model_types"],
@@ -16166,6 +16180,7 @@ def _conversation_turn_failed(turn, req, error):
             error=error,
             attachments=req.attachments,
             name=req.name,
+            name_source=req.name_source,
             model_type=req.model_selection["model_type"],
         )
         if persisted:
@@ -16335,6 +16350,7 @@ def _finish_regenerated_turn(turn, *, reply, usage, chat_history, last_msg, old_
         "session_id": thread_id,
         "reply": reply,
         "message": reply,
+        "title": display_title(session),
         "assistant_message_index": assistant_message_index,
         "regenerated": True,
         "alternatives_count": len(new_msg.get("alternatives") or []),
@@ -16403,7 +16419,11 @@ def conversation_start():
             injection_signals=injection_signals,
             source="conversation_start",
         )
-    name = str(data.get("name") or user_message[:60] or "Jaspen Intake").strip()
+    # The thread's title: an explicit name is kept; otherwise code derives one
+    # from the first message, and the AI names it once the reply exists.
+    _title_holder = {}
+    name = set_start_title(_title_holder, data.get("name"), user_message)
+    name_source = _title_holder["name_source"]
     model_selection, model_error = _resolve_model_selection(user, requested_model_type=data.get("model_type"))
     if model_error:
         return jsonify(model_error), 403
@@ -16593,6 +16613,7 @@ def conversation_start():
     # race session creation.
     session["chat_history"] = chat_history
     session["name"] = name
+    session["name_source"] = name_source
     session["model_type"] = model_selection["model_type"]
     session["timestamp"] = _iso_now()
     session["status"] = "in_progress"
@@ -16638,6 +16659,7 @@ def conversation_start():
         request_fingerprint=request_fingerprint,
         session_created=session_created,
         name=name,
+        name_source=name_source,
         project=turn_project,
         classify_decision_kit=modern is not None and requested_decision_kit is None,
     )
@@ -17018,9 +17040,14 @@ def readiness_audit():
 @jwt_required()
 def refresh_knowledge_signals(thread_id):
     """
-    Use AI to extract what Jaspen has captured from this conversation and what
-    gaps remain. Returns dynamic knowledge signals for the Discovery checklist.
-    Runs after each chat turn (called in background from frontend).
+    What Jaspen has captured from this conversation, what is still missing,
+    and the confidence that follows from it.
+
+    The AI judges the signals; code computes the confidence from them
+    (app.knowledge_signals). Signals are re-extracted only when the
+    conversation has changed since they were saved, so a reload or a repeated
+    call returns the saved record without an AI call. The same call names the
+    thread once, while it still carries a derived title (app.conversation_title).
     """
     user_id = get_jwt_identity()
     # Knowledge refresh rewrites the thread's connector snapshot.
@@ -17031,9 +17058,33 @@ def refresh_knowledge_signals(thread_id):
     if not isinstance(session, dict):
         return jsonify({"error": "Thread not found"}), 404
 
+    def _respond(record):
+        return jsonify({
+            **knowledge_signals_store.public_payload(record),
+            "title": display_title(session),
+        }), 200
+
     chat_history = _session_chat_history(session)
     if not chat_history:
-        return jsonify({"signals": [], "confidence": 0}), 200
+        return _respond(None)
+
+    fingerprint = knowledge_signals_store.conversation_fingerprint(chat_history)
+    saved = knowledge_signals_store.saved_record(session)
+    has_reply = any(
+        isinstance(m, dict) and str(m.get("role", "")).lower() == "assistant"
+        and str(m.get("content") or m.get("text") or "").strip()
+        for m in chat_history
+    )
+    want_title = has_reply and needs_ai_title(session)
+    signals_current = bool(saved) and saved.get("fingerprint") == fingerprint
+    if signals_current and not want_title:
+        return _respond(saved)
+    if saved and not saved.get("fingerprint") and not want_title:
+        # Saved before fingerprints existed: these signals were extracted
+        # after the latest turn, so adopt them rather than paying to redo them.
+        saved = {**saved, "fingerprint": fingerprint}
+        _save_knowledge_record(user_id, sessions, session_key, session, saved)
+        return _respond(saved)
 
     # Build a compact conversation summary for the AI
     user_msgs = [
@@ -17057,6 +17108,15 @@ def refresh_knowledge_signals(thread_id):
     connector_snapshot = session.get("connector_context_snapshot") or {}
     connected_sources = list(connector_snapshot.keys()) if isinstance(connector_snapshot, dict) else []
 
+    title_field = (
+        ',\n  "title": "2 to 7 word plain name for the decision this conversation is about"'
+        if want_title else ""
+    )
+    title_rule = (
+        "\n- title names the decision itself in plain words (for example \"Employer health insurance vs. self-pay\"); "
+        "no quotes, no trailing punctuation, at most 7 words"
+        if want_title else ""
+    )
     extraction_prompt = f"""You are analyzing a conversation between a user and an AI advisor named Jaspen.
 Extract what has been captured and what is still missing.
 
@@ -17080,16 +17140,14 @@ Return a JSON object with this exact structure:
       "captured": false,
       "hint": "Specific actionable nudge — what sharing this would unlock (1 sentence)"
     }}
-  ],
-  "confidence": <integer 0-100>
+  ]{title_field}
 }}
 
 Rules:
-- 4 to 8 signals total, specific to THIS idea (not generic)
-- captured=true: AI has clear enough info to use it
-- captured=false: AI knows this matters but lacks sufficient data
-- hints must be specific and valuable ("Share your monthly churn rate so I can model retention scenarios" not "Add more info")
-- confidence = realistic percentage based on how much useful context exists
+- 4 to 8 signals total, specific to THIS decision (not generic)
+- captured=true: the conversation already gives clear enough information to use it
+- captured=false: this matters for the decision but the information is not there yet
+- hints must be specific and valuable ("Share your monthly churn rate so I can model retention scenarios" not "Add more info"){title_rule}
 - Return ONLY the JSON object, no markdown, no explanation"""
 
     try:
@@ -17113,24 +17171,31 @@ Rules:
             if raw.startswith("json"):
                 raw = raw[4:]
         result = json.loads(raw)
-        signals = result.get("signals", [])
-        conf = int(result.get("confidence", 0))
+        if not isinstance(result, dict):
+            raise ValueError("knowledge refresh returned a non-object")
     except Exception as e:
         current_app.logger.warning("knowledge/refresh extraction failed: %s", e)
-        # Fallback: derive from message count
-        n = len(user_msgs)
-        conf = min(100, n * 15)
-        signals = []
+        # Keep what was saved; nothing changes until an extraction succeeds.
+        return _respond(saved)
 
-    # Persist in session
+    record = saved
+    signals = knowledge_signals_store.normalize_signals(result.get("signals"))
+    if signals and not signals_current:
+        record = knowledge_signals_store.build_record(signals, fingerprint, _iso_now())
+    titled = apply_ai_title(session, result.get("title")) if want_title else False
+    if record is not saved or titled:
+        _save_knowledge_record(user_id, sessions, session_key, session, record)
+    return _respond(record)
+
+
+def _save_knowledge_record(user_id, sessions, session_key, session, record):
     try:
-        session["knowledge_signals"] = {"signals": signals, "confidence": conf, "updated_at": _iso_now()}
+        if isinstance(record, dict):
+            session["knowledge_signals"] = record
         sessions[session_key] = session
         save_one_project(user_id, sessions, session_key)
     except Exception:
-        pass
-
-    return jsonify({"signals": signals, "confidence": conf}), 200
+        current_app.logger.warning("knowledge/refresh could not persist", exc_info=True)
 
 
 @ai_agent_bp.route("/threads", methods=["GET"])
@@ -17154,7 +17219,7 @@ def list_threads():
         sessions_list.append({
             **sanitized_candidate,
             "session_id": thread_id,
-            "name": candidate.get("name") or "Jaspen Intake",
+            "name": display_title(candidate),
             "model_type": normalize_model_type(candidate.get("model_type")) or None,
             "strategy_objective": normalize_strategy_objective(candidate.get("strategy_objective")),
             "objective_explicitly_set": bool(candidate.get("objective_explicitly_set")),
@@ -17316,7 +17381,7 @@ def get_thread(thread_id):
     thread_payload = {
         "id": resolved_thread_id,
         "session_id": resolved_thread_id,
-        "name": session.get("name") or "Jaspen Intake",
+        "name": display_title(session),
         "model_type": normalize_model_type(session.get("model_type")) or None,
         "strategy_objective": normalize_strategy_objective(session.get("strategy_objective")),
         "objective_explicitly_set": bool(session.get("objective_explicitly_set")),
@@ -17353,6 +17418,8 @@ def get_thread(thread_id):
     session_payload = {
         **sanitized_session,
         "session_id": resolved_thread_id,
+        "name": display_title(session),
+        "knowledge_signals": knowledge_signals_store.saved_record(session),
         "model_type": normalize_model_type(session.get("model_type")) or None,
         "strategy_objective": normalize_strategy_objective(session.get("strategy_objective")),
         "objective_explicitly_set": bool(session.get("objective_explicitly_set")),
@@ -17437,7 +17504,7 @@ def update_thread(thread_id):
     resolved_thread_id = str(session.get("session_id") or session_key or thread_id)
     previous_status = str(session.get("status") or "").strip().lower() or None
     if name:
-        session["name"] = name
+        set_user_title(session, name)
         if isinstance(session.get("result"), dict):
             result = dict(session["result"])
             result["project_name"] = name
@@ -17623,6 +17690,8 @@ def update_thread(thread_id):
     session_payload = {
         **sanitized_session,
         "session_id": resolved_thread_id,
+        "name": display_title(session),
+        "knowledge_signals": knowledge_signals_store.saved_record(session),
         "model_type": normalize_model_type(session.get("model_type")) or None,
         "strategy_objective": normalize_strategy_objective(session.get("strategy_objective")),
         "objective_explicitly_set": bool(session.get("objective_explicitly_set")),
@@ -17646,7 +17715,7 @@ def update_thread(thread_id):
         "thread": {
             "id": resolved_thread_id,
             "revision": int(_written.revision or 1) if _written is not None else None,
-            "name": session.get("name") or "Jaspen Intake",
+            "name": display_title(session),
             "strategy_objective": normalize_strategy_objective(session.get("strategy_objective")),
             "objective_explicitly_set": bool(session.get("objective_explicitly_set")),
             "decision_kit": session.get("decision_kit"),

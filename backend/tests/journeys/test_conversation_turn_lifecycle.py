@@ -1138,7 +1138,7 @@ def test_a_viewer_starting_a_thread_is_refused_before_any_charge(
 # --------------------------------------------------------------------------
 
 _COMMON_KEYS = {
-    "thread_id", "session_id", "reply", "message", "assistant_message_index",
+    "thread_id", "session_id", "reply", "message", "title", "assistant_message_index",
     "model_type", "allowed_model_types", "mutations", "tool_results", "usage",
     "context_budget", "credits", "readiness", "strategy_objective",
     "objective_explicitly_set", "intake_context", "organization_id", "visibility",

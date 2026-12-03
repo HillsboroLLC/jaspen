@@ -212,6 +212,8 @@ def _module_tree(module_name):
 # unclassified reference and on any stale entry below.
 _NOT_PROMPT_MATERIAL = {
     "per-request data: loads, selects or normalizes this request's inputs": {
+        "app.conversation_title:needs_ai_title",
+        "app.conversation_title:display_title",
         "app.connector_monitor:check_connector_health",
         "app.connector_store:get_connector_settings",
         "app.decision_capture:decision_facts",
@@ -267,6 +269,8 @@ _NOT_PROMPT_MATERIAL = {
         "app.decision_processing:apply_decision_kit",
     },
     "after generation: parses, validates or normalizes the model's output": {
+        "app.conversation_title:apply_ai_title",
+        "app.knowledge_signals:*",
         "app.decision_facts:apply_assumption_confidence_caps",
         "app.decision_lineage:assign_team_owners",
         "app.decision_lineage:validate_plan_lineage",
@@ -313,6 +317,7 @@ _NOT_PROMPT_MATERIAL = {
         "app.routes.strategy:_strategy_generate_reply",
     },
     "billing, authorization, persistence or audit": {
+        "app.routes.ai_agent:_save_knowledge_record",
         "app.billing_config:bootstrap_legacy_credits",
         "app.billing_config:to_public_plan",
         "app.models:User",

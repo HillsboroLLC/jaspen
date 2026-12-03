@@ -1380,7 +1380,9 @@ function buildHistorySearchRecord(item, query = '') {
   const messages = rawHistory
     .map((msg) => normalizeSearchableText(msg?.content || msg?.text || ''))
     .filter(Boolean);
-  const title = deriveIdeaTitle({
+  // A conversation is listed by its own title (app/conversation_title.py).
+  const threadName = String(item?.result?.thread_name || '').trim();
+  const title = threadName || deriveIdeaTitle({
     result: item?.result,
     messages: rawHistory.map((msg) => ({
       role: msg?.role === 'user' ? 'user' : 'ai',
@@ -1739,6 +1741,8 @@ export default function JaspenChat() {
   const [collectedData, setCollectedData] = useState({});
   // AI-driven knowledge signals: { signals: [...], confidence: 0-100 }
   const [knowledgeSignals, setKnowledgeSignals] = useState(null);
+  // The conversation's title as the backend stores it (one title everywhere).
+  const [threadTitle, setThreadTitle] = useState('');
 
   const [input, setInput] = useState('');
   const [pendingFiles, setPendingFiles] = useState([]);
@@ -6405,6 +6409,7 @@ const [initialRestorePending, setInitialRestorePending] = useState(() => Boolean
               ...full,
               analysis_id: full.analysis_id ?? existing?.result?.analysis_id ?? threadId,
               project_name: full.project_name ?? existing?.result?.project_name ?? session.name ?? 'Untitled Idea',
+              thread_name: session.name || '',
               _owner_thread_id: threadId,
               jaspen_score: full.jaspen_score ?? existing?.result?.jaspen_score ?? session.score,
               status: 'completed',
@@ -6431,6 +6436,7 @@ const [initialRestorePending, setInitialRestorePending] = useState(() => Boolean
           result: {
             analysis_id: threadId,
             project_name: session.name ?? 'Untitled Idea',
+            thread_name: session.name || '',
             _owner_thread_id: threadId,
             status: session.status,
             chat_history: session.chat_history,
@@ -6521,6 +6527,7 @@ async function loadSessionById(id) {
         chat_history: thread.conversation_history || [],
         readiness: resolvedReadiness,
         collected_data: data?.session?.collected_data || {},
+        knowledge_signals: data?.session?.knowledge_signals || null,
         status: resolvedResult || latestAnalysis ? 'completed' : 'in_progress',
         analysis_history: analyses,
         result: resolvedResult ? {
@@ -6727,6 +6734,7 @@ useEffect(() => {
 // (removed) sidebar uses main `messages` as the thread source of truth
         setCollectedData({});
         setKnowledgeSignals(null);
+        setThreadTitle('');
         setView('intake');
         setActiveTab('summary');
         dispatchSidebar({ type: 'CLOSE_ALL' });
@@ -6816,6 +6824,8 @@ if (rawHistory.length > 0) {
       if (session.collected_data && typeof session.collected_data === 'object') {
         setCollectedData(session.collected_data);
       }
+
+      setThreadTitle(String(session.name || '').trim());
 
       // Restore knowledge signals (if previously saved)
       const savedSignals = session.knowledge_signals || null;
@@ -7992,6 +8002,7 @@ useEffect(() => {
       if (!sid) {
         throw new Error('Missing thread_id from convoStart response');
       }
+      if (String(data?.title || '').trim()) setThreadTitle(String(data.title).trim());
       setSessionId(sid);
       setCurrentSessionId(sid);
       dispatchSidebar({ type: "OPEN_READINESS" });
@@ -8035,8 +8046,11 @@ useEffect(() => {
   }
 
   // === Knowledge signals refresh (background, non-blocking) ===
-  // Calls the AI-powered knowledge extraction endpoint after each chat turn.
-  // Updates knowledgeSignals state with captured items + gaps + confidence.
+  // The backend re-extracts signals only when the conversation has changed,
+  // computes the confidence from them, and names the thread once. A refresh
+  // of an unchanged conversation returns what is saved.
+  const activeThreadIdRef = useRef(null);
+  activeThreadIdRef.current = sessionId;
   const refreshKnowledgeSignals = useCallback(async (sid) => {
     if (!sid) return;
     try {
@@ -8050,8 +8064,23 @@ useEffect(() => {
       );
       if (!res.ok) return;
       const data = await res.json();
-      if (Array.isArray(data?.signals)) {
+      // The user may have switched threads while this was in flight.
+      if (activeThreadIdRef.current && activeThreadIdRef.current !== sid) return;
+      if (Array.isArray(data?.signals) && data.signals.length > 0) {
         setKnowledgeSignals({ signals: data.signals, confidence: Number(data.confidence ?? 0) });
+      }
+      const title = String(data?.title || '').trim();
+      if (title) {
+        setThreadTitle(title);
+        setAnalysisHistory((prev) => (
+          Array.isArray(prev)
+            ? prev.map((entry) => (
+              entry?.id === sid && entry.result && typeof entry.result === 'object'
+                ? { ...entry, result: { ...entry.result, thread_name: title } }
+                : entry
+            ))
+            : prev
+        ));
       }
     } catch (e) {
       devWarn('[refreshKnowledgeSignals] failed', e);
@@ -8306,23 +8335,15 @@ const [contextSourceMeta, setContextSourceMeta] = useState({});
 const [contextSourceLoading, setContextSourceLoading] = useState(false);
 const dataContextChecksInFlightRef = useRef(new Set());
 
-// Confidence: AI-driven when available (from knowledgeSignals), falls back to local formula.
+// Confidence has one source: the backend computes it from the saved knowledge
+// signals (app/knowledge_signals.py). Until signals exist, it is 0.
 const confidence = useMemo(() => {
   if (!sessionId) return 0;
-  // Prefer AI-computed confidence from background refresh
   if (knowledgeSignals && typeof knowledgeSignals.confidence === 'number') {
     return Math.min(100, Math.max(0, Math.round(knowledgeSignals.confidence)));
   }
-  // Fallback: local formula from message depth + richness + connectors
-  const userMsgs = messages.filter(m => m.role === 'user' && (m.text || '').trim().length > 0);
-  if (userMsgs.length === 0) return 0;
-  const msgScore = Math.min(60, userMsgs.length * 15);
-  const totalChars = userMsgs.reduce((sum, m) => sum + (m.text || '').length, 0);
-  const richScore = Math.min(20, Math.round(totalChars / 150));
-  const connectorScore = Math.min(15, (activeContextSourceIds?.size || 0) * 5);
-  const dataScore = Math.min(5, Object.values(collectedData || {}).filter(v => v && String(v).trim()).length);
-  return Math.min(100, msgScore + richScore + connectorScore + dataScore);
-}, [sessionId, knowledgeSignals, messages, activeContextSourceIds, collectedData]);
+  return 0;
+}, [sessionId, knowledgeSignals]);
 
 // Keep uiReadiness as an alias so existing render references don't need mass-updating
 const uiReadiness = confidence;
@@ -8338,23 +8359,16 @@ const collectedSignals = useMemo(() => {
       hint: s.hint || null,
     }));
   }
-  // Fallback: milestone-based from message count + connectors
-  const userMsgs = (messages || []).filter(m => m.role === 'user' && (m.text || '').trim().length > 0);
+  // Until the AI has judged the conversation, list only the data sources.
   const signals = [];
-  if (userMsgs.length >= 1) signals.push({ id: 'idea', label: 'Initial idea captured', complete: true, hint: null });
-  if (userMsgs.length >= 2) signals.push({ id: 'context', label: 'Context provided', complete: true, hint: null });
-  if (userMsgs.length >= 3) signals.push({ id: 'detail', label: 'Detailed requirements shared', complete: true, hint: null });
-  if (userMsgs.length >= 5) signals.push({ id: 'followup', label: 'Follow-up context captured', complete: true, hint: null });
   for (const source of (connectedDataSources || [])) {
     signals.push({ id: `src_${source.id}`, label: `${source.label || source.id} data`, complete: Boolean(activeContextSourceIds?.has(source.id)), hint: null });
   }
   return signals;
-}, [knowledgeSignals, messages, connectedDataSources, activeContextSourceIds]);
+}, [knowledgeSignals, connectedDataSources, activeContextSourceIds]);
 
-const projectHeaderTitle = useMemo(
-  () => deriveIdeaTitle({ messages, fallback: '' }),
-  [messages]
-);
+// The conversation's title comes from the backend (app/conversation_title.py).
+const projectHeaderTitle = threadTitle;
 
 const brainstormProjectSummary = useMemo(() => {
   return buildFavoriteAIProjectSummary({
@@ -11182,6 +11196,7 @@ const handleExportConversationPdf = useCallback(async ({ threadBundleId, project
     setSavedScenarios([]);
     setCollectedData({});
     setKnowledgeSignals(null);
+    setThreadTitle('');
     setStrategyObjective('balanced');
     setObjectiveExplicitlySet(false);
     setOnboardingMode('entry');
@@ -12728,11 +12743,12 @@ const handleSnapshotDelete = useCallback(async (snapshotId, label) => {
         sessionId={editableThreadId || sessionId}
         threadId={editableThreadId || sessionId}
         threadMode="strategy"
-        initialName={activeScorecard?.project_name || analysisResult?.project_name || ''}
+        initialName={((editableThreadId || sessionId) === sessionId && threadTitle) || activeScorecard?.project_name || analysisResult?.project_name || ''}
         initialAdoptedAnalysisId={analysisResult?.analysis_id || ''}
         authFetch={authFetch}
         onSaved={(payload) => {
           if (payload?.name) {
+            if ((editableThreadId || sessionId) === sessionId) setThreadTitle(payload.name);
             setAnalysisResult((prev) => prev ? { ...prev, project_name: payload.name } : prev);
             setBundleCurrentScorecard((prev) => prev ? { ...prev, project_name: payload.name } : prev);
             setBundleBaselineScorecard((prev) => prev ? { ...prev, project_name: payload.name } : prev);
@@ -12754,7 +12770,7 @@ const handleSnapshotDelete = useCallback(async (snapshotId, label) => {
                     return {
                       ...entry,
                       result: entry.result && typeof entry.result === 'object'
-                        ? { ...entry.result, project_name: payload.name }
+                        ? { ...entry.result, project_name: payload.name, thread_name: payload.name }
                         : entry.result,
                     };
                   })
