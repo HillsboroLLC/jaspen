@@ -1,0 +1,283 @@
+"""Approving and showing a rubric without redundant AI calls (Dec 3 2026 staging investigation).
+
+* Approve rubric is a direct, saved action on the exact version shown: no AI call, no credits.
+* A turn that only shows the saved rubric ends with the card: one provider call, not two.
+  The AI can still say it has more to do after the card (``continue_after``).
+"""
+
+import json
+import uuid
+
+import pytest
+
+from app import db as _db
+from app.models import AIOperation, UsageEvent, UserSession
+from tests.journeys import test_turn_project_tools as tools
+from tests.journeys.test_turn_project_tools import (  # noqa: F401  (fixtures)
+    _disable_rate_limiting_for_this_file, _headers, _seed_project, outsider, team,
+)
+
+CONTINUE_URL = "/api/v1/ai-agent/conversation/continue"
+RUBRIC = {
+    "criteria": [
+        {"key": "value", "label": "Value", "weight": 0.6},
+        {"key": "risk", "label": "Risk", "weight": 0.4},
+    ],
+    "source": "jaspen_proposed",
+    "approval_status": "proposed",
+    "presented_at": "2026-12-03T18:00:00Z",
+}
+
+
+def _approve_url(thread_id):
+    return f"/api/v1/ai-agent/threads/{thread_id}/rubric/approve"
+
+
+def _stored(thread_id):
+    _db.session.expire_all()
+    return UserSession.query.filter_by(session_id=thread_id).one()
+
+
+def _seed(team, *, rubric=RUBRIC, card=True):
+    thread_id = f"t-rubric-{uuid.uuid4().hex[:8]}"
+    _seed_project(team["owner"], team["org"], thread_id, rubric=rubric)
+    if card:
+        from app.routes import ai_agent
+        from app.routes.sessions import save_user_sessions
+        row = _stored(thread_id)
+        payload = json.loads(json.dumps(row.payload))
+        payload["chat_history"].append({"role": "assistant", "content": "",
+                                        "artifact": ai_agent._rubric_card(payload["scoring_rubric"])})
+        assert save_user_sessions(team["owner"].id, {thread_id: payload})
+    return thread_id
+
+
+def _version(thread_id):
+    from app.routes import ai_agent
+    return ai_agent.rubric_version(_stored(thread_id).payload["scoring_rubric"])
+
+
+@pytest.fixture
+def no_ai(monkeypatch):
+    from app.routes import ai_agent
+
+    def forbidden(*_a, **_k):
+        raise AssertionError("approving a rubric never calls an AI provider")
+
+    monkeypatch.setattr(ai_agent, "_anthropic_message_create", forbidden)
+    monkeypatch.setattr(ai_agent, "_generate_assistant_reply", forbidden)
+    monkeypatch.setattr(ai_agent, "_stream_assistant_reply_events", forbidden)
+
+
+@pytest.mark.parametrize("actor", ["owner", "editor"])
+def test_approve_records_the_shown_version_without_an_ai_call(client, app, db, team, no_ai, actor):
+    thread_id = _seed(team)
+    version = _version(thread_id)
+    operations, events = AIOperation.query.count(), UsageEvent.query.count()
+    credits = team[actor].credits_remaining
+
+    response = client.post(_approve_url(thread_id), headers=_headers(app, team[actor]), json={"version": version})
+
+    body = response.get_json()
+    assert response.status_code == 200, body
+    assert (body["approved"], body["already_approved"]) == (True, False)
+    assert body["artifact"]["data"]["status"] == "approved" and body["artifact"]["data"]["actions"] == []
+    stored = _stored(thread_id).payload
+    rubric = stored["scoring_rubric"]
+    assert (rubric["approval_status"], rubric["source"]) == ("approved", "user")
+    assert rubric["criteria"] == RUBRIC["criteria"]  # exactly the version shown
+    # The card in the conversation now shows the approval; no message was added.
+    assert stored["chat_history"][-1]["artifact"]["data"]["status"] == "approved"
+    assert len(stored["chat_history"]) == 3
+    assert (AIOperation.query.count(), UsageEvent.query.count()) == (operations, events)
+    _db.session.expire_all()
+    assert type(team[actor]).query.get(team[actor].id).credits_remaining == credits
+
+
+def test_approving_again_is_idempotent_and_writes_nothing(client, app, db, team, no_ai):
+    thread_id = _seed(team)
+    version = _version(thread_id)
+    headers = _headers(app, team["owner"])
+    assert client.post(_approve_url(thread_id), headers=headers, json={"version": version}).status_code == 200
+    revision = int(_stored(thread_id).revision or 1)
+
+    again = client.post(_approve_url(thread_id), headers=headers, json={"version": version})
+
+    assert again.status_code == 200
+    assert (again.get_json()["approved"], again.get_json()["already_approved"]) == (True, True)
+    assert int(_stored(thread_id).revision or 1) == revision
+
+
+def test_a_changed_rubric_is_not_approved_and_the_current_one_comes_back(client, app, db, team, no_ai):
+    thread_id = _seed(team)
+    stale = _version(thread_id)
+    from app.routes.sessions import save_user_sessions
+    payload = json.loads(json.dumps(_stored(thread_id).payload))
+    payload["scoring_rubric"]["criteria"][0]["weight"] = 0.7
+    payload["scoring_rubric"]["criteria"][1]["weight"] = 0.3
+    assert save_user_sessions(team["owner"].id, {thread_id: payload})
+
+    response = client.post(_approve_url(thread_id), headers=_headers(app, team["owner"]), json={"version": stale})
+
+    body = response.get_json()
+    assert response.status_code == 409 and body["code"] == "rubric_changed"
+    assert [row["weight_pct"] for row in body["artifact"]["data"]["criteria"]] == [70, 30]
+    assert _stored(thread_id).payload["scoring_rubric"]["approval_status"] == "proposed"
+
+
+def test_an_unshown_or_missing_rubric_is_not_approved(client, app, db, team, no_ai):
+    unshown = _seed(team, rubric={k: v for k, v in RUBRIC.items() if k != "presented_at"}, card=False)
+    response = client.post(_approve_url(unshown), headers=_headers(app, team["owner"]),
+                           json={"version": _version(unshown)})
+    assert response.status_code == 409 and response.get_json()["code"] == "presented_rubric_required"
+
+    missing = f"t-none-{uuid.uuid4().hex[:6]}"
+    _seed_project(team["owner"], team["org"], missing)
+    response = client.post(_approve_url(missing), headers=_headers(app, team["owner"]), json={"version": "x"})
+    assert response.status_code == 404 and response.get_json()["code"] == "rubric_not_found"
+
+    response = client.post(_approve_url(missing), headers=_headers(app, team["owner"]), json={})
+    assert response.status_code == 400
+
+
+def test_a_viewer_or_another_organization_cannot_approve(client, app, db, team, outsider, no_ai):
+    thread_id = _seed(team)
+    version = _version(thread_id)
+    viewer = client.post(_approve_url(thread_id), headers=_headers(app, team["viewer"]), json={"version": version})
+    assert viewer.status_code == 403
+    stranger = client.post(_approve_url(thread_id), headers=_headers(app, outsider["user"]),
+                           json={"version": version})
+    assert stranger.status_code in {403, 404}
+    assert _stored(thread_id).payload["scoring_rubric"]["approval_status"] == "proposed"
+
+
+def test_the_chat_tool_accepts_an_already_approved_rubric_without_saving_again(app, db, team):
+    from app.routes import ai_agent
+    thread_id = _seed(team)
+    owner = team["owner"]
+    first = ai_agent._execute_mutation_tool(
+        "approve_presented_rubric", {"user_request_quote": "Approve"}, user=owner, user_id=owner.id,
+        thread_id=thread_id, user_message="Approve this rubric")
+    assert first["ok"] is True
+    revision = int(_stored(thread_id).revision or 1)
+    again = ai_agent._execute_mutation_tool(
+        "approve_presented_rubric", {"user_request_quote": "Approve"}, user=owner, user_id=owner.id,
+        thread_id=thread_id, user_message="Approve this rubric")
+    assert again["ok"] is True and again["rubric"]["approval_status"] == "approved"
+    assert int(_stored(thread_id).revision or 1) == revision
+
+
+def test_the_ai_sees_a_direct_approval_in_its_state(client, app, db, team, no_ai):
+    from app.routes import ai_agent
+    thread_id = _seed(team)
+    owner = team["owner"]
+    assert '"status":"proposed"' in ai_agent._decision_kit_prompt_suffix(owner.id, thread_id)
+    client.post(_approve_url(thread_id), headers=_headers(app, owner), json={"version": _version(thread_id)})
+    assert '"status":"approved"' in ai_agent._decision_kit_prompt_suffix(owner.id, thread_id)
+
+
+# --------------------------------------------------------------------------
+# Showing the saved rubric: one provider call
+# --------------------------------------------------------------------------
+
+class _RoundModel:
+    """Each scripted round is a list of (tool, input) blocks after some text."""
+
+    def __init__(self, rounds):
+        self.rounds = list(rounds)
+        self.reply_calls = 0
+
+    def create(self, client, *, model_name, stream=False, strict_model=False, **kwargs):
+        assert not stream
+        if "decision recorder" in str(kwargs.get("system") or ""):
+            return tools._response([tools._text_block("")]), model_name
+        self.reply_calls += 1
+        if self.rounds:
+            blocks = [tools._text_block("Here is the rubric we are using.")]
+            blocks += [tools._tool_block(name, tool_input, f"toolu_{self.reply_calls}_{i}")
+                       for i, (name, tool_input) in enumerate(self.rounds.pop(0))]
+            return tools._response(blocks, "tool_use"), model_name
+        return tools._response([tools._text_block("Done.")]), model_name
+
+
+def _install(monkeypatch, rounds):
+    model = _RoundModel(rounds)
+    tools._install_scripted_model(monkeypatch, [])
+    from app.routes import ai_agent
+    monkeypatch.setattr(ai_agent, "_anthropic_message_create", model.create)
+    return model
+
+
+def test_showing_the_saved_rubric_is_one_provider_call(client, app, db, team, monkeypatch):
+    thread_id = _seed(team)
+    model = _install(monkeypatch, [[("show_scoring_rubric", {})]])
+
+    response = client.post(CONTINUE_URL, headers=_headers(app, team["owner"]),
+                           json={"thread_id": thread_id, "message": "Show me the rubric again"})
+
+    payload = response.get_json()
+    assert response.status_code == 200, payload
+    assert model.reply_calls == 1
+    assert payload["reply"] == "Here is the rubric we are using."
+    assert [item["tool"] for item in payload["actions"]] == ["show_scoring_rubric"]
+    history = _stored(thread_id).payload["chat_history"]
+    assert history[-1]["artifact"]["type"] == "rubric"  # the saved rubric, reused as the card
+
+
+@pytest.mark.parametrize("rounds", [
+    [[("show_scoring_rubric", {"continue_after": True})]],
+    [[("show_scoring_rubric", {}), ("set_scoring_rubric", {"criteria": tools.NEW_CRITERIA})]],
+], ids=["ai-continues", "mixed-round"])
+def test_a_display_with_more_to_do_keeps_the_turn_going(client, app, db, team, monkeypatch, rounds):
+    thread_id = _seed(team)
+    model = _install(monkeypatch, rounds)
+
+    response = client.post(CONTINUE_URL, headers=_headers(app, team["owner"]),
+                           json={"thread_id": thread_id, "message": "Show the rubric, then change it"})
+
+    assert response.status_code == 200, response.get_json()
+    assert model.reply_calls == 2
+    assert response.get_json()["reply"].endswith("Done.")
+
+
+def test_the_display_only_rule_reads_the_round():
+    from app.routes import ai_agent
+    shown = {"tool": "show_scoring_rubric", "input": {}, "result": {"ok": True}}
+    assert ai_agent._round_only_displays([shown], 1) is True
+    assert ai_agent._round_only_displays([shown], 2) is False  # another tool in the round
+    assert ai_agent._round_only_displays([{**shown, "result": {"ok": False}}], 1) is False
+    assert ai_agent._round_only_displays([{**shown, "input": {"continue_after": True}}], 1) is False
+    assert ai_agent._round_only_displays([], 0) is False
+
+
+# --------------------------------------------------------------------------
+# Scoring: never triggered by approval; proactive once approved; on request at any time
+# --------------------------------------------------------------------------
+
+def _guard(session, *, turn, quote=None, message="Here is more context."):
+    from app.routes import ai_agent
+    return ai_agent._guard_mutation_tool(
+        "generate_scorecard", user_turn_count=turn, mutations_this_turn=0,
+        user_message=message, user_request_quote=quote, session=session)
+
+
+@pytest.mark.parametrize("turn", [1, 3])
+def test_jaspen_may_score_proactively_once_the_rubric_is_approved(app, turn):
+    approved = {**json.loads(json.dumps(RUBRIC)), "approval_status": "approved", "source": "user"}
+    assert _guard({"scoring_rubric": approved}, turn=turn) is None
+
+
+def test_a_proposed_rubric_waits_for_approval_unless_the_user_asks_to_score(app):
+    proposed = {"scoring_rubric": json.loads(json.dumps(RUBRIC))}
+    blocked = _guard(proposed, turn=3)
+    assert blocked["code"] == "rubric_approval_required"
+    asked = {"scoring_rubric": json.loads(json.dumps(RUBRIC))}
+    assert _guard(asked, turn=1, quote="score it now", message="Just score it now.") is None
+
+
+def test_approving_the_rubric_does_not_score(client, app, db, team, no_ai):
+    thread_id = _seed(team)
+    client.post(_approve_url(thread_id), headers=_headers(app, team["owner"]), json={"version": _version(thread_id)})
+    stored = _stored(thread_id).payload
+    assert not (stored.get("result") or {}).get("scorecard_snapshots")
+    assert not stored.get("scoring_intent")

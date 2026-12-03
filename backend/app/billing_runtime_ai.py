@@ -298,6 +298,10 @@ def submit_modern_operation(session, *, context, user_id, operation_type, genera
                             reservation_model=None):
     """Claim, authorize and submit one modern operation; commits.
 
+    ``before_authorize`` (the caller's save of the request) runs only after the
+    operation is authorized and its job submitted, in the same transaction, so a
+    refused request saves nothing of the caller's.
+
     ``reservation_model`` is the ``(provider, model)`` the work is routed to; the
     first hold is priced at that model. Every configured candidate stays
     authorized for fallbacks and tool calls. When the model is unknown or not
@@ -323,8 +327,6 @@ def submit_modern_operation(session, *, context, user_id, operation_type, genera
                 thread_id=thread_id, route=route, streaming=streaming, idempotency_key=idempotency_key,
                 request_fingerprint=request_fingerprint, prompt_family=prompt_family,
             )
-            if before_authorize is not None:
-                before_authorize()
             candidates = configured_candidates(session, config)
             provider, model = tuple(reservation_model) if reservation_model else (None, None)
             reserve_for = reservation_candidate(candidates, provider, model)
@@ -358,6 +360,11 @@ def submit_modern_operation(session, *, context, user_id, operation_type, genera
                         actor_user_id=str(user_id),
                     )
                     refusal = operation.error_code = "delivery_timing"
+                if refusal is None and before_authorize is not None:
+                    # Save the customer's request only once it will run: a request refused before execution
+                    # (credits, capacity, timing) leaves its audit row and no unanswered message. A failure
+                    # here rolls back the claim, the hold and the job with the savepoint.
+                    before_authorize()
     except IntegrityError:
         if idempotency_key:
             existing_id = _find_replay(session, **replay)

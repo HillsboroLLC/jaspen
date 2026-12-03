@@ -963,9 +963,16 @@ def test_score_it_now_bypasses_first_turn_confirmation_when_rubric_is_ready(app)
         "generate_scorecard", user_turn_count=1, mutations_this_turn=0,
         user_message="Score it now", user_request_quote="Score it now", session=ready,
     ) is None
-    blocked = agent._guard_mutation_tool(
+    # That request approved the shown rubric, so Jaspen may score proactively from here: no fixed turn count.
+    assert ready["scoring_rubric"]["approval_status"] == "approved"
+    assert agent._guard_mutation_tool(
         "generate_scorecard", user_turn_count=1, mutations_this_turn=0,
         user_message="Tell me about it", session=ready,
+    ) is None
+    # With no rubric yet, a first turn still does not score unasked.
+    blocked = agent._guard_mutation_tool(
+        "generate_scorecard", user_turn_count=1, mutations_this_turn=0,
+        user_message="Tell me about it", session={},
     )
     assert blocked["code"] == "confirmation_required"
 
@@ -1046,7 +1053,11 @@ def test_scoring_tool_schemas_offer_optional_user_request_quote(app):
     approval_schema = tools['approve_presented_rubric']['input_schema']
     assert approval_schema['required'] == ['user_request_quote']
     show_schema = tools['show_scoring_rubric']['input_schema']
-    assert show_schema['properties'] == {}
+    assert show_schema['properties'] == {'continue_after': {
+        'type': 'boolean',
+        'description': 'True only when this reply has more to do after the card. Omit it otherwise.',
+    }}
+    assert show_schema.get('required', []) == []
     assert show_schema['additionalProperties'] is False
 
 

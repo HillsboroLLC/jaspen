@@ -14,6 +14,7 @@ from app.homepage_promotion import public_promotion_state
 from app.models import Payment, PersistentCreditGrant, StripeWebhookEvent, User
 from app.orgs import build_seat_usage, can_manage_org, resolve_active_org_for_user
 from app.billing_config import (
+    cycle_renews_at_iso,
     apply_plan_to_user,
     bootstrap_legacy_credits,
     cap_monthly_credits,
@@ -427,6 +428,7 @@ def get_billing_status():
         'usage_scope': usage_state.get('scope'),
         'cycle_credit_limit': tokens_to_credits(cycle_limit, precision=0),
         'cycle_reset_at': usage_state.get('reset_at').isoformat() if usage_state.get('reset_at') else None,
+        'cycle_renews_at': cycle_renews_at_iso(usage_state),
         'purchased_credits_this_cycle': tokens_to_credits(usage_state.get('overage_tokens'), precision=0),
         'persistent_credits': tokens_to_credits(usage_state.get('persistent_credits'), precision=1),
         '300k_limited_time_credits_remaining': tokens_to_credits(limited_time_300k_credit_balance(user), precision=1),

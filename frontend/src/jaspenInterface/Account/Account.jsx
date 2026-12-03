@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { formatRenewalDate } from '../../shared/utils/dateUtils';
 import { useNavigate } from 'react-router-dom';
 import BackToJaspen from '../../shared/components/BackToJaspen';
 import StripeCheckout from './StripeCheckout';
@@ -2067,7 +2068,7 @@ export default function Account() {
     const percent = Number.isFinite(remaining) && Number.isFinite(monthly) && monthly > 0
       ? Math.round((Math.max(0, remaining) / monthly) * 100)
       : null;
-    const resetValue = status?.cycle_reset_at;
+    const resetValue = (status?.cycle_renews_at || status?.cycle_reset_at) ? formatRenewalDate(status, '') : '';
     const facts = [
       `Plan: ${planLabel}.`,
       Number.isFinite(remaining) ? `Thinking power remaining: ${remaining.toLocaleString()} credits.` : '',
@@ -2237,17 +2238,7 @@ export default function Account() {
     ? '300K Limited-Time'
     : (plans[currentPlan]?.label || currentPlan).toString();
   // Reset date formatted as "Jun 9, 2026"
-  const resetDateLabel = (() => {
-    const v = status?.cycle_reset_at;
-    if (!v) return 'next billing cycle';
-    try {
-      const last = new Date(v);
-      if (Number.isNaN(last.getTime())) return 'next billing cycle';
-      const next = new Date(last);
-      next.setMonth(next.getMonth() + 1);
-      return next.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-    } catch { return 'next billing cycle'; }
-  })();
+  const resetDateLabel = formatRenewalDate(status, 'next billing cycle');
   // Low-power warning threshold: ≤ 20 %
   const thinkingPowerLow = thinkingPowerPct != null && thinkingPowerPct <= 20;
   const isAdminUser = adminState.checked && adminState.isAdmin;

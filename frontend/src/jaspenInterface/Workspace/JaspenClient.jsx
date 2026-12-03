@@ -170,6 +170,7 @@ export const endpoints = {
   sweepPurge:     `${API_BASE}/api/v1/ai-agent/threads/sweep-purge`,
   appendMessages: (threadId) => `${API_BASE}/api/v1/ai-agent/threads/${encodeURIComponent(threadId)}/messages`,
   messageFeedback: (threadId, messageIndex) => `${API_BASE}/api/v1/ai-agent/threads/${encodeURIComponent(threadId)}/messages/${encodeURIComponent(messageIndex)}/feedback`,
+  approveRubric: (threadId) => `${API_BASE}/api/v1/ai-agent/threads/${encodeURIComponent(threadId)}/rubric/approve`,
   regenerate: `${API_BASE}/api/v1/ai-agent/conversation/regenerate`,
   undoMutations: `${API_BASE}/api/v1/ai-agent/conversation/undo-mutations`,
   
@@ -1066,6 +1067,10 @@ async convoContinue({ session_id, user_message, conversation_history, model_type
       payload,
       { withSid: true }
     );
+  },
+  // Approves the exact rubric version shown, directly: no AI turn, no thinking power.
+  async approveRubric(threadId, version) {
+    return postJSON(endpoints.approveRubric(threadId), { version }, { withSid: true });
   },
   async undoMutations(threadId) {
     return postJSON(

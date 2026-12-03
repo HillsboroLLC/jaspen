@@ -657,16 +657,16 @@ def test_budget_failure_after_completed_tool_rounds_records_every_real_call(
     from tests import test_ai_providers as provider_harness
 
     monkeypatch.setattr(provider_harness, "_anthropic_tool_script", lambda: [
-        [{"type": "tool_use", "id": "toolu_r1_1", "name": "show_scoring_rubric", "input": {}}],
-        [{"type": "tool_use", "id": "toolu_r1_2", "name": "show_scoring_rubric", "input": {}}],
+        [{"type": "tool_use", "id": "toolu_r1_1", "name": "show_scoring_rubric", "input": {"continue_after": True}}],
+        [{"type": "tool_use", "id": "toolu_r1_2", "name": "show_scoring_rubric", "input": {"continue_after": True}}],
         [{"type": "text", "text": provider_harness.FINAL_TEXT}],
     ])
     monkeypatch.setattr(provider_harness, "_gemini_tool_script", lambda: [
         {"content": None, "tool_calls": [{"id": "call_r1_1", "type": "function", "function": {
-            "name": "show_scoring_rubric", "arguments": "{}",
+            "name": "show_scoring_rubric", "arguments": '{"continue_after": true}',
         }}]},
         {"content": None, "tool_calls": [{"id": "call_r1_2", "type": "function", "function": {
-            "name": "show_scoring_rubric", "arguments": "{}",
+            "name": "show_scoring_rubric", "arguments": '{"continue_after": true}',
         }}]},
         {"content": provider_harness.FINAL_TEXT},
     ])

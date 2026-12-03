@@ -151,8 +151,9 @@ def _meter(projection, terms, app_config):
         "used": projection["account_used_this_period"],
         # The modern ledger has a zero floor and no soft-stop grace.
         "grace_tokens": 0,
-        # Today's payloads carry the last reset (the period start); the frontend adds one month.
+        # The last reset (the period start), kept for compatibility, and the actual renewal (the period end).
         "reset_at": _naive(period["starts_at"]) if period is not None else None,
+        "renews_at": _naive(period["ends_at"]) if period is not None else None,
         "next_allocation_at": _naive(projection["next_allocation_at"]),
         "overage_tokens": period["purchased_in_period"] if period is not None else None,
         "persistent_credits": terms["non_expiring_available"],
@@ -259,6 +260,7 @@ def modern_billing_status(session, *, context, user, app_config, usage_warning_f
             "usage_scope": meter["scope"],
             "cycle_credit_limit": tokens_to_credits(cycle_limit, precision=0),
             "cycle_reset_at": meter["reset_at"].isoformat() if meter["reset_at"] else None,
+            "cycle_renews_at": meter["renews_at"].isoformat() if meter.get("renews_at") else None,
             "purchased_credits_this_cycle": tokens_to_credits(meter["overage_tokens"], precision=0),
             "persistent_credits": tokens_to_credits(meter["persistent_credits"], precision=1),
             # The 300K limited-time offer is personal legacy state; a modern account holds no such credits.

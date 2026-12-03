@@ -443,9 +443,10 @@ def _coerce_non_negative_int(value, default=0):
     return max(0, coerced)
 
 
-def _cycle_reset_due(last_reset, now):
+def next_cycle_reset(last_reset):
+    """When a cycle that last reset at ``last_reset`` renews: one calendar month later (the renewal policy)."""
     if not last_reset:
-        return True
+        return None
     year = int(last_reset.year)
     month = int(last_reset.month)
     if month == 12:
@@ -462,7 +463,25 @@ def _cycle_reset_due(last_reset, now):
         int(last_reset.second),
         int(last_reset.microsecond),
     )
-    return now >= next_reset
+    return next_reset
+
+
+def cycle_renews_at(meter_state):
+    """The date a usage meter next renews: the billing period's own end when the meter knows it,
+    else one calendar month after its last reset. ``reset_at`` stays the last reset."""
+    state = meter_state or {}
+    return state.get("renews_at") or next_cycle_reset(state.get("reset_at"))
+
+
+def cycle_renews_at_iso(meter_state):
+    renews_at = cycle_renews_at(meter_state)
+    return renews_at.isoformat() if renews_at else None
+
+
+def _cycle_reset_due(last_reset, now):
+    if not last_reset:
+        return True
+    return now >= next_cycle_reset(last_reset)
 
 
 def _active_org_for_user(user):

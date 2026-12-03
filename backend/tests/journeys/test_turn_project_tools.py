@@ -230,7 +230,7 @@ def _install_scripted_model(monkeypatch, steps):
 
 def _read_then_write_steps():
     return [
-        ("show_scoring_rubric", {}),
+        ("show_scoring_rubric", {"continue_after": True}),
         ("set_scoring_rubric", {"criteria": NEW_CRITERIA}),
     ]
 
@@ -310,10 +310,11 @@ def test_member_turn_reads_and_changes_the_organizations_project(
     revision_before = int(_row(thread_id).revision or 1)
     # Read, change, read again: the second read proves the change is already
     # on the canonical row while the turn is still running.
+    # Each display says the reply goes on, so the turn keeps its rounds (a bare display ends the turn).
     model = _install_scripted_model(monkeypatch, [
-        ("show_scoring_rubric", {}),
+        ("show_scoring_rubric", {"continue_after": True}),
         ("set_scoring_rubric", {"criteria": NEW_CRITERIA}),
-        ("show_scoring_rubric", {}),
+        ("show_scoring_rubric", {"continue_after": True}),
     ])
 
     response = client.post(CONTINUE_URL, headers=_headers(app, member), json={

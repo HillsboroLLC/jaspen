@@ -131,6 +131,22 @@ export function formatNextResetDate(lastResetValue) {
 }
 
 /**
+ * The renewal date of a billing status or credit refusal, formatted: "Jan 2, 2027".
+ * Uses the server's actual renewal (`cycle_renews_at`, the billing period's end) when present,
+ * else one month after the last reset (`cycle_reset_at`) for servers that do not send it yet.
+ */
+export function formatRenewalDate(source, fallback = 'your next billing date') {
+  const renewsAt = source?.cycle_renews_at;
+  if (renewsAt) {
+    const label = formatDate(renewsAt);
+    if (label) return label;
+  }
+  if (!source?.cycle_reset_at) return fallback;
+  const label = formatNextResetDate(source.cycle_reset_at);
+  return label === 'your next billing date' ? fallback : label;
+}
+
+/**
  * Format a timestamp as time only: "2:34 PM"
  */
 export function formatTime(value, options = {}) {

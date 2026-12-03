@@ -37,17 +37,22 @@ const eyebrowStyle = {
   color: C.rose,
 };
 
-function ActionButtons({ actions, onSendText, primaryFirst = true }) {
+function ActionButtons({ actions, onSendText, primaryFirst = true, onAction = null, busyAction = null }) {
   if (!actions?.length || !onSendText) return null;
   return (
     <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 12 }}>
       {actions.map((action, index) => {
         const primary = primaryFirst && index === 0;
+        // An app action (for example approving the rubric) runs directly; any other action is a message.
+        const direct = Boolean(action.action && onAction);
+        const busy = direct && busyAction === action.action;
         return (
           <button
             key={action.value || action.label}
             type="button"
-            onClick={() => onSendText(action.value || action.label)}
+            disabled={busy}
+            aria-busy={busy || undefined}
+            onClick={() => (direct ? onAction(action) : onSendText(action.value || action.label))}
             style={{
               padding: '7px 14px',
               borderRadius: 8,
@@ -73,7 +78,8 @@ const RUBRIC_STATUS = {
   proposed: { label: 'Proposed', color: C.rose, tint: C.roseTint },
 };
 
-export function RubricCard({ data, onSendText = null, showActions = false }) {
+export function RubricCard({ data, onSendText = null, showActions = false, onApproveRubric = null }) {
+  const [busyAction, setBusyAction] = React.useState(null);
   const criteria = Array.isArray(data?.criteria) ? data.criteria : [];
   if (!criteria.length) return null;
   const status = RUBRIC_STATUS[data?.status] || RUBRIC_STATUS.proposed;
@@ -114,7 +120,25 @@ export function RubricCard({ data, onSendText = null, showActions = false }) {
           </div>
         </div>
       )}
-      {showActions && <ActionButtons actions={data?.actions} onSendText={onSendText} />}
+      {showActions && (
+        <ActionButtons
+          actions={data?.actions}
+          onSendText={onSendText}
+          busyAction={busyAction}
+          onAction={onApproveRubric && data?.version ? async (action) => {
+            if (action.action !== 'approve_rubric') {
+              onSendText(action.value || action.label);
+              return;
+            }
+            setBusyAction(action.action);
+            try {
+              await onApproveRubric(data.version);
+            } finally {
+              setBusyAction(null);
+            }
+          } : null}
+        />
+      )}
     </div>
   );
 }

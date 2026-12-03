@@ -91,26 +91,30 @@ def test_modern_operation_wait_stays_below_staging_request_timeout(runaway_secon
     assert rt.operation_timeout_seconds(session) == wait_seconds
 
 
-def test_an_unsaved_request_does_not_leave_a_keyed_claim(db):
+def test_a_refused_request_never_runs_the_callers_save(db, monkeypatch):
+    """The caller's save of the request runs only after authorization: a refused request saves nothing."""
     from app.billing_cutover import ModernContext
-    from app.models import AIOperation
+    from app import billing_ai_operations as ops
 
     session = db.session
     owner = _user(session)
     org = _org(session, owner)
     session.commit()
+    saves = []
 
-    def reject_request():
-        raise rt.ModernOperationRefused("conversation_persist_failed")
+    class Refused:
+        outcome, required_credits, available_credits = "credit_exhausted", 25_200, 10_000
 
-    with pytest.raises(rt.ModernOperationRefused, match="conversation_persist_failed"):
+    monkeypatch.setattr(ops, "authorize_ai_operation", lambda *_a, **_k: Refused())
+    monkeypatch.setattr(rt, "configured_candidates", lambda *_a, **_k: [("anthropic", "claude-haiku-4-5")])
+    with pytest.raises(rt.ModernOperationRefused):
         rt.submit_modern_operation(
             session, context=ModernContext(org.id, "unused"), user_id=owner.id, operation_type="conversation",
             generate=None, max_output_tokens=500, config={}, provider_timeout_seconds=60,
-            idempotency_key="unsaved-request", request_fingerprint="original", before_authorize=reject_request,
+            idempotency_key="refused-request", request_fingerprint="original",
+            before_authorize=lambda: saves.append("saved"),
         )
-    session.rollback()
-    assert session.query(AIOperation).filter_by(idempotency_key="unsaved-request").count() == 0
+    assert saves == []
 
 
 def test_work_organization_uses_the_callers_canonical_project(db):

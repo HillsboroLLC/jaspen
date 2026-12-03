@@ -474,7 +474,8 @@ def _turn_result(response, stream):
 
 def _anthropic_tool_script():
     return [
-        [{"type": "tool_use", "id": "toolu_p5a_1", "name": "show_scoring_rubric", "input": {}}],
+        # The display says the reply goes on, so the harness keeps its two provider rounds.
+        [{"type": "tool_use", "id": "toolu_p5a_1", "name": "show_scoring_rubric", "input": {"continue_after": True}}],
         [{"type": "text", "text": FINAL_TEXT}],
     ]
 
@@ -482,7 +483,7 @@ def _anthropic_tool_script():
 def _gemini_tool_script():
     return [
         {"content": None, "tool_calls": [{"id": "call_p5a_1", "type": "function", "function": {
-            "name": "show_scoring_rubric", "arguments": json.dumps({"note": "current"}),
+            "name": "show_scoring_rubric", "arguments": json.dumps({"note": "current", "continue_after": True}),
         }}]},
         {"content": FINAL_TEXT},
     ]

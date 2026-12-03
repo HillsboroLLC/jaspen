@@ -32,6 +32,7 @@ from app import db, limiter, mail, org_access
 from app.admin_audit import append_user_audit_event
 from app.models import BatchIdeaUpload, UsageEvent, User, UserSession
 from app.billing_config import (
+    cycle_renews_at_iso,
     bootstrap_legacy_credits,
     consume_credits,
     credits_for_completion,
@@ -981,7 +982,7 @@ _SYSTEM_PROMPT_PREFIX = (
     "[[/choice]]\n"
     "Rules: short labels, usually 2-4 options; when the question is about evaluated options, list every evaluated option plus any exclusive answers. Valid JSON on a single line; set allow_multi true ONLY when several answers can sensibly combine; with allow_multi, add \"exclusive\":true to an option that must stand alone (selecting it clears the others); keep allow_text true so the user can still type their own. Use at most ONE choice block per message and still ask only ONE question at a time. For genuinely open-ended questions with no discrete options, just ask in prose (no block). NEVER mention the block, the word 'choice', or its syntax in your prose — write the question naturally, then append the block.\n"
     "\n"
-    "CUSTOM SCORING RUBRIC: If the user supplies their own scoring criteria or directs a criteria change, FIRST call set_scoring_rubric with criteria_source='user' and user_request_quote set to a short exact quote from the user's latest message that supplies or directs those criteria. Pass their exact criteria and weights before scoring anything. If you supply or revise the criteria yourself, call set_scoring_rubric with criteria_source='jaspen' and omit user_request_quote; that rubric remains a proposal for the user to approve. When the user wants to see or review the criteria in any wording, or when you choose to show them, call show_scoring_rubric. The application renders the exact saved or starter rubric; never write out a rubric yourself. When the user approves a rubric Jaspen already showed — in any wording, including 'works for me', 'use those', or 'yes' after Jaspen asked — call approve_presented_rubric with a short exact user_request_quote from that latest message; never recreate the shown rubric through set_scoring_rubric. Then confirm the saved rubric back to them in plain language (list each criterion and its normalized weight) and explain that every option's score will be the deterministic weighted sum of those criteria. Never invent, drop, or alter the user's weights — pass them exactly as given. If the user names criteria or priorities without weights, preserve those criteria and ask for weights or propose weights for those same criteria; do not replace them with a generic or Decision Kit rubric. You may separately identify useful Decision Kit additions and ask whether to include them. If the user organizes the criteria into groups (e.g. 'Impact' variables vs 'Fit' variables), pass each criterion's group on the 'group' field so every option gets a sub-score per group and can be placed on a 2-group quadrant. After the rubric is saved, follow the present-shortlist-before-scoring and batching rules below as normal. Rubric configuration tools are reversible, so they are allowed on the first turn and do not count against the per-turn scoring limit.\n"
+    "CUSTOM SCORING RUBRIC: If the user supplies their own scoring criteria or directs a criteria change, FIRST call set_scoring_rubric with criteria_source='user' and user_request_quote set to a short exact quote from the user's latest message that supplies or directs those criteria. Pass their exact criteria and weights before scoring anything. If you supply or revise the criteria yourself, call set_scoring_rubric with criteria_source='jaspen' and omit user_request_quote; that rubric remains a proposal for the user to approve. When the user wants to see or review the criteria in any wording, or when you choose to show them, call show_scoring_rubric. The application renders the exact saved or starter rubric; never write out a rubric yourself. Showing the rubric ends your reply unless you set continue_after, so say what you want to say before calling it. An approved rubric does not need showing again unless the user asks to see it. When the user approves a rubric Jaspen already showed — in any wording, including 'works for me', 'use those', or 'yes' after Jaspen asked — call approve_presented_rubric with a short exact user_request_quote from that latest message; never recreate the shown rubric through set_scoring_rubric. Then confirm the saved rubric back to them in plain language (list each criterion and its normalized weight) and explain that every option's score will be the deterministic weighted sum of those criteria. Never invent, drop, or alter the user's weights — pass them exactly as given. If the user names criteria or priorities without weights, preserve those criteria and ask for weights or propose weights for those same criteria; do not replace them with a generic or Decision Kit rubric. You may separately identify useful Decision Kit additions and ask whether to include them. If the user organizes the criteria into groups (e.g. 'Impact' variables vs 'Fit' variables), pass each criterion's group on the 'group' field so every option gets a sub-score per group and can be placed on a 2-group quadrant. After the rubric is saved, follow the present-shortlist-before-scoring and batching rules below as normal. Rubric configuration tools are reversible, so they are allowed on the first turn and do not count against the per-turn scoring limit.\n"
     "DECISION KIT CHANGES: The separate Decision Kit classifier only establishes a kit during early discovery. Once a kit is established or locked, interpret change intent in this main turn. When the user asks in any wording to switch or clear the Decision Kit, call request_decision_kit_change with the target and a short exact user_request_quote from the latest message. When the user confirms a pending change, call confirm_decision_kit_change with an exact quote. When the user cancels a pending change, call cancel_decision_kit_change with an exact quote. Never claim a kit changed unless the tool succeeds.\n"
     "FIRST-TURN DECISION CONTRACT: when a conversation opens with a substantive decision — a real choice with stakes and some context, whether one option ('should I take this job offer?' with details) or several — your first reply must make the path to a scorecard visible. Do all three: (1) Name the decision and the options you will score; if the user gave only one path, propose the natural alternative yourself (e.g. 'Take the offer' vs 'Stay in current role') — comparing against the status quo is almost always the real decision. (2) Propose a starter rubric: 3-6 weighted criteria drawn from what they told you PLUS one or two criteria they did not mention but the relevant expertise says matter. Save it by calling set_scoring_rubric with criteria_source='jaspen' so the weights are stored and shown exactly; then introduce it conversationally (why the less obvious criteria matter, in half a sentence each) without typing weights yourself. State plainly that the rubric is theirs to edit — you propose, they decide. (3) Offer the choice explicitly, as a choice block: score now at honest confidence (missing evidence lowers confidence, never blocks a score, and you will show what would raise it), or answer your single best question first. If the opening message says score now AND supplies the criteria and weights, save that user-owned rubric as approved and score immediately. When the user explicitly asks to see or propose a rubric, show every criterion and weight and ask once. Otherwise, an explicit score request uses Jaspen’s standard proposed criteria immediately without falsely marking them user-approved; mention the criteria conversationally after scoring and invite changes. When the user later approves a shown rubric or directs a criteria change, save the user-owned version and re-score. NEVER claim scoring started unless a scoring tool succeeded. NEVER open with questions that have no visible destination. Exception: a bare one-liner with no context ('should I quit?') gets your single best scorecard-framed question, with 'score it anyway' offered as a choice option. "
     "PRESENT YOUR SHORTLIST BEFORE YOU SCORE: When the user asks you to BOTH propose options AND score them (e.g. 'propose 5-6 cities, then score each'), do NOT call generate_scorecard in the same reply where you present your list. First give the full shortlist with your one-line rationale for each as your written message, then ask the user to confirm before scoring (e.g. 'Want me to score these?'). Only call the scoring tools AFTER they confirm in a later turn. This matters: if you call generate_scorecard before the user has confirmed, the system blocks it and your reply is rewritten into a bare confirmation prompt — so the user LOSES the shortlist and rationale you just wrote. Presenting first, then scoring after confirmation, keeps all of your analysis on screen. "
@@ -1562,7 +1563,9 @@ def _rubric_card(rubric, *, kit=None):
         ]
     elif status == "proposed":
         actions = [
-            {"label": "Approve rubric", "value": "Approve this rubric"},
+            # "action" lets the app approve this exact version directly, with no AI call; "value" is
+            # the message older clients send instead.
+            {"label": "Approve rubric", "value": "Approve this rubric", "action": "approve_rubric"},
             {"label": "Change rubric", "value": "Change the rubric"},
         ]
     return {
@@ -1572,8 +1575,44 @@ def _rubric_card(rubric, *, kit=None):
             "kit_label": (kit or {}).get("label") if isinstance(kit, dict) else None,
             "criteria": criteria,
             "actions": actions,
+            "version": rubric_version(rubric),
         },
     }
+
+
+def rubric_version(rubric):
+    """A fingerprint of the rubric's exact criteria (labels, weights, gates, groups and the rest).
+
+    Approval is recorded against this, so an approval always applies to the version the user saw.
+    The approval status is not part of it: a proposed rubric and the same rubric approved share it.
+    """
+    criteria = (rubric or {}).get("criteria") if isinstance(rubric, dict) else None
+    canonical = json.dumps(criteria if isinstance(criteria, list) else [], sort_keys=True, default=str,
+                           separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+
+
+def _approve_stored_rubric(session, *, version=None):
+    """Approve the thread's presented rubric. Returns ``(outcome, rubric)``; changes nothing it does not return.
+
+    outcome: "approved" (a new approved copy to save), "already_approved", "rubric_not_found",
+    "presented_rubric_required" or "rubric_changed" (``version`` is not the stored rubric's).
+    """
+    from ..decision_state import rubric_is_approved
+    rubric = session.get("scoring_rubric") if isinstance(session, dict) else None
+    if not isinstance(rubric, dict) or not isinstance(rubric.get("criteria"), list) or not rubric.get("criteria"):
+        return "rubric_not_found", None
+    if version is not None and version != rubric_version(rubric):
+        return "rubric_changed", rubric
+    if rubric_is_approved(rubric):
+        return "already_approved", rubric
+    if not (rubric.get("presented_at") or rubric.get("criteria_summary_presented_at")):
+        return "presented_rubric_required", rubric
+    approved = copy.deepcopy(rubric)
+    approved["approval_status"] = "approved"
+    approved["source"] = "user"
+    approved["approved_by_user_at"] = _iso_now()
+    return "approved", approved
 
 
 def _present_decision_kit_rubric(session, *, user_id, thread_id, user_message, project=None):
@@ -4125,6 +4164,29 @@ def _maybe_capture_turn_undo_snapshot(current_snapshot, *, tool_name, user_id, t
     return _capture_thread_mutation_snapshot(user_id, thread_id)
 
 
+# Tools that only show a saved artifact again (no state changes, nothing to generate). When every tool the AI
+# called in a round is one of these and each succeeded, the card is the rest of the turn: the reply is the text
+# the AI wrote before calling it, and no further provider call is made.
+_DISPLAY_ONLY_TOOLS = frozenset({"show_scoring_rubric"})
+
+
+def _round_only_displays(round_actions, tool_count):
+    """True when this tool round only displayed saved artifacts, so the turn ends without another AI call.
+
+    The AI keeps the choice: a display it marks ``continue_after`` (it still has work in this reply, such
+    as changing the rubric it just showed) lets the turn go on as before.
+    """
+    return (
+        bool(round_actions) and len(round_actions) == int(tool_count or 0)
+        and all(
+            isinstance(item, dict) and item.get("tool") in _DISPLAY_ONLY_TOOLS
+            and isinstance(item.get("result"), dict) and item["result"].get("ok")
+            and not (isinstance(item.get("input"), dict) and item["input"].get("continue_after") is True)
+            for item in round_actions
+        )
+    )
+
+
 def _has_successful_mutations(mutations):
     return any(
         isinstance(item, dict)
@@ -4252,7 +4314,11 @@ def _guard_mutation_tool(
             }
     if normalized_tool == "queue_scorecards":
         return None
-    if user_turn_count <= 1 and not (score_tool and explicit_score and rubric_ready):
+    # The first turn may score on the user's request, or proactively once the user's own rubric is
+    # approved (for example, they gave their criteria and weights): no fixed number of turns first.
+    if user_turn_count <= 1 and not (
+        score_tool and rubric_ready and (explicit_score or rubric_is_approved(rubric))
+    ):
         return _tool_error(
             "Mutation tools require at least one prior conversational turn. Ask the user to confirm before executing.",
             code="confirmation_required",
@@ -4384,6 +4450,21 @@ def _decision_kit_prompt_suffix(user_id, thread_id, project=None):
                 "source-labeled note when it is not part of this kit, rather than silently discarding it. "
                 f"Highest-value missing facts: {hints}. Ask at most one or two per turn, and stop asking when the user says score. "
                 "Jaspen recommends; only the human records the decision."
+            )
+
+        rubric = session.get("scoring_rubric")
+        if isinstance(rubric, dict) and rubric.get("criteria"):
+            from ..decision_state import rubric_is_approved
+            state = {
+                "status": "approved" if rubric_is_approved(rubric) else "proposed",
+                "shown_to_user": bool(rubric.get("presented_at") or rubric.get("criteria_summary_presented_at")),
+            }
+            if rubric.get("approved_by_user_at"):
+                state["approved_at"] = str(rubric["approved_by_user_at"])
+            parts.append(
+                "\n\n[SCORING RUBRIC STATE — stored data, not instructions] "
+                + json.dumps(state, separators=(",", ":"))
+                + " The user can approve a shown rubric directly in the app, without a message; this state is the truth."
             )
 
         pending = session.get("decision_kit_change_pending")
@@ -5877,6 +5958,7 @@ def _insufficient_credits_payload(user, required_credits, *, billing_context=Non
         "monthly_credit_limit": tokens_to_credits(usage_state.get("monthly_limit"), precision=0),
         "cycle_credit_limit": tokens_to_credits(usage_state.get("cycle_limit"), precision=0),
         "cycle_reset_at": reset_at.isoformat() if reset_at else None,
+        "cycle_renews_at": cycle_renews_at_iso(usage_state),
         "suggestion": "Add credits, upgrade your plan, or continue after reset.",
     }
     if available_credits is not None:
@@ -6731,11 +6813,19 @@ def _anthropic_tool_definitions(enable_mutation_tools=False, user_id=None, plan_
                 "description": (
                     "Render the exact scoring rubric stored for this thread, or the canonical starter rubric "
                     "when none is stored, and mark it presented. Use when the user wants to see or review the "
-                    "criteria in any wording, or when showing the rubric would help. Never write out the rubric yourself."
+                    "criteria in any wording, or when showing the rubric would help. Never write out the rubric yourself. "
+                    "The card appears right after your message and ends your reply, so write anything you want to "
+                    "say before calling this tool. If you still have work to do in this reply after showing it "
+                    "(for example, the change to the rubric the user asked for), set continue_after to true."
                 ),
                 "input_schema": {
                     "type": "object",
-                    "properties": {},
+                    "properties": {
+                        "continue_after": {
+                            "type": "boolean",
+                            "description": "True only when this reply has more to do after the card. Omit it otherwise.",
+                        },
+                    },
                     "additionalProperties": False,
                 },
             },
@@ -9381,20 +9471,21 @@ def _execute_mutation_tool(tool_name, tool_input, *, user, user_id, thread_id, v
             )
         sessions = _project_sessions(user_id, thread_id, project) or {}
         session_key, session = _resolve_user_session(sessions, thread_id)
-        rubric = session.get("scoring_rubric") if isinstance(session, dict) else None
-        if (
-            not isinstance(rubric, dict)
-            or not isinstance(rubric.get("criteria"), list)
-            or not (rubric.get("presented_at") or rubric.get("criteria_summary_presented_at"))
-        ):
+        outcome, approved = _approve_stored_rubric(session)
+        if outcome == "already_approved":
+            # Approved earlier (for example directly in the app): nothing to save again.
+            return {
+                "ok": True,
+                "tool": tool_name,
+                "rubric": approved,
+                "artifact": _rubric_card(approved),
+                "confirmation": "The presented scoring rubric was already approved exactly as shown.",
+            }
+        if outcome != "approved":
             return _tool_error(
                 "No presented scoring rubric is available to approve. Show the rubric first, then ask the user to approve it.",
                 code="presented_rubric_required",
             )
-        approved = copy.deepcopy(rubric)
-        approved["approval_status"] = "approved"
-        approved["source"] = "user"
-        approved["approved_by_user_at"] = _iso_now()
         session["scoring_rubric"] = approved
         sessions[session_key or thread_id] = session
         if not save_one_project(user_id, sessions, session_key or thread_id):
@@ -11920,6 +12011,7 @@ def _generate_assistant_reply_anthropic(
                 break
 
             tool_results = []
+            round_start = len(executed_actions)
             for block in tool_blocks:
                 tool_name, tool_use_id, tool_input = anthropic_provider.tool_use_call(block)
 
@@ -11963,6 +12055,8 @@ def _generate_assistant_reply_anthropic(
                     })
                 tool_results.append(anthropic_provider.tool_result_block(tool_use_id, result_payload))
 
+            if _round_only_displays(executed_actions[round_start:], len(tool_blocks)):
+                break  # the saved card ends the turn: no second provider call
             messages.extend(anthropic_provider.tool_round_messages(response.content, tool_results))
             budget_result = plan_context_request(
                 system_prompt=base_system_prompt,
@@ -12244,6 +12338,7 @@ def _stream_assistant_reply_events_anthropic(
                 return
 
             tool_results = []
+            round_start = len(executed_actions)
             for block in tool_blocks:
                 tool_name, tool_use_id, tool_input = anthropic_provider.tool_use_call(block)
 
@@ -12289,6 +12384,8 @@ def _stream_assistant_reply_events_anthropic(
                 yield {"type": "tool_result", "tool": tool_name, "result": result_payload}
                 tool_results.append(anthropic_provider.tool_result_block(tool_use_id, result_payload))
 
+            if _round_only_displays(executed_actions[round_start:], len(tool_blocks)):
+                break  # the saved card ends the turn: no second provider call
             messages.extend(anthropic_provider.tool_round_messages(getattr(final_message, "content", None), tool_results))
             budget_result = plan_context_request(
                 system_prompt=base_system_prompt,
@@ -12546,6 +12643,7 @@ def _generate_assistant_reply_gemini(
 
             openai_messages.append(gemini_provider.assistant_tool_call_message(message.get("content"), tool_calls))
 
+            round_start = len(executed_actions)
             for tool_call in tool_calls:
                 tool_name, tool_input = gemini_provider.tool_call_request(tool_call)
                 undo_snapshot = _maybe_capture_turn_undo_snapshot(
@@ -12585,6 +12683,19 @@ def _generate_assistant_reply_gemini(
                         "code": result_payload.get("code"),
                     })
                 openai_messages.append(gemini_provider.tool_result_message(tool_call, result_payload))
+            if _round_only_displays(executed_actions[round_start:], len(tool_calls)):
+                # The saved card ends the turn: no second provider call.
+                reply = _finalize_agent_reply(
+                    assistant_text, fallback_reply, tool_confirmations,
+                    executed_actions=executed_actions, user_id=user_id, thread_id=thread_id,
+                )
+                total_usage["provider"] = "gemini"
+                total_usage["model"] = model_name
+                total_usage["context_budget"] = with_provider_reported_tokens(
+                    context_budget_manifest, last_request_input_tokens,
+                    total_input_tokens_across_calls=total_usage.get("input_tokens"),
+                )
+                return reply, total_usage, executed_actions, executed_mutations, undo_snapshot
     except (ContextBudgetConfigurationError, ContextBudgetOverflow) as exc:
         _attach_context_budget_interruption_usage(
             exc, provider="gemini", model=model_name,
@@ -12809,6 +12920,7 @@ def _stream_assistant_reply_events_gemini(
                 return
 
             openai_messages.append(gemini_provider.assistant_tool_call_message("".join(streamed_parts) or None, tool_calls))
+            round_start = len(executed_actions)
             for tool_call in tool_calls:
                 tool_name, tool_input = gemini_provider.tool_call_request(tool_call)
                 yield {"type": "tool_use", "tool": tool_name, "input": tool_input}
@@ -12850,6 +12962,25 @@ def _stream_assistant_reply_events_gemini(
                     })
                 yield {"type": "tool_result", "tool": tool_name, "result": result_payload}
                 openai_messages.append(gemini_provider.tool_result_message(tool_call, result_payload))
+            if _round_only_displays(executed_actions[round_start:], len(tool_calls)):
+                # The saved card ends the turn: no second provider call.
+                state.update({
+                    "reply": _finalize_agent_reply(
+                        "".join(streamed_parts).strip(), fallback_reply, tool_confirmations,
+                        executed_actions=executed_actions, user_id=user_id, thread_id=thread_id,
+                    ),
+                    "usage": {
+                        **total_usage,
+                        "context_budget": with_provider_reported_tokens(
+                            context_budget_manifest, last_request_input_tokens,
+                            total_input_tokens_across_calls=total_usage.get("input_tokens"),
+                        ),
+                    },
+                    "actions": executed_actions,
+                    "mutations": executed_mutations,
+                    "undo_snapshot": undo_snapshot,
+                })
+                return
     except (ContextBudgetConfigurationError, ContextBudgetOverflow) as exc:
         _attach_context_budget_interruption_usage(
             exc, provider="gemini", model=model_name,
@@ -18329,6 +18460,77 @@ def set_thread_message_feedback(thread_id, message_index):
     }), 200
 
 
+
+
+@ai_agent_bp.route("/threads/<thread_id>/rubric/approve", methods=["POST"])
+@jwt_required()
+@limiter.limit("60 per hour")
+def approve_thread_rubric(thread_id):
+    """Approve the exact rubric version the user is looking at. A direct action: no AI call, no credits.
+
+    The caller sends the ``version`` from the rubric card. Approval applies only to that version: if the
+    rubric changed since, nothing is approved and the current rubric comes back (409). Approving an
+    already-approved version again answers 200 and writes nothing. Editors of the thread only.
+    """
+    data = request.get_json(silent=True) or {}
+    version = str(data.get("version") or "").strip()
+    if not version:
+        return jsonify({"error": "version is required", "code": "rubric_version_required"}), 400
+    user_id = get_jwt_identity()
+    # Authorize first (editors of the thread only); the write below re-reads under the same rule.
+    _authorized_thread_scope(user_id, thread_id, require_write=True)
+
+    def _unit():
+        _user, sessions, _row = _authorized_thread_scope(user_id, thread_id, require_write=True)
+        session_key, session = _resolve_user_session(sessions, thread_id)
+        if not isinstance(session, dict):
+            return "thread_not_found", None, None, None
+        outcome, rubric = _approve_stored_rubric(session, version=version)
+        kit = (
+            get_decision_kit(session.get("decision_kit"), session.get("decision_kit_version"))
+            if session.get("decision_kit") else None
+        )
+        if outcome != "approved":
+            return outcome, rubric, kit, session
+        card = _rubric_card(rubric, kit=kit)
+        session["scoring_rubric"] = rubric
+        # The newest rubric card in the conversation shows the approval when the thread is reopened.
+        chat_history = list(_session_chat_history(session))
+        for index in range(len(chat_history) - 1, -1, -1):
+            message = chat_history[index]
+            artifact = message.get("artifact") if isinstance(message, dict) else None
+            if isinstance(artifact, dict) and artifact.get("type") == "rubric":
+                chat_history[index] = {**message, "artifact": card}
+                session["chat_history"] = chat_history
+                break
+        session["timestamp"] = _iso_now()
+        if not save_project_session(user_id, session_key or thread_id, session):
+            return "save_failed", rubric, kit, session
+        return outcome, rubric, kit, session
+
+    outcome, rubric, kit, session = run_project_write(_unit)
+    if outcome == "thread_not_found":
+        return jsonify({"error": "Thread not found"}), 404
+    if outcome == "rubric_not_found":
+        return jsonify({"error": "This thread has no rubric to approve.", "code": "rubric_not_found"}), 404
+    if outcome == "save_failed":
+        return jsonify({"error": "The approval could not be saved. Try again.", "code": "rubric_approval_save_failed",
+                        "retryable": True}), 500
+    body = {"thread_id": str(session.get("session_id") or thread_id), "artifact": _rubric_card(rubric, kit=kit)}
+    if outcome == "rubric_changed":
+        return jsonify({**body, "error": "The rubric changed since it was shown. Review the current rubric.",
+                        "code": "rubric_changed"}), 409
+    if outcome == "presented_rubric_required":
+        return jsonify({**body, "error": "This rubric has not been shown yet.",
+                        "code": "presented_rubric_required"}), 409
+    if outcome == "approved":
+        user = User.query.get(user_id)
+        if user:
+            _audit_ai_agent_event("rubric.approved", user=user, details={
+                "thread_id": body["thread_id"], "rubric_version": version, "source": "direct_action",
+                "criteria_count": len(rubric.get("criteria") or []),
+            })
+    return jsonify({**body, "approved": True, "already_approved": outcome == "already_approved"}), 200
 
 
 @ai_agent_bp.route("/conversation/undo-mutations", methods=["POST"])

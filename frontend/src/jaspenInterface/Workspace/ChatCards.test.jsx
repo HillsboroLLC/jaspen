@@ -1,5 +1,5 @@
 import React from 'react';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { ConfirmCard, DataTableCard, ReceiptsCard, RubricCard, StatusCard, isLatestCard } from './ChatCards';
 
 const rubric = {
@@ -24,6 +24,36 @@ it('shows the exact rubric, its status, and sends the chosen action as the user'
   expect(screen.getByText('Win probability')).toBeInTheDocument();
   expect(screen.getByText('60%')).toBeInTheDocument();
   expect(screen.getByText('Surety / bond confirmation')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Approve rubric' }));
+  expect(onSendText).toHaveBeenCalledWith('Approve this rubric');
+});
+
+it('approves the shown rubric version directly, without sending a message', async () => {
+  const onSendText = jest.fn();
+  const onApproveRubric = jest.fn().mockResolvedValue(true);
+  const direct = {
+    ...rubric,
+    version: 'abc123',
+    actions: [
+      { label: 'Approve rubric', value: 'Approve this rubric', action: 'approve_rubric' },
+      { label: 'Change rubric', value: 'Change the rubric' },
+    ],
+  };
+  render(<RubricCard data={direct} onSendText={onSendText} onApproveRubric={onApproveRubric} showActions />);
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Approve rubric' }));
+  });
+  expect(onApproveRubric).toHaveBeenCalledWith('abc123');
+  expect(onSendText).not.toHaveBeenCalled();
+  // Changing the rubric is still a conversation with Jaspen.
+  fireEvent.click(screen.getByRole('button', { name: 'Change rubric' }));
+  expect(onSendText).toHaveBeenCalledWith('Change the rubric');
+});
+
+it('a viewer or an older card without a version keeps the message behaviour', () => {
+  const onSendText = jest.fn();
+  const direct = { ...rubric, actions: [{ label: 'Approve rubric', value: 'Approve this rubric', action: 'approve_rubric' }] };
+  render(<RubricCard data={direct} onSendText={onSendText} onApproveRubric={null} showActions />);
   fireEvent.click(screen.getByRole('button', { name: 'Approve rubric' }));
   expect(onSendText).toHaveBeenCalledWith('Approve this rubric');
 });

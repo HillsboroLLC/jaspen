@@ -222,6 +222,7 @@ _NOT_PROMPT_MATERIAL = {
         "app.decision_fingerprint:scoring_fingerprint",
         "app.decision_records:execution_option_key",
         "app.decision_state:canonical_decision_state",
+        "app.decision_state:rubric_is_approved",
         "app.decision_state:stable_option_identity",
         "app.decision_state:state_is_reusable",
         "app.feedback_digest:summarize_feedback_items",

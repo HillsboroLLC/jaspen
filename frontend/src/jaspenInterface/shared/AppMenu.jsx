@@ -21,7 +21,7 @@ import { buildInviteLink, buildInviteDisplay } from '../../shared/inviteLink';
 import { getPlanConnectorSentence } from '../../shared/billing/planConnectors';
 import { projectEstimateForPlan } from '../../shared/billing/thinkingPowerEstimates';
 import { PLAN_ORDER, PLAN_RANK } from '../../shared/constants/appConstants';
-import { formatNextResetDate } from '../../shared/utils/dateUtils';
+import { formatRenewalDate } from '../../shared/utils/dateUtils';
 import { isMasterAdminUser } from '../../shared/auth/masterAdmin';
 import SidebarIdentityFooter from '../Workspace/components/SidebarIdentityFooter';
 import StripeCheckout from '../Account/StripeCheckout';
@@ -258,10 +258,8 @@ export default function AppMenu() {
   const thinkingPowerRemainingLabel =
     creditsRemaining == null ? 'Contracted' : Number(creditsRemaining || 0).toLocaleString();
   const usageResetLabel = useMemo(() => {
-    const value = billingStatus?.cycle_reset_at;
-    const label = formatNextResetDate(value);
-    return label || 'Your next billing cycle';
-  }, [billingStatus?.cycle_reset_at]);
+    return formatRenewalDate(billingStatus, 'Your next billing cycle');
+  }, [billingStatus]);
   const creditsBadge = has300kLimitedTime
     // Percent-of-monthly-allowance is meaningless against a non-expiring
     // balance - dividing 300,000 purchased credits by a 300/mo free limit

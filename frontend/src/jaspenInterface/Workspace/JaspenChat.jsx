@@ -103,7 +103,7 @@ import ThreadEditModal from '../components/ThreadEditModal';
 import StripeCheckout from '../Account/StripeCheckout';
 import { buildInviteDisplay, buildInviteLink } from '../../shared/inviteLink';
 import { PLAN_ORDER, PLAN_RANK } from '../../shared/constants/appConstants';
-import { formatSmartDate as fmtSmartDate, formatNextResetDate as fmtNextResetDate, formatTime as fmtTime } from '../../shared/utils/dateUtils';
+import { formatSmartDate as fmtSmartDate, formatRenewalDate, formatTime as fmtTime } from '../../shared/utils/dateUtils';
 
 // Styles - Single source of truth
 import "./JaspenChat.css";
@@ -800,7 +800,6 @@ function getLastUserMessageTimestamp(chatHistory, fallbackValue = null) {
 }
 
 const formatSmartDate = fmtSmartDate;
-const formatNextResetDate = fmtNextResetDate;
 
 function normalizeStrategyObjective(value, fallback = 'balanced') {
   const text = String(value || '').trim().toLowerCase();
@@ -2427,7 +2426,7 @@ const drainScoreQueue = async (tid, queuedItems = []) => {
   } catch (err) {
     console.error('[scoreQueue]', err);
     const payload = err?.data || {};
-    const reset = payload?.cycle_reset_at ? ` Reset: ${new Date(payload.cycle_reset_at).toLocaleString()}.` : '';
+    const reset = (payload?.cycle_renews_at || payload?.cycle_reset_at) ? ` Resets ${formatRenewalDate(payload)}.` : '';
     showToast(payload?.error ? `${payload.error}${reset}` : (err?.message || 'Could not score the queued options — try again.'), 'error', {
       actionLabel: 'Retry',
       onAction: () => {
@@ -3628,6 +3627,7 @@ const renderConversationMessage = (message, opts = {}) => {
       <RubricCard
         data={message.artifact.data}
         onSendText={opts.onSendText}
+        onApproveRubric={opts.onApproveRubric}
         showActions={isLatestCard(message, opts.messages)}
       />
     );
@@ -3818,6 +3818,31 @@ const handleCopyInviteLink = async () => {
     showToast('Copied your invite link.', 'success');
   } catch (copyError) {
     showToast('Failed to copy invite link.', 'error');
+  }
+};
+
+// Approve the rubric version on the card directly: one saved action, no AI turn.
+const approveRubric = async (version) => {
+  if (!activeThreadId || !version) return false;
+  const showCard = (artifact) => {
+    if (!artifact || artifact.type !== 'rubric') return;
+    setMessages((prev) => {
+      const index = prev.map((entry) => entry?.artifact?.type).lastIndexOf('rubric');
+      if (index < 0) return prev;
+      const next = prev.slice();
+      next[index] = { ...prev[index], artifact };
+      return next;
+    });
+  };
+  try {
+    const result = await Jaspen.approveRubric(activeThreadId, version);
+    showCard(result?.artifact);
+    return true;
+  } catch (approveError) {
+    const data = approveError?.data || {};
+    showCard(data.artifact);
+    showToast(data.error || 'The rubric approval could not be saved. Try again.', 'error');
+    return false;
   }
 };
 
@@ -4479,10 +4504,7 @@ useEffect(() => {
   const creditsTitle = useMemo(() => {
     const remainingNum = Number(creditsRemaining);
     const limitNum = Number(monthlyCreditLimit);
-    const resetRaw = billingStatus?.cycle_reset_at;
-    const resetStr = resetRaw
-      ? new Date(resetRaw).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
-      : null;
+    const resetStr = formatRenewalDate(billingStatus, null);
     if (!Number.isFinite(remainingNum) || !Number.isFinite(limitNum) || limitNum <= 0) {
       return 'Thinking power is your monthly usage capacity.';
     }
@@ -4491,7 +4513,7 @@ useEffect(() => {
     return resetStr
       ? `${rem} of ${lim} thinking power remaining · Resets ${resetStr}`
       : `${rem} of ${lim} thinking power remaining`;
-  }, [creditsRemaining, monthlyCreditLimit, billingStatus?.cycle_reset_at]);
+  }, [creditsRemaining, monthlyCreditLimit, billingStatus]);
 
   // Keep creditsTone for legacy banner logic
   const creditsTone = useMemo(() => {
@@ -4544,7 +4566,7 @@ useEffect(() => {
     : usageWarningLevel === 'urgent'
       ? 'You’re almost out of thinking power. Add credits now to keep working without interruption.'
       : usageWarningLevel === 'exhausted'
-        ? `You’ve reached your monthly thinking power. Add credits, upgrade, or wait until your reset on ${formatNextResetDate(billingStatus?.cycle_reset_at)}.`
+        ? `You’ve reached your monthly thinking power. Add credits, upgrade, or wait until your reset on ${formatRenewalDate(billingStatus)}.`
         : usageWarningLevel === 'blocked'
           ? 'You have exceeded 105% of monthly thinking power. Add credits or upgrade to continue.'
           : 'Review thinking power usage in billing.';
@@ -5357,7 +5379,7 @@ useEffect(() => {
             </article>
             <article className="jas-account-summary-card">
               <p className="label">Resets</p>
-              <p className="value">{formatNextResetDate(billingStatus?.cycle_reset_at) || 'Next cycle'}</p>
+              <p className="value">{formatRenewalDate(billingStatus, 'Next cycle')}</p>
             </article>
           </div>
 
@@ -5838,7 +5860,7 @@ useEffect(() => {
                     }} />
                   </div>
                 )}
-                <p className="jas-ud-usage-note">Resets {formatNextResetDate(billingStatus?.cycle_reset_at)}</p>
+                <p className="jas-ud-usage-note">Resets {formatRenewalDate(billingStatus)}</p>
                 {creditsTone !== 'normal' && (
                   <div className="jas-account-actions">
                     <button type="button" className="jas-account-plan-cta" onClick={() => navigate('/account?tab=packs')}>
@@ -12581,6 +12603,7 @@ const handleSnapshotDelete = useCallback(async (snapshotId, label) => {
       onExportScorecardPdf: handleExportScorecardPdf,
       onExportScorecardPptx: handleExportScorecardPptx,
       onSendText: (txt) => void onSubmit({ text: txt, force: true }),
+      onApproveRubric: effectiveIsViewer ? null : approveRubric,
       onScoreFresh: handleScoreFresh,
       latestChoiceTurn,
     })}
@@ -14280,6 +14303,7 @@ const handleSnapshotDelete = useCallback(async (snapshotId, label) => {
 	                    onExportScorecardPdf: handleExportScorecardPdf,
 	                    onExportScorecardPptx: handleExportScorecardPptx,
 	                    onSendText: (txt) => void onSubmit({ text: txt, force: true }),
+                    onApproveRubric: effectiveIsViewer ? null : approveRubric,
                     onScoreFresh: handleScoreFresh,
                     latestChoiceTurn,
                   })}</div>

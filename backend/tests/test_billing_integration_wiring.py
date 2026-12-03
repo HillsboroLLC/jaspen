@@ -1,6 +1,6 @@
 """I1-I5 integration: the shared routes answer a modern organization through its families."""
 
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 from app import billing_cutover as bc
 from app import billing_runtime_funding as funding
@@ -48,3 +48,38 @@ def test_a_legacy_account_keeps_the_legacy_status_body(client, db, test_user, au
     response = client.get("/api/v1/billing/status", headers=auth_headers)
     assert response.status_code == 200
     assert "billing_model" not in response.get_json()
+
+
+def _utc_naive(value):
+    return value.astimezone(timezone.utc).replace(tzinfo=None) if value.tzinfo else value
+
+
+def test_a_modern_free_status_says_when_the_period_actually_renews(
+        app, client, db, test_user, auth_headers, monkeypatch):
+    """The Free period's end is the renewal; the period start stays in ``cycle_reset_at`` for older clients."""
+    from app.models_billing_phase4 import CreditPeriod
+
+    monkeypatch.setenv(bc.SETTING, ALL)
+    _modern_free_org(app, db.session, test_user)
+    body = client.get("/api/v1/billing/status", headers=auth_headers).get_json()
+    reset_at = datetime.fromisoformat(body["cycle_reset_at"])
+    [period] = [p for p in db.session.query(CreditPeriod).all() if _utc_naive(p.starts_at) == reset_at]
+    assert body["cycle_renews_at"] == _utc_naive(period.ends_at).isoformat()
+    assert datetime.fromisoformat(body["cycle_renews_at"]) > reset_at
+    assert body["monthly_credit_limit"] == 300  # the Free allowance is unchanged
+
+
+def test_a_legacy_status_renews_one_calendar_month_after_its_last_reset(client, db, test_user, auth_headers):
+    from app.billing_config import next_cycle_reset
+
+    body = client.get("/api/v1/billing/status", headers=auth_headers).get_json()
+    assert body["cycle_reset_at"]
+    assert body["cycle_renews_at"] == next_cycle_reset(datetime.fromisoformat(body["cycle_reset_at"])).isoformat()
+
+
+def test_the_next_cycle_reset_keeps_the_calendar_month_policy():
+    from app.billing_config import next_cycle_reset
+
+    assert next_cycle_reset(datetime(2026, 12, 2, 3, 13, 8)) == datetime(2027, 1, 2, 3, 13, 8)
+    assert next_cycle_reset(datetime(2027, 1, 31, 9, 0)) == datetime(2027, 2, 28, 9, 0)
+    assert next_cycle_reset(None) is None
