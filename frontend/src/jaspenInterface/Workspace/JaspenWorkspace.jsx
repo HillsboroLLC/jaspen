@@ -26,7 +26,7 @@ import DecisionConfidenceCard from './DecisionConfidenceCard';
 import DecisionImpactReport from './DecisionImpactReport';
 import RiskRegister from './RiskRegister';
 import './JaspenWorkspace.css';
-import ChoicePrompt, { parseChoicePrompt } from './ChoicePrompt';
+import ChoicePrompt, { latestConversationTurn, parseChoicePrompt } from './ChoicePrompt';
 import GridLayout, { WidthProvider } from 'react-grid-layout';
 import 'react-grid-layout/css/styles.css';
 import 'react-resizable/css/styles.css';
@@ -423,6 +423,7 @@ export default function JaspenWorkspace() {
   // changes (e.g. navigating scorecard → execution in the same mounted view).
   const chatKey = _chatStorageKey(threadId, artifactId);
   const [chatHistory, setChatHistory] = useState(() => _readWorkspaceChat(chatKey));
+  const latestChoiceTurn = useMemo(() => latestConversationTurn(chatHistory), [chatHistory]);
   const firstChatLoadRef = useRef(true);
   const skipChatSaveRef = useRef(false);
   const chatSaveTimerRef = useRef(null);
@@ -1846,7 +1847,6 @@ export default function JaspenWorkspace() {
           {chatHistory.map((m, i) => {
             const isAi = m.role !== 'user';
             const parsed = isAi && !m.pending ? parseChoicePrompt(m.text) : { text: m.text, choice: null };
-            const isLastMsg = i === chatHistory.length - 1;
             return (
             <React.Fragment key={i}>
             <div
@@ -1926,7 +1926,7 @@ export default function JaspenWorkspace() {
                 <ChoicePrompt
                   choice={parsed.choice}
                   accent={ringColor}
-                  disabled={!isLastMsg || chatBusy}
+                  disabled={m !== latestChoiceTurn || chatBusy}
                   onChoose={(v) => sendChat(v)}
                 />
               </div>

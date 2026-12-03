@@ -79,7 +79,7 @@ import StarterPlanNote from './StarterPlanNote';
 // Tab components
 import ScoreDashboard   from './ScoreDashboard';
 import TradeoffView     from './TradeoffView';
-import ChoicePrompt, { parseChoicePrompt } from './ChoicePrompt';
+import ChoicePrompt, { latestConversationTurn, parseChoicePrompt } from './ChoicePrompt';
 import { computeTradeoffInsights } from './tradeoffInsights';
 import {
   COLOR as EXEC_COLOR,
@@ -3696,12 +3696,10 @@ const renderConversationMessage = (message, opts = {}) => {
   const rawText = String(message?.text || '');
   if (message?.role === 'user') return rawText;
 
-  // Choice-prompt primitive: pull a [[choice]] block out of the assistant text and
-  // render it as clickable option cards. Only the most recent message's card is
-  // interactive (older ones are disabled so history stays clean).
+  // Only the latest conversational turn can be answered, even when artifact
+  // cards follow it in the display.
   const { text, choice } = parseChoicePrompt(rawText);
-  const isLastMessage = opts.lastMessage ? message === opts.lastMessage : true;
-  const choiceDisabled = !isLastMessage || Boolean(message?.streaming);
+  const choiceDisabled = message !== opts.latestChoiceTurn || Boolean(message?.streaming);
 
   return (
     <>
@@ -7085,6 +7083,8 @@ useEffect(() => {
     setActivePill('execution');
   }
 }, [currentSessionId, sessionId, threadWbs]); // eslint-disable-line react-hooks/exhaustive-deps
+
+const latestChoiceTurn = useMemo(() => latestConversationTurn(messages), [messages]);
 
 // Primary path: artifacts arrive as explicit assistant messages from backend
 // and are rendered directly in thread order. Backward-compat fallback: older
@@ -12567,7 +12567,7 @@ const handleSnapshotDelete = useCallback(async (snapshotId, label) => {
       onExportScorecardPptx: handleExportScorecardPptx,
       onSendText: (txt) => void onSubmit({ text: txt, force: true }),
       onScoreFresh: handleScoreFresh,
-      lastMessage: Array.isArray(messages) && messages.length ? messages[messages.length - 1] : null,
+      latestChoiceTurn,
     })}
     renderAttachments={(m) => renderMessageAttachments(m)}
     renderActions={(m, key, idx, total) => renderMessageActions(m, key, idx, total)}
@@ -14261,7 +14261,7 @@ const handleSnapshotDelete = useCallback(async (snapshotId, label) => {
 	                    onExportScorecardPptx: handleExportScorecardPptx,
 	                    onSendText: (txt) => void onSubmit({ text: txt, force: true }),
                     onScoreFresh: handleScoreFresh,
-                    lastMessage: Array.isArray(displayMessages) && displayMessages.length ? displayMessages[displayMessages.length - 1] : null,
+                    latestChoiceTurn,
                   })}</div>
 	                  {renderMessageAttachments(m)}
 	                  {renderMessageActions(m, `main:${idx}`, idx, displayMessages.length)}
