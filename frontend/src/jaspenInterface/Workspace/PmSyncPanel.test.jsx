@@ -46,6 +46,10 @@ it('defaults to two-way and most-recent-wins after an explicit Jira destination'
 });
 
 it('creates an exact per-plan Smartsheet binding without Jira-only hierarchy options', async () => {
+  Jaspen.listSmartsheetSheets.mockResolvedValue({
+    sheets: [{ id: 'sheet-1', key: 'sheet-1', name: 'Delivery Plan' }],
+    connection: { sheet_id: '', has_api_token: true },
+  });
   Jaspen.createPmSyncBinding.mockResolvedValue({
     binding: { id: 'bind-sheet', status: 'active', connector_id: 'smartsheet_sync', mode: 'two_way' },
     result: { success: true, errors: [] },
@@ -55,8 +59,10 @@ it('creates an exact per-plan Smartsheet binding without Jira-only hierarchy opt
   fireEvent.click(screen.getByRole('button', { name: /Smartsheet/i }));
   expect(await screen.findByRole('option', { name: /Delivery Plan/ })).toBeInTheDocument();
   expect(screen.queryByRole('checkbox', { name: /Group tasks under epics/i })).not.toBeInTheDocument();
+  const linkSheet = screen.getByRole('button', { name: /Link sheet/i });
+  expect(linkSheet).toBeDisabled();
   fireEvent.change(screen.getByLabelText('Destination sheet'), { target: { value: 'sheet-1' } });
-  fireEvent.click(screen.getByRole('button', { name: /Link sheet/i }));
+  fireEvent.click(linkSheet);
   await waitFor(() => expect(Jaspen.createPmSyncBinding).toHaveBeenCalledWith(expect.objectContaining({
     thread_id: 'thread-1',
     plan_key: 'score-1',

@@ -16,7 +16,7 @@ def _payload(response):
     return value if isinstance(value, dict) else {}
 
 
-def _runtime_config(user_id, sheet_id=None):
+def _runtime_config(user_id, sheet_id=None, *, require_sheet=True):
     settings = get_connector_settings(user_id, "smartsheet_sync")
     if str(settings.get("connection_status") or "").lower() != "connected":
         raise ValueError("Smartsheet is not connected for this account.")
@@ -28,7 +28,8 @@ def _runtime_config(user_id, sheet_id=None):
         "field_mapping": settings.get("smartsheet_field_mapping")
         if isinstance(settings.get("smartsheet_field_mapping"), dict) else {},
     }
-    missing = [key for key in ("access_token", "sheet_id") if not config.get(key)]
+    required = ("access_token", "sheet_id") if require_sheet else ("access_token",)
+    missing = [key for key in required if not config.get(key)]
     if missing:
         raise ValueError("Smartsheet configuration is missing: " + ", ".join(missing))
     return config
@@ -150,7 +151,7 @@ class SmartsheetProvider(ProjectToolProvider):
         return config
 
     def list_containers(self, user_id):
-        config = _runtime_config(user_id)
+        config = _runtime_config(user_id, require_sheet=False)
         response = _payload(_request(config, "GET", "2.0/sheets", params={"includeAll": "true", "pageSize": 100}))
         return [
             {
