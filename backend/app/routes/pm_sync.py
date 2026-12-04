@@ -12,6 +12,7 @@ from app.connector_store import (
 from app.models import User
 from app.models_pm_sync import PmSyncBinding, PmSyncLink
 from app.pm_sync.jira_adapter import create_project, list_projects, test_connection
+from app.pm_sync.provider import get_provider
 from app.pm_sync.reconciliation import list_logs, reconcile_binding
 from app.pm_sync.service import (
     MODES, POLICIES, STATUSES, create_binding, get_plan, preview, push_binding,
@@ -41,8 +42,9 @@ def _paused(binding, exc):
     approved sentence for ``pause_reason``; the reason code is never the text."""
     db.session.rollback()
     db.session.refresh(binding)
+    label = "Smartsheet" if binding.connector_id == "smartsheet_sync" else "Jira"
     return jsonify({
-        "error": "This Jira sync is paused.",
+        "error": f"This {label} sync is paused.",
         "code": "PM_SYNC_PAUSED",
         "pause_reason": exc.reason,
         "binding": binding.to_dict(),
@@ -63,15 +65,36 @@ def _jira_connection(user_id):
     }
 
 
+def _smartsheet_connection(user_id):
+    settings = get_connector_settings(user_id, "smartsheet_sync")
+    return {
+        "base_url": str(settings.get("smartsheet_base_url") or "").strip(),
+        "sheet_id": str(settings.get("smartsheet_sheet_id") or "").strip(),
+        "has_api_token": bool(settings.get("smartsheet_api_token")),
+    }
+
+
 def _reconnect_response(user, binding=None):
     if binding is not None:
         from app.pm_sync.access import mark_binding
         mark_binding(binding, status="reconnect_required", warning_code="authorization_expired")
         db.session.commit()
+    connector_id = binding.connector_id if binding is not None else "jira_sync"
+    label = "Smartsheet" if connector_id == "smartsheet_sync" else "Jira"
+    connection = (
+        _smartsheet_connection(user.id)
+        if connector_id == "smartsheet_sync"
+        else _jira_connection(user.id)
+    )
+    error = (
+        "Your saved Smartsheet connection no longer works. Reconnect it to continue."
+        if connector_id == "smartsheet_sync"
+        else "Your saved Jira connection no longer works. Enter a new API token to continue."
+    )
     return jsonify({
-        "error": "Your saved Jira connection no longer works. Enter a new API token to continue.",
-        "code": "JIRA_RECONNECT_REQUIRED",
-        "connection": _jira_connection(user.id),
+        "error": error,
+        "code": f"{label.upper()}_RECONNECT_REQUIRED",
+        "connection": connection,
         "binding": binding.to_dict() if binding is not None else None,
     }), 401
 
@@ -96,6 +119,31 @@ def jira_projects():
             "error": "Jira projects could not be loaded. Check your Jira connection and try again.",
             "code": "JIRA_PROJECTS_UNAVAILABLE",
             "connection": _jira_connection(user.id),
+        }), 502
+
+
+@pm_sync_bp.route("/smartsheet/sheets", methods=["GET"])
+@jwt_required()
+def smartsheet_sheets():
+    user = _user()
+    if not user:
+        return _error("User not found", 404)
+    try:
+        return jsonify({
+            "sheets": get_provider("smartsheet_sync").list_containers(user.id),
+            "connection": _smartsheet_connection(user.id),
+        })
+    except Exception as exc:
+        if _jira_auth_failure(exc):
+            return jsonify({
+                "error": "Your saved Smartsheet connection no longer works. Reconnect it to continue.",
+                "code": "SMARTSHEET_RECONNECT_REQUIRED",
+                "connection": _smartsheet_connection(user.id),
+            }), 401
+        return jsonify({
+            "error": "Smartsheet sheets could not be loaded. Check your Smartsheet connection and try again.",
+            "code": "SMARTSHEET_SHEETS_UNAVAILABLE",
+            "connection": _smartsheet_connection(user.id),
         }), 502
 
 

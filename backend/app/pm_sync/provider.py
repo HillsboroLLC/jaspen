@@ -58,4 +58,7 @@ def get_provider(connector_id):
     if key == "jira_sync":
         from app.pm_sync.jira_adapter import JiraProvider
         return JiraProvider()
+    if key == "smartsheet_sync":
+        from app.pm_sync.smartsheet_adapter import SmartsheetProvider
+        return SmartsheetProvider()
     raise ValueError(f"Unsupported project tool: {key or 'unknown'}")

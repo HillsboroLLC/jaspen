@@ -1,5 +1,7 @@
 import React, { useState } from 'react';
 import { THINKING_POWER_VARIABILITY_NOTE } from '../../shared/billing/thinkingPowerEstimates';
+import { useFreePlanCredits } from '../../shared/billing/freePlanCredits';
+import CreditsFigure from '../../shared/billing/CreditsFigure';
 import './FAQSection.css';
 
 // Content reflects the CURRENT product and pricing (credit-based plans, the
@@ -8,6 +10,7 @@ import './FAQSection.css';
 // (Art. 13/14), "you make the call" from Art. 4. Keep answers short and free
 // of em dashes.
 export default function FAQSection() {
+  const freeCredits = <CreditsFigure value={useFreePlanCredits()} />;
   const faqs = [
     {
       q: 'What is Jaspen, exactly?',
@@ -26,7 +29,7 @@ export default function FAQSection() {
     {
       q: 'What is a credit, and how many will I need?',
       a: <>
-        <p>Credits are how Thinking Power usage is measured. Every plan includes a monthly allowance: Free 500 supports ~1–2 evaluations; Starter 1,000 supports ~5–8 evaluations; Essential 7,000 supports ~40–55 evaluations; Team 29,000 shared supports ~165–230 evaluations; and Business 80,000 shared supports ~455–640 evaluations.</p>
+        <p>Credits are how Thinking Power usage is measured. Every plan includes a monthly allowance: Free {freeCredits} supports ~1–2 evaluations; Starter 1,000 supports ~5–8 evaluations; Essential 7,000 supports ~40–55 evaluations; Team 29,000 shared supports ~165–230 evaluations; and Business 80,000 shared supports ~455–640 evaluations.</p>
         <p>These ranges are approximate, not guaranteed. {THINKING_POWER_VARIABILITY_NOTE} You can top up any time.</p>
       </>
     },
@@ -40,7 +43,7 @@ export default function FAQSection() {
     {
       q: 'Is the Free plan just a trial?',
       a: <>
-        <p>No. Free is a real plan with 500 credits every month, not a countdown. Based on representative workflow testing, that supports approximately 1–2 evaluations. Actual usage varies.</p>
+        <p>No. Free is a real plan with {freeCredits} credits every month, not a countdown. Based on representative workflow testing, that supports approximately 1–2 evaluations. Actual usage varies.</p>
       </>
     },
     {

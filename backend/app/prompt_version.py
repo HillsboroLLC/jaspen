@@ -133,6 +133,12 @@ PROMPT_FAMILIES = {
         '_rfp_subtype_question_needed',
         'app.jira_portfolio:ai_prompt_text',
         'app.jira_portfolio:ai_prompt_payload',
+        'app.server_data_context:build_server_data_context_prompt',
+        'app.server_data_context:_selected_connector_ids',
+        'app.server_data_context:_is_verified',
+        'app.server_data_context:_enabled',
+        'app.server_data_context:_read_connector',
+        'app.server_data_context:_smartsheet_projection',
         'app.memory_context:render_memory_prompt',
     )),
     'scorecard': (_STRATEGY, (

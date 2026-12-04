@@ -42,6 +42,7 @@ def decision_overview():
         'search': request.args.get('search'),
         'attention': request.args.get('attention') == 'true',
         'gap': request.args.get('gap'),
+        'trace': request.args.getlist('trace')[:3],
         'page': request.args.get('page', 1, type=int),
         'per_page': request.args.get('per_page', 25, type=int),
     }

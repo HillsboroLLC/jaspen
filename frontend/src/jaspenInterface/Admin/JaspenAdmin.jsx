@@ -10,6 +10,8 @@ import './JaspenAdmin.css';
 import AppMenu from '../shared/AppMenu';
 import JaspenAiDrawer from '../Workspace/JaspenAiDrawer';
 import { sendPageAssistantMessage } from '../shared/pageAssistant';
+import { useFreePlanCredits } from '../../shared/billing/freePlanCredits';
+import CreditsFigure from '../../shared/billing/CreditsFigure';
 
 
 const PLAN_OPTIONS = ['free', 'starter', 'essential', 'team', 'business'];
@@ -23,7 +25,7 @@ const CREDIT_MODE_OPTIONS = [
 const ROLE_EXPERIENCE_OPTIONS = [
   {
     label: 'Individual · Free',
-    description: 'Personal workspace, 300 credits. No org features or shared dashboards.',
+    description: 'Personal workspace, {free} credits. No org features or shared dashboards.',
     path: '/new?admin_preview=workspace&plan_key=free',
   },
   {
@@ -154,6 +156,7 @@ function toConnectorDrafts(connectorList) {
 
 
 export default function JaspenAdmin() {
+  const freeCredits = useFreePlanCredits();
   const navigate = useNavigate();
   const [isLoading, setIsLoading] = useState(true);
   const [isAdmin, setIsAdmin] = useState(false);
@@ -1164,7 +1167,9 @@ export default function JaspenAdmin() {
             {ROLE_EXPERIENCE_OPTIONS.map((option) => (
               <div key={option.label} className="jas-admin-role-card">
                 <strong>{option.label}</strong>
-                <p>{option.description}</p>
+                <p>{option.description.split('{free}').flatMap((part, index) => (
+                  index === 0 ? [part] : [<CreditsFigure key={index} value={freeCredits} />, part]
+                ))}</p>
                 <button
                   type="button"
                   className="jas-admin-secondary int-btn int-btn-ghost"

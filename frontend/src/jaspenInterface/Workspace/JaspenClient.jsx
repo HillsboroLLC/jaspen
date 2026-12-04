@@ -263,6 +263,7 @@ export const endpoints = {
   pmSyncResume: (bindingId) => `${API_BASE}/api/v1/pm-sync/bindings/${encodeURIComponent(bindingId)}/resume`,
   pmSyncPreview: (threadId, planKey, groupUnderEpics = true) => `${API_BASE}/api/v1/pm-sync/preview?thread_id=${encodeURIComponent(threadId)}&plan_key=${encodeURIComponent(planKey || '')}&group_under_epics=${groupUnderEpics ? 'true' : 'false'}`,
   jiraProjects: `${API_BASE}/api/v1/pm-sync/jira/projects`,
+  smartsheetSheets: `${API_BASE}/api/v1/pm-sync/smartsheet/sheets`,
   jiraTestConnection: `${API_BASE}/api/v1/pm-sync/jira/test-connection`,
   jiraConnect: `${API_BASE}/api/v1/pm-sync/jira/connect`,
   connectorHealth: (connectorId) => `${API_BASE}/api/v1/connectors/${encodeURIComponent(connectorId)}/health`,
@@ -1721,6 +1722,8 @@ async convoContinue({ session_id, user_message, conversation_history, model_type
     getJSON(`${endpoints.pmSyncBindings}?thread_id=${encodeURIComponent(threadId)}&plan_key=${encodeURIComponent(planKey || '')}`, { withSid: true }),
 
   listJiraProjects: async () => getJSON(endpoints.jiraProjects, { withSid: true }),
+
+  listSmartsheetSheets: async () => getJSON(endpoints.smartsheetSheets, { withSid: true }),
 
   testJiraConnection: async (payload) =>
     postJSON(endpoints.jiraTestConnection, payload, { withSid: true }),

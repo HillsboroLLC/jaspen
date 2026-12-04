@@ -122,7 +122,8 @@ export default function ExecutionPlan() {
 
   const [threadId, setThreadId] = useState(() => getThreadIdFromSearch(window.location.search));
   const [threadBundle, setThreadBundle] = useState(null);
-  const [threadWbs, setThreadWbs] = useState(null);
+  const [loadedPlan, setLoadedPlan] = useState(null);
+  const threadWbs = loadedPlan?.threadId === threadId ? loadedPlan.plan : null;
   const [wbsLoading, setWbsLoading] = useState(false);
   const [loadingBundle, setLoadingBundle] = useState(false);
   const [assistantOpen, setAssistantOpen] = useState(false);
@@ -181,6 +182,14 @@ export default function ExecutionPlan() {
     if (!threadBundle || typeof threadBundle !== 'object') return null;
     return threadBundle.current_scorecard || threadBundle.baseline_scorecard || null;
   }, [threadBundle]);
+  const planScorecardId = String(threadWbs?.scorecard_id || threadWbs?.decision_basis?.scorecard_id || '').trim();
+  const planScorecard = useMemo(() => {
+    if (!planScorecardId || threadBundle?.thread?.id !== threadId) return null;
+    const peerCards = Array.isArray(threadBundle.peer_scorecards) ? threadBundle.peer_scorecards : [];
+    return [...peerCards, scorecardContext, threadBundle.baseline_scorecard].find(
+      (card) => String(card?.id || card?.analysis_id || '').trim() === planScorecardId,
+    ) || null;
+  }, [planScorecardId, scorecardContext, threadBundle, threadId]);
   const hasExistingPlan = useMemo(
     () => Array.isArray(threadWbs?.tasks) && threadWbs.tasks.length > 0,
     [threadWbs]
@@ -206,7 +215,7 @@ export default function ExecutionPlan() {
   const refreshThreadWbs = useCallback(async (targetThreadId) => {
     const tid = String(targetThreadId || '').trim();
     if (!tid) {
-      setThreadWbs(null);
+      setLoadedPlan(null);
       return null;
     }
     setWbsLoading(true);
@@ -215,11 +224,11 @@ export default function ExecutionPlan() {
       const projectWbs = response?.project_wbs && typeof response.project_wbs === 'object'
         ? response.project_wbs
         : null;
-      setThreadWbs(projectWbs);
+      setLoadedPlan({ threadId: tid, plan: projectWbs });
       return projectWbs;
     } catch (error) {
       showToast(error?.message || 'Unable to load execution plan.', 'error');
-      setThreadWbs(null);
+      setLoadedPlan({ threadId: tid, plan: null });
       return null;
     } finally {
       setWbsLoading(false);
@@ -229,7 +238,7 @@ export default function ExecutionPlan() {
   useEffect(() => {
     if (!threadId) {
       setThreadBundle(null);
-      setThreadWbs(null);
+      setLoadedPlan(null);
       setAssistantMessages([]);
       return;
     }
@@ -296,7 +305,7 @@ export default function ExecutionPlan() {
     const tid = String(threadId || '').trim();
     if (!tid) return null;
     const saved = await loadLatestSavedPlan(tid);
-    setThreadWbs(saved);
+    setLoadedPlan({ threadId: tid, plan: saved });
     return saved;
   }, [loadLatestSavedPlan, threadId]);
 
@@ -634,14 +643,14 @@ export default function ExecutionPlan() {
             <p className="int-eyebrow">Execution</p>
             <h1>Execution Plan</h1>
             <p>Track tasks, owners, and milestones from this project. Use the Jaspen assistant on the left to modify the plan with natural language.</p>
-            <RecordDecisionPanel
+            {planScorecard && <RecordDecisionPanel
+              key={`${threadId}:${planScorecardId}`}
               threadId={threadId}
-              alternatives={[scorecardContext?.project_name || scorecardContext?.name || 'this option']}
-              selectedAlternative={scorecardContext?.project_name || scorecardContext?.name || 'this option'}
-              decisionKit={scorecardContext?.decision_kit || null}
-              scorecard={scorecardContext}
-              displayMode="line"
-            />
+              alternatives={[planScorecard.project_name || planScorecard.name || 'this option']}
+              selectedAlternative={planScorecard.project_name || planScorecard.name || 'this option'}
+              decisionKit={planScorecard.decision_kit || null}
+              scorecard={planScorecard}
+            />}
           </div>
           {pageActions}
         </header>

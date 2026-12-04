@@ -29,6 +29,7 @@ import { API_BASE } from '../../config/apiBase';
 import { buildAuthHeaders } from '../../shared/auth/http';
 import './Insights.css';
 import AppMenu from '../shared/AppMenu';
+import Button from '../../shared/ui/Button';
 import JaspenAiDrawer from '../Workspace/JaspenAiDrawer';
 import DecisionIntelligenceV3 from './DecisionIntelligenceV3';
 
@@ -581,14 +582,14 @@ export default function Insights() {
             <div className="insights-ideas-connectors">
               <span className="insights-ideas-config-label">Data source</span>
               {connectors.map((item) => (
-                <button
+                <Button
                   key={item.id}
-                  type="button"
-                  className={`insights-connector-chip ${activeConnectorId === item.id ? 'active' : ''}`}
+                  variant={activeConnectorId === item.id ? 'primary' : 'secondary'}
+                  aria-pressed={activeConnectorId === item.id}
                   onClick={() => setActiveConnectorIdForIdeas(item.id)}
                 >
                   {item.label}
-                </button>
+                </Button>
               ))}
             </div>
             <div className="insights-ideas-objective">
@@ -599,14 +600,14 @@ export default function Insights() {
                 { key: 'speed', label: 'Speed to Market' },
                 { key: 'growth', label: 'Growth' },
               ].map((obj) => (
-                <button
+                <Button
                   key={obj.key}
-                  type="button"
-                  className={`insights-connector-chip ${ideasObjective === obj.key ? 'active' : ''}`}
+                  variant={ideasObjective === obj.key ? 'primary' : 'secondary'}
+                  aria-pressed={ideasObjective === obj.key}
                   onClick={() => setIdeasObjective(obj.key)}
                 >
                   {obj.label}
-                </button>
+                </Button>
               ))}
             </div>
             <div className="insights-ideas-focus-row">
@@ -614,6 +615,7 @@ export default function Insights() {
                 type="text"
                 className="insights-ideas-focus-input"
                 placeholder="Optional focus (e.g. reduce churn, expand APAC, cut logistics cost)"
+                aria-label="Optional focus"
                 value={ideasFocus}
                 onChange={(event) => setIdeasFocus(event.target.value)}
                 onKeyDown={(event) => {
@@ -623,14 +625,13 @@ export default function Insights() {
                   }
                 }}
               />
-              <button
-                type="button"
-                className="int-btn int-btn-primary"
+              <Button
+                variant="primary"
                 onClick={() => { void handleGenerateIdeas(); }}
                 disabled={!activeConnectorId || generatingIdeas}
               >
                 {generatingIdeas ? <><FontAwesomeIcon icon={faSpinner} spin /> Analyzing…</> : 'Find opportunities'}
-              </button>
+              </Button>
             </div>
           </div>
 
@@ -671,13 +672,12 @@ export default function Insights() {
                   {idea.estimated_roi_band && (
                     <div className="insights-idea-roi">Estimated: {idea.estimated_roi_band}</div>
                   )}
-                  <button
-                    type="button"
-                    className="int-btn int-btn-primary insights-idea-score-btn"
+                  <Button
+                    variant="primary" className="insights-idea-score-btn"
                     onClick={() => navigate('/new', { state: { prefillMessage: idea.prefill_statement } })}
                   >
                     Score this idea →
-                  </button>
+                  </Button>
                 </article>
               ))}
             </div>
@@ -699,14 +699,14 @@ export default function Insights() {
               {connectors
                 .filter((item) => ['snowflake_insights', 'salesforce_insights'].includes(item.id))
                 .map((item) => (
-                  <button
+                  <Button
                     key={item.id}
-                    type="button"
-                    className={`insights-connector-chip ${queryConnectorId === item.id ? 'active' : ''}`}
+                    variant={queryConnectorId === item.id ? 'primary' : 'secondary'}
+                    aria-pressed={queryConnectorId === item.id}
                     onClick={() => setQueryConnectorId(item.id)}
                   >
                     {item.label}
-                  </button>
+                  </Button>
                 ))}
             </div>
             {queryConnectorId === 'snowflake_insights' && (
@@ -715,6 +715,7 @@ export default function Insights() {
                   type="text"
                   className="insights-ideas-focus-input"
                   placeholder="Table (for example: tpch_sf1.lineitem)"
+                  aria-label="Table"
                   value={queryTable}
                   onChange={(event) => setQueryTable(event.target.value)}
                 />
@@ -723,35 +724,34 @@ export default function Insights() {
                   min={1}
                   max={200}
                   className="insights-query-limit"
+                  aria-label="Row limit"
                   value={queryLimit}
                   onChange={(event) => setQueryLimit(Number(event.target.value || 50))}
                 />
               </div>
             )}
             <div className="insights-query-actions">
-              <button
-                type="button"
-                className="int-btn int-btn-primary"
+              <Button
+                variant="primary"
                 onClick={() => { void runConnectorQuery(); }}
                 disabled={!queryConnectorId || queryBusy}
               >
                 {queryBusy ? <><FontAwesomeIcon icon={faSpinner} spin /> Querying…</> : 'Run connector query'}
-              </button>
+              </Button>
             </div>
           </div>
           {queryError && <div className="insights-error"><p>{queryError}</p></div>}
           {queryResult && (
             <div className="insights-query-result">
               <pre>{JSON.stringify(queryResult?.summary || queryResult, null, 2)}</pre>
-              <button
-                type="button"
-                className="int-btn int-btn-ghost"
+              <Button
+                variant="secondary"
                 onClick={() => navigate('/new', {
                   state: { prefillMessage: buildConnectorContextStatement(queryConnectorId, queryResult) },
                 })}
               >
                 Use in chat →
-              </button>
+              </Button>
             </div>
           )}
         </section>
@@ -759,33 +759,28 @@ export default function Insights() {
 
       <section className="insights-section">
         <h2>Upload Data</h2>
-        <div
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".csv,.xlsx,.xls"
+          hidden
+          onChange={(event) => onUpload(event.target.files?.[0])}
+        />
+        {/* The drop zone is an action (choose a file), so it is the shared Button in its tile presentation. */}
+        <Button
+          variant="tile"
           className={`insights-dropzone ${uploading ? 'busy' : ''}`}
           onDragOver={(event) => event.preventDefault()}
           onDrop={onDrop}
           onClick={() => fileInputRef.current?.click()}
-          role="button"
-          tabIndex={0}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter' || event.key === ' ') {
-              event.preventDefault();
-              fileInputRef.current?.click();
-            }
-          }}
+          aria-busy={uploading || undefined}
         >
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".csv,.xlsx,.xls"
-            hidden
-            onChange={(event) => onUpload(event.target.files?.[0])}
-          />
           <FontAwesomeIcon icon={uploading ? faSpinner : faCloudArrowUp} spin={uploading} />
-          <div>
+          <span>
             {uploading ? 'Uploading dataset…' : 'Drag and drop CSV/Excel, or click to upload'}
-          </div>
+          </span>
           <small>Max 10MB</small>
-        </div>
+        </Button>
         {uploading && (
           <div className="insights-progress" role="status" aria-live="polite" aria-label="Uploading dataset">
             <div className="insights-progress-track">
@@ -821,9 +816,9 @@ export default function Insights() {
               description="Upload your first CSV or Excel dataset to start AI analysis."
               icon={<FontAwesomeIcon icon={faCloudArrowUp} />}
               action={(
-                <button type="button" className="int-btn int-btn-primary" onClick={() => fileInputRef.current?.click()}>
+                <Button variant="primary" onClick={() => fileInputRef.current?.click()}>
                   Upload dataset
-                </button>
+                </Button>
               )}
             />
           ) : (
@@ -831,11 +826,11 @@ export default function Insights() {
               <table className="insights-table">
                 <thead>
                   <tr>
-                    <th>Filename</th>
-                    <th>Rows</th>
-                    <th>Columns</th>
-                    <th>Date</th>
-                    <th>Actions</th>
+                    <th scope="col">Filename</th>
+                    <th scope="col">Rows</th>
+                    <th scope="col">Columns</th>
+                    <th scope="col">Date</th>
+                    <th scope="col">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -847,22 +842,19 @@ export default function Insights() {
                       <td>{formatDate(row.created_at)}</td>
                       <td>
                         <div className="insights-actions">
-                          <button
-                            type="button"
-                            className="insights-btn"
+                          <Button
                             onClick={() => onAnalyze(row.id)}
-                            disabled={analyzing || Boolean(deletingDatasetId)} aria-disabled={analyzing || Boolean(deletingDatasetId)}
+                            disabled={analyzing || Boolean(deletingDatasetId)}
                           >
                             {analyzing && String(activeDatasetId) === String(row.id) ? 'Analyzing…' : 'Analyze'}
-                          </button>
-                          <button
-                            type="button"
-                            className="insights-btn danger"
+                          </Button>
+                          <Button
+                            variant="danger"
                             onClick={() => onDeleteDataset(row.id)}
-                            disabled={analyzing || deletingDatasetId === String(row.id)} aria-disabled={analyzing || deletingDatasetId === String(row.id)}
+                            disabled={analyzing || deletingDatasetId === String(row.id)}
                           >
                             {deletingDatasetId === String(row.id) ? 'Deleting…' : 'Delete'}
-                          </button>
+                          </Button>
                         </div>
                       </td>
                     </tr>
@@ -886,15 +878,15 @@ export default function Insights() {
             value={question}
             onChange={(event) => setQuestion(event.target.value)}
             placeholder="Optional focus question (for example: Which KPI trends signal execution risk?)"
+            aria-label="Optional focus question"
           />
-          <button
-            type="button"
-            className="insights-btn primary"
+          <Button
+            variant="primary"
             onClick={() => onAnalyze(activeDatasetId)}
-            disabled={!activeDatasetId || analyzing} aria-disabled={!activeDatasetId || analyzing}
+            disabled={!activeDatasetId || analyzing}
           >
             {analyzing ? 'Analyzing…' : 'Analyze'}
-          </button>
+          </Button>
         </div>
         {analyzing && (
           <div className="insights-progress" role="status" aria-live="polite" aria-label="Analyzing dataset">
@@ -908,15 +900,14 @@ export default function Insights() {
         {error && (
           <div className="insights-error" role="status" aria-live="polite">
             <p>{error}</p>
-            <button
-              type="button"
-              className="int-btn int-btn-ghost insights-retry-btn"
+            <Button
+              variant="secondary" className="insights-retry-btn"
               onClick={loadDatasets}
               disabled={loading || uploading || analyzing}
               aria-disabled={loading || uploading || analyzing}
             >
               Retry
-            </button>
+            </Button>
           </div>
         )}
 
@@ -927,15 +918,14 @@ export default function Insights() {
             description="Select a dataset and run analysis to generate trends, anomalies, opportunities, and risks."
             icon={<FontAwesomeIcon icon={faLightbulb} />}
             action={(
-              <button
-                type="button"
-                className="int-btn int-btn-primary"
+              <Button
+                variant="primary"
                 onClick={() => onAnalyze(activeDatasetId || datasets[0]?.id)}
                 disabled={!activeDatasetId && !datasets[0]?.id}
                 aria-disabled={!activeDatasetId && !datasets[0]?.id}
               >
                 Analyze now
-              </button>
+              </Button>
             )}
           />
         ) : (
@@ -1007,24 +997,22 @@ export default function Insights() {
               </div>
             </div>
             <div className="insights-score-cta-actions">
-              <button
-                type="button"
-                className="int-btn int-btn-ghost"
+              <Button
+                variant="secondary"
                 onClick={() => navigate('/new', {
                   state: { prefillMessage: buildInsightsContextStatement(analysis, activeDataset) },
                 })}
               >
                 Use as context →
-              </button>
-              <button
-                type="button"
-                className="int-btn int-btn-primary"
+              </Button>
+              <Button
+                variant="primary"
                 onClick={() => navigate('/new', {
                   state: { prefillMessage: buildOpportunityStatement(analysis, activeDataset) },
                 })}
               >
                 Score this opportunity →
-              </button>
+              </Button>
             </div>
           </article>
         </section>

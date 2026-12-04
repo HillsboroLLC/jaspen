@@ -15,6 +15,7 @@ import SkeletonBlock from '../../shared/components/SkeletonLoader';
 import EmptyState from '../../homeSections/homeUi/EmptyState';
 import './Projects.css';
 import AppMenu from '../shared/AppMenu';
+import Button from '../../shared/ui/Button';
 import JaspenAiDrawer from '../Workspace/JaspenAiDrawer';
 import { sendPageAssistantMessage } from '../shared/pageAssistant';
 
@@ -66,6 +67,7 @@ function extractScore(session) {
     compat?.score,
   ];
   for (const value of candidates) {
+    if (value == null || value === '') continue;
     const parsed = Number(value);
     if (Number.isFinite(parsed)) return Math.round(parsed);
   }
@@ -104,7 +106,7 @@ export default function Projects() {
     setLoading(true);
     setError('');
     try {
-      const res = await authFetch(`${API_BASE}/api/v1/ai-agent/threads`, {
+      const res = await authFetch(`${API_BASE}/api/v1/team/projects`, {
         credentials: 'include',
         headers: authHeaders('GET'),
       });
@@ -113,7 +115,7 @@ export default function Projects() {
         throw new Error(data?.error || `Failed to load projects (${res.status})`);
       }
 
-      const rows = (Array.isArray(data.sessions) ? data.sessions : []).map((session) => {
+      const rows = (Array.isArray(data.projects) ? data.projects : []).map((session) => {
         const threadId = String(session?.session_id || '').trim();
         const score = extractScore(session);
         const category = scoreCategory(score);
@@ -130,6 +132,7 @@ export default function Projects() {
           // Carried so archiving can declare the version it is acting on. The
           // server requires this for shared organization projects.
           revision: Number.isFinite(Number(session?.revision)) ? Number(session.revision) : null,
+          canEdit: session?.can_edit === true,
         };
       }).filter((item) => item.threadId);
 
@@ -225,7 +228,7 @@ export default function Projects() {
   }
 
   async function archiveSelected() {
-    if (!selectedIds.size) return;
+    if (!canArchiveSelection) return;
     setBulkBusy(true);
     setError('');
     try {
@@ -266,11 +269,12 @@ export default function Projects() {
   }
 
   async function archiveSingle(threadId) {
-    if (!threadId) return;
+    const project = projects.find((row) => row.threadId === threadId);
+    if (!project?.canEdit) return;
     setBulkBusy(true);
     setError('');
     try {
-      const revision = projects.find((row) => row.threadId === threadId)?.revision;
+      const { revision } = project;
       const res = await authFetch(`${API_BASE}/api/v1/ai-agent/threads/${encodeURIComponent(threadId)}`, {
         method: 'PATCH',
         credentials: 'include',
@@ -329,6 +333,8 @@ export default function Projects() {
   }
 
   const allVisibleSelected = filtered.length > 0 && filtered.every((row) => selectedIds.has(row.threadId));
+  const canArchiveSelection = selectedIds.size > 0
+    && projects.filter((project) => selectedIds.has(project.threadId)).every((project) => project.canEdit);
 
   useEffect(() => {
     const observer = new MutationObserver(() => {
@@ -382,22 +388,24 @@ export default function Projects() {
           <p>Portfolio view of active and completed strategy projects.</p>
         </div>
         <div className="projects-header-actions">
-          <button
-            type="button"
-            className={`projects-view-toggle ${viewMode === 'card' ? 'is-active' : ''}`}
+          <Button
+            iconOnly
+            variant={viewMode === 'card' ? 'primary' : 'secondary'}
             onClick={() => setViewMode('card')}
             aria-label="Card view"
+            aria-pressed={viewMode === 'card'}
           >
             <FontAwesomeIcon icon={faThLarge} />
-          </button>
-          <button
-            type="button"
-            className={`projects-view-toggle ${viewMode === 'table' ? 'is-active' : ''}`}
+          </Button>
+          <Button
+            iconOnly
+            variant={viewMode === 'table' ? 'primary' : 'secondary'}
             onClick={() => setViewMode('table')}
             aria-label="Table view"
+            aria-pressed={viewMode === 'table'}
           >
             <FontAwesomeIcon icon={faTable} />
-          </button>
+          </Button>
         </div>
       </header>
 
@@ -405,13 +413,14 @@ export default function Projects() {
         <input
           type="text"
           placeholder="Search by project name"
+          aria-label="Search by project name"
           value={search}
           onChange={(event) => setSearch(event.target.value)}
         />
-        <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}>
+        <select aria-label="Status" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}>
           {STATUS_OPTIONS.map((option) => <option key={option} value={option}>{option}</option>)}
         </select>
-        <select value={groupBy} onChange={(event) => setGroupBy(event.target.value)}>
+        <select aria-label="Group by" value={groupBy} onChange={(event) => setGroupBy(event.target.value)}>
           {GROUP_OPTIONS.map((option) => <option key={option} value={option}>{option}</option>)}
         </select>
       </section>
@@ -425,12 +434,12 @@ export default function Projects() {
           />
           Select visible
         </label>
-        <button type="button" onClick={archiveSelected} disabled={!selectedIds.size || bulkBusy} aria-disabled={!selectedIds.size || bulkBusy}>
+        <Button onClick={archiveSelected} disabled={!canArchiveSelection || bulkBusy}>
           <FontAwesomeIcon icon={faBoxArchive} /> Archive
-        </button>
-        <button type="button" onClick={exportSelected} disabled={!selectedIds.size} aria-disabled={!selectedIds.size}>
+        </Button>
+        <Button onClick={exportSelected} disabled={!selectedIds.size}>
           <FontAwesomeIcon icon={faDownload} /> Export
-        </button>
+        </Button>
       </section>
 
       {loading && (
@@ -458,9 +467,9 @@ export default function Projects() {
       {!loading && error && (
         <div className="projects-state projects-state-error" role="status" aria-live="polite">
           <p>{error}</p>
-          <button type="button" className="int-btn int-btn-ghost projects-retry-btn" onClick={loadProjects}>
+          <Button className="projects-retry-btn" onClick={loadProjects}>
             Retry
-          </button>
+          </Button>
         </div>
       )}
       {!loading && !error && filtered.length === 0 && (
@@ -471,9 +480,7 @@ export default function Projects() {
           icon={<FontAwesomeIcon icon={faFolderOpen} />}
           action={(
             <div className="projects-empty-actions">
-              <button
-                type="button"
-                className="int-btn int-btn-ghost"
+              <Button
                 onClick={() => {
                   setSearch('');
                   setStatusFilter('All');
@@ -483,10 +490,10 @@ export default function Projects() {
                 }}
               >
                 Reset filters
-              </button>
-              <button type="button" className="int-btn int-btn-primary" onClick={() => navigate('/new')}>
+              </Button>
+              <Button variant="primary" onClick={() => navigate('/new')}>
                 Open Jaspen
-              </button>
+              </Button>
             </div>
           )}
         />
@@ -501,9 +508,10 @@ export default function Projects() {
               {group.rows.map((row) => (
                 <article key={row.threadId} className="project-card">
                   <div className="project-card-top">
-                    <label>
+                    <label className="project-select">
                       <input
                         type="checkbox"
+                        aria-label={`Select ${row.name}`}
                         checked={selectedIds.has(row.threadId)}
                         onChange={(event) => toggleSelected(row.threadId, event.target.checked)}
                       />
@@ -519,16 +527,15 @@ export default function Projects() {
                     <span>{row.category}</span>
                   </div>
                   <div className="project-card-actions">
-                    <button type="button" onClick={() => openProject(row.threadId)}>
+                    <Button onClick={() => openProject(row.threadId)}>
                       <FontAwesomeIcon icon={faArrowUpRightFromSquare} /> Open
-                    </button>
-                    <button
-                      type="button"
+                    </Button>
+                    {row.canEdit && <Button
                       onClick={() => archiveSingle(row.threadId)}
-                      disabled={bulkBusy} aria-disabled={bulkBusy}
+                      disabled={bulkBusy}
                     >
                       <FontAwesomeIcon icon={faBoxArchive} /> Archive
-                    </button>
+                    </Button>}
                   </div>
                 </article>
               ))}
@@ -538,13 +545,17 @@ export default function Projects() {
               <table className="projects-table">
                 <thead>
                   <tr>
-                    <th></th>
-                    <th onClick={() => toggleSort('name')}>Name</th>
-                    <th onClick={() => toggleSort('score')}>Score</th>
-                    <th onClick={() => toggleSort('status')}>Status</th>
-                    <th onClick={() => toggleSort('category')}>Category</th>
-                    <th onClick={() => toggleSort('updated')}>Last Updated</th>
-                    <th>Actions</th>
+                    <th scope="col"><span className="projects-visually-hidden">Select</span></th>
+                    {[['name', 'Name'], ['score', 'Score'], ['status', 'Status'], ['category', 'Category'], ['updated', 'Last Updated']].map(([key, label]) => (
+                      <th
+                        key={key}
+                        scope="col"
+                        aria-sort={sortBy === key ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}
+                      >
+                        <Button variant="quiet" className="projects-sort" onClick={() => toggleSort(key)}>{label}</Button>
+                      </th>
+                    ))}
+                    <th scope="col">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -553,6 +564,7 @@ export default function Projects() {
                       <td>
                         <input
                           type="checkbox"
+                          aria-label={`Select ${row.name}`}
                           checked={selectedIds.has(row.threadId)}
                           onChange={(event) => toggleSelected(row.threadId, event.target.checked)}
                         />
@@ -567,7 +579,7 @@ export default function Projects() {
                       <td>{row.category}</td>
                       <td>{row.updatedAtLabel ? new Date(row.updatedAtLabel).toLocaleString() : 'N/A'}</td>
                       <td>
-                        <button className="projects-link" type="button" onClick={() => openProject(row.threadId)}>Open</button>
+                        <Button variant="accent-outline" aria-label={`Open ${row.name}`} onClick={() => openProject(row.threadId)}>Open</Button>
                       </td>
                     </tr>
                   ))}

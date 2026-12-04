@@ -3,12 +3,15 @@
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
+from sqlalchemy import and_, or_, tuple_
+
 from app.decision_records import can_read_record, current_decision_signals, option_dispositions
-from app.models import OrganizationMember, Scorecard, User, UserSession
+from app.models import OrganizationMember, Scorecard, User
 from app.models_challenge_event import ChallengeEvent
 from app.models_decision_record import DecisionRecord, DecisionSignal, OptionDecision
 from app.decision_kits import get_decision_kit
 from app.decision_kits.rfp_bid import KIT as RFP_KIT
+from app.session_access import canonical_organization_sessions
 
 
 DONE = frozenset({"done", "complete", "completed"})
@@ -216,24 +219,58 @@ def _conditions(signals):
     return rows
 
 
+def _project_artifacts(model, organization_id, thread_ids, sessions):
+    # Legacy unbound artifacts belong only to the author of the canonical
+    # session with that thread ID, as in project_scorecard_query.
+    legacy_projects = [(thread_id, str(row.user_id)) for thread_id, row in sessions.items()]
+    return model.query.filter(
+        model.thread_id.in_(thread_ids),
+        or_(
+            model.organization_id == organization_id,
+            and_(
+                model.organization_id.is_(None),
+                tuple_(model.thread_id, model.user_id).in_(legacy_projects),
+            ),
+        ),
+    )
+
+
 def build_insights_v3(user, scope_context, filters=None):
     """Build the complete v3 dashboard from one bounded set of database queries."""
     filters = filters or {}
+    requested_trace = tuple(filters.get("trace") or [])
+    trace_refs = {}
+
+    def mark(key, item):
+        if key == requested_trace:
+            trace_refs[item["id"]] = {
+                field: item.get(field)
+                for field in ("id", "record_id", "thread_id", "decision_title", "option_name", "scorecard_id")
+            }
+
+    def traced(key, items):
+        rows = list(items)
+        if key == requested_trace:
+            for item in rows:
+                mark(key, item)
+        return rows
+
     org = scope_context["organization"]
     membership = scope_context["membership"]
     records = DecisionRecord.query.filter_by(organization_id=str(org.id)).order_by(DecisionRecord.updated_at.desc()).all()
     superseded_ids = {str(record.supersedes_id) for record in records if record.supersedes_id}
     all_thread_ids = [str(record.thread_id) for record in records]
-    all_sessions = UserSession.query.filter(
-        UserSession.session_id.in_(all_thread_ids), UserSession.organization_id == str(org.id)
-    ).all() if all_thread_ids else []
-    all_session_by_thread = {str(row.session_id): row for row in sorted(all_sessions, key=lambda row: row.created_at or datetime.min)}
+    all_session_by_thread = canonical_organization_sessions(
+        org.id, session_ids=all_thread_ids, include_archived=True,
+    ) if all_thread_ids else {}
     records = [record for record in records if str(record.id) not in superseded_ids and can_read_record(record, user, membership=membership, session_row=all_session_by_thread.get(str(record.thread_id)), session_loaded=True) and (scope_context["scope"] == "organization" or str(record.user_id or "") == str(user.id))]
     thread_ids = [str(record.thread_id) for record in records]
     record_ids = [str(record.id) for record in records]
-    sessions = [row for row in all_sessions if str(row.session_id) in set(thread_ids)]
-    session_by_thread = {str(row.session_id): row for row in sorted(sessions, key=lambda row: row.created_at or datetime.min)}
-    score_rows = Scorecard.query.filter(Scorecard.thread_id.in_(thread_ids)).all() if thread_ids else []
+    session_by_thread = {
+        thread_id: all_session_by_thread[thread_id]
+        for thread_id in thread_ids if thread_id in all_session_by_thread
+    }
+    score_rows = _project_artifacts(Scorecard, str(org.id), thread_ids, session_by_thread).all() if thread_ids else []
     score_by_thread = defaultdict(list)
     for row in score_rows:
         score_by_thread[str(row.thread_id)].append(row)
@@ -247,9 +284,8 @@ def build_insights_v3(user, scope_context, filters=None):
         decisions_by_option[(str(row.decision_record_id), str(row.option_key))].append(row)
     resolved_events = defaultdict(dict)
     if thread_ids:
-        for event in ChallengeEvent.query.filter(
-            ChallengeEvent.thread_id.in_(thread_ids), ChallengeEvent.type == "assumption_resolved",
-        ).all():
+        events = _project_artifacts(ChallengeEvent, str(org.id), thread_ids, session_by_thread)
+        for event in events.filter_by(type="assumption_resolved").all():
             if event.target_id:
                 known = resolved_events[str(event.thread_id)].get(str(event.target_id))
                 if known is None or (event.occurred_at and event.occurred_at < known):
@@ -263,14 +299,14 @@ def build_insights_v3(user, scope_context, filters=None):
     decision_outcomes = []
     decision_lessons = []
     for record in records:
-        decision_outcomes.extend(
-            {"record_id": str(record.id), "decision_title": record.title, **entry}
-            for entry in (record.outcomes or []) if isinstance(entry, dict)
-        )
-        decision_lessons.extend(
-            {"record_id": str(record.id), "decision_title": record.title, **entry}
-            for entry in (record.lessons_learned or []) if isinstance(entry, dict)
-        )
+        record_ref = {
+            "id": str(record.id), "record_id": str(record.id), "thread_id": str(record.thread_id),
+            "decision_title": record.title,
+        }
+        for collection, entries in (
+            (decision_outcomes, record.outcomes), (decision_lessons, record.lessons_learned),
+        ):
+            collection.extend({**entry, **record_ref} for entry in (entries or []) if isinstance(entry, dict))
         session = session_by_thread.get(str(record.thread_id))
         record_decisions = [row for values in decisions_by_option.values() for row in values if str(row.decision_record_id) == str(record.id)]
         record_signals = [row for values in signals_by_option.values() for row in values if str(row.decision_record_id) == str(record.id)]
@@ -318,6 +354,7 @@ def build_insights_v3(user, scope_context, filters=None):
                 "decision_kind": (get_decision_kit(kind_key) or {}).get("label") or ("General decision" if kind_key in {"", "general"} else kind_key.replace("_", " ").capitalize()),
                 "owner": {"id": str(record.user_id or "") or None, "name": names.get(str(record.user_id), "Former member")},
                 "option_key": state["option_key"], "option_name": option_name,
+                "scorecard_id": card.get("id") or card.get("analysis_id"),
                 "state": state["state"], "state_source": state["state_source"], "state_since": state["state_since"], "still_evaluating": state["still_evaluating"],
                 "first_scored_at": state["first_scored_at"], "first_plan_at": state["first_plan_at"], "score": score, "score_band": (basis or {}).get("score_category") or card.get("score_category"),
                 "evidence_backed_pct": evidence, "basis_source": "plan_snapshot" if basis else "current",
@@ -354,12 +391,23 @@ def build_insights_v3(user, scope_context, filters=None):
         query = str(filters.get("search") or "").casefold()
         return not query or query in f"{item['option_name']} {item['decision_title']}".casefold()
     options = [item for item in options if matches(item)]
-    counts = {state: sum(item["state"] == state for item in options) for state in ("pursued", "not_pursued", "open", "archived")}
-    total = len(options)
+    for item in options:
+        mark(("option", item["id"]), item)
+    states = {
+        state: traced(("state", state), (item for item in options if item["state"] == state))
+        for state in ("pursued", "not_pursued", "open", "archived")
+    }
+    counts = {state: len(items) for state, items in states.items()}
+    total = len(traced(("total",), options))
     avg_hours = []
     for item in options:
         start, end = _dt(item["first_scored_at"]), _dt(item["first_plan_at"])
-        if start and end: avg_hours.append(max(0, (end - start).total_seconds() / 3600))
+        if start and end:
+            hours = max(0, (end - start).total_seconds() / 3600)
+            avg_hours.append(hours)
+            mark(("plan_time",), item)
+            if hours <= 1:
+                mark(("plan_time", "within_hour"), item)
     source_breakdown = {
         state: {
             "stated": sum(item["state"] == state and item["state_source"] not in {"plan_created"} for item in options),
@@ -367,7 +415,7 @@ def build_insights_v3(user, scope_context, filters=None):
         }
         for state in ("pursued", "not_pursued", "open", "archived")
     }
-    open_items = [item for item in options if item["state"] == "open"]
+    open_items = states["open"]
     open_dates = [_dt(item["first_scored_at"]) for item in open_items]
     open_dates = [value for value in open_dates if value]
     activity = {
@@ -375,8 +423,8 @@ def build_insights_v3(user, scope_context, filters=None):
         **{state: _metric(value, denominator=total, coverage=total, source_breakdown=source_breakdown[state]) for state, value in counts.items()},
         "reconciles": sum(counts.values()) == total,
         "average_time_to_plan_hours": _metric(round(sum(avg_hours) / len(avg_hours), 2) if avg_hours else None, numerator=len(avg_hours), denominator=sum(item["state"] == "pursued" for item in options), coverage=len(avg_hours), unavailable_reason=None if avg_hours else "no_plans", within_one_hour=sum(value <= 1 for value in avg_hours)),
-        "needs_attention": [item for item in options if item["triggers"]],
-        "plans": [item for item in options if item["plan"] and item["state"] == "pursued"],
+        "needs_attention": traced(("attention",), (item for item in options if item["triggers"])),
+        "plans": [item for item in states["pursued"] if item["plan"]],
         "open_oldest_age_days": _metric(
             (today.date() - min(open_dates).date()).days if open_dates else None,
             numerator=len(open_dates), denominator=len(open_items), coverage=len(open_dates),
@@ -393,27 +441,50 @@ def build_insights_v3(user, scope_context, filters=None):
         if first:
             week = (first.date() - timedelta(days=first.weekday())).isoformat()
             flow[week]["scored"] += 1
+            mark(("flow", week, "scored"), item)
         since = _dt(item["state_since"])
         if since and item["state"] in {"pursued", "not_pursued"}:
             week = since.date() - timedelta(days=since.weekday())
             flow[week.isoformat()]["decided"] += 1
+            mark(("flow", week.isoformat(), "decided"), item)
         kind = by_kind[item["decision_kind"]]; kind["scored"] += 1; kind[item["state"]] += 1
+        mark(("kind", item["decision_kind"], "scored"), item)
+        mark(("kind", item["decision_kind"], item["state"]), item)
     activity["flow"] = [{"date": key, **flow[key]} for key in sorted(flow)]
     activity["by_kind"] = [{"kind": key, **{k: v for k, v in value.items() if k != "hours"}} for key, value in sorted(by_kind.items())]
 
     band_rows = []
     for state in ("pursued", "not_pursued", "open"):
-        items = [item for item in options if item["state"] == state]
+        items = states[state]
         bands = defaultdict(int)
-        for item in items: bands[item["score_band"] or "Not available"] += 1
-        band_rows.append({"state": state, "total": len(items), "bands": dict(bands), "mostly_assumed": sum(item["evidence_backed_pct"] is not None and item["evidence_backed_pct"] < 50 for item in items)})
-    gaps = [gap for item in options if item["state"] == "pursued" for gap in item["gaps"]]
-    stages = {"identified": len(gaps), "task_created": sum(gap["task_created"] for gap in gaps), "task_completed": sum(gap["task_completed"] for gap in gaps), "resolved": sum(gap["resolved"] for gap in gaps), "result": sum(bool(item["outcomes"]) for item in options if item["state"] == "pursued")}
+        for item in items:
+            band = item["score_band"] or "Not available"
+            bands[band] += 1
+            mark(("band", state, band), item)
+        assumed = traced(("mostly_assumed", state), (
+            item for item in items if item["evidence_backed_pct"] is not None and item["evidence_backed_pct"] < 50
+        ))
+        band_rows.append({"state": state, "total": len(items), "bands": dict(bands), "mostly_assumed": len(assumed)})
+    pursued = states["pursued"]
+    stages = dict.fromkeys(("identified", "task_created", "task_completed", "resolved", "result"), 0)
+    for item in pursued:
+        for gap in item["gaps"]:
+            stages["identified"] += 1
+            mark(("gap_stage", "identified"), item)
+            for stage in ("task_created", "task_completed", "resolved"):
+                if gap[stage]:
+                    stages[stage] += 1
+                    mark(("gap_stage", stage), item)
+        if item["outcomes"]:
+            stages["result"] += 1
+            mark(("gap_stage", "result"), item)
     month_values = defaultdict(list)
     for item in options:
         if item["state"] == "pursued" and item["decision_basis"] and item["evidence_backed_pct"] is not None:
             captured = str(item["decision_basis"].get("captured_at") or "")[:7]
-            if captured: month_values[captured].append(item["evidence_backed_pct"])
+            if captured:
+                month_values[captured].append(item["evidence_backed_pct"])
+                mark(("evidence", captured), item)
     resolved_before = defaultdict(lambda: [0, 0])
     for item in options:
         if item["state"] == "pursued" and item["decision_basis"]:
@@ -422,6 +493,7 @@ def build_insights_v3(user, scope_context, filters=None):
             for gap in item["gaps"]:
                 if captured:
                     resolved_before[captured][1] += 1
+                    mark(("evidence_gap", captured), item)
                     resolved_at = _dt(gap.get("resolved_at"))
                     if resolved_at and plan_at and resolved_at < plan_at:
                         resolved_before[captured][0] += 1
@@ -440,27 +512,36 @@ def build_insights_v3(user, scope_context, filters=None):
                 excluded_custom_gaps += 1
                 continue
             entry = recurring[(item["decision_kind"], key)]; entry["decisions"].add(item["record_id"]); entry["resolved"] += int(gap["resolved"]); entry["label"] = gap["label"]; entry["resolution"] = gap.get("resolution") or entry["resolution"]
+            mark(("recurring", item["decision_kind"], key), item)
     decisions_by_kind = defaultdict(set)
     for item in options:
         decisions_by_kind[item["decision_kind"]].add(item["record_id"])
     recurring_rows = [{"kind": kind, "key": key, "label": value["label"], "decisions_affected": len(value["decisions"]), "decisions_total": len(decisions_by_kind[kind]), "resolved_later": value["resolved"], "next_step_on_record": value["resolution"]} for (kind, key), value in recurring.items()]
-    pursued = [item for item in options if item["state"] == "pursued"]
     def _statuses(item):
         return [str(outcome.get("status") or "").lower() for outcome in item["outcomes"]]
+
+    def outcome_count(name, predicate):
+        return len(traced(("outcome", name), (item for item in pursued if predicate(item))))
+
     outcome_stages = {
-        "pursued": len(pursued),
-        "success_measure_captured": sum(item["has_success_measure"] for item in pursued),
-        "implementation_complete": sum(bool(item["plan"] and item["plan"]["tasks_total"] and item["plan"]["tasks_total"] == item["plan"]["tasks_completed"]) for item in pursued),
-        "awaiting_measurement": sum(
+        "pursued": len(traced(("outcome", "pursued"), pursued)),
+        "success_measure_captured": outcome_count("success_measure_captured", lambda item: item["has_success_measure"]),
+        "implementation_complete": outcome_count("implementation_complete", lambda item: (
+            item["plan"] and item["plan"]["tasks_total"] and item["plan"]["tasks_total"] == item["plan"]["tasks_completed"]
+        )),
+        "awaiting_measurement": outcome_count("awaiting_measurement", lambda item: (
             not any(status in MEASURED for status in _statuses(item))
             and ("too_early" in _statuses(item) or any(_dt(value) and _dt(value).date() >= today.date() for value in item["success_review_by"]))
-            for item in pursued
+        )),
+        "outcomes_recorded": len(traced(("outcome", "outcomes_recorded"), decision_outcomes)) + sum(
+            len(item["outcomes"]) for item in traced(("outcome", "outcomes_recorded"), (item for item in pursued if item["outcomes"]))
         ),
-        "outcomes_recorded": len(decision_outcomes) + sum(len(item["outcomes"]) for item in pursued),
-        "measured": sum(any(status in MEASURED for status in _statuses(item)) for item in pursued),
+        "measured": outcome_count("measured", lambda item: any(status in MEASURED for status in _statuses(item))),
         "measured_by_status": {status: sum(status in _statuses(item) for item in pursued) for status in sorted(MEASURED)},
-        "met_expectation": sum(any(outcome.get("objective_met") is True for outcome in item["outcomes"]) for item in pursued),
-        "lessons": len(decision_lessons) + sum(len(item["lessons"]) for item in pursued),
+        "met_expectation": outcome_count("met_expectation", lambda item: any(outcome.get("objective_met") is True for outcome in item["outcomes"])),
+        "lessons": len(traced(("outcome", "lessons"), decision_lessons)) + sum(
+            len(item["lessons"]) for item in traced(("outcome", "lessons"), (item for item in pursued if item["lessons"]))
+        ),
         "latest_lesson": max(
             ({"option_id": item["id"], "option_name": item["option_name"], "recorded_at": lesson.get("recorded_at"), "lesson": lesson.get("lesson") or lesson.get("summary")}
              for item in pursued for lesson in item["lessons"]),
@@ -479,6 +560,12 @@ def build_insights_v3(user, scope_context, filters=None):
             "recorded_at": latest_decision_lesson.get("recorded_at"),
             "lesson": latest_decision_lesson.get("lesson") or latest_decision_lesson.get("summary"),
         }
+        mark(("latest_lesson",), latest_decision_lesson)
+    elif outcome_stages["latest_lesson"]:
+        for item in pursued:
+            if item["id"] == outcome_stages["latest_lesson"]["option_id"]:
+                mark(("latest_lesson",), item)
+                break
     summary = []
     if activity["needs_attention"]: summary.append({"kind": "exception", "option_id": activity["needs_attention"][0]["id"], "count": len(activity["needs_attention"]), "trigger_kind": activity["needs_attention"][0]["triggers"][0]["kind"]})
     assumed = [item for item in pursued if item["evidence_backed_pct"] is not None and item["evidence_backed_pct"] < 50]
@@ -488,7 +575,7 @@ def build_insights_v3(user, scope_context, filters=None):
         summary.append({"kind": "pattern", "pattern": "recurring_gap", "gap_key": top_recurring["key"], "label": top_recurring["label"],
                         "decision_kind": top_recurring["kind"], "decisions_affected": top_recurring["decisions_affected"],
                         "decisions_total": top_recurring["decisions_total"]})
-    if gaps: summary.append({"kind": "follow_through", "identified": len(gaps), "tasks_completed": stages["task_completed"], "resolved": stages["resolved"]})
+    if stages["identified"]: summary.append({"kind": "follow_through", "identified": stages["identified"], "tasks_completed": stages["task_completed"], "resolved": stages["resolved"]})
     if len(evidence_trend) >= 2 and evidence_trend[-1]["evidence_backed_pct"] != evidence_trend[0]["evidence_backed_pct"]:
         summary.append({"kind": "improvement", "metric": "evidence_at_commitment", "from_month": evidence_trend[0]["month"],
                         "from_pct": evidence_trend[0]["evidence_backed_pct"], "to_month": evidence_trend[-1]["month"],
@@ -505,11 +592,14 @@ def build_insights_v3(user, scope_context, filters=None):
     for item in page_rows:
         item["show_group_heading"] = item["record_id"] != previous_record_id
         previous_record_id = item["record_id"]
+    sources = list(trace_refs.values())
     return {
         "schema_version": 3, "organization": {"id": org.id, "name": org.name}, "scope": scope_context["scope"], "requested_scope": scope_context["requested_scope"],
         "can_manage": scope_context["can_manage"], "can_view_organization": scope_context["can_view_organization"], "show_scope_control": bool(scope_context.get("show_scope_control", scope_context["can_view_organization"])),
         "summary": summary, "activity": activity,
         "effectiveness": {"acting_on": band_rows, "gap_follow_through": stages, "evidence_at_commitment": _metric(evidence_trend if len(evidence_trend) >= 2 else None, numerator=len(evidence_trend), denominator=2, coverage=len(evidence_trend), unavailable_reason=None if len(evidence_trend) >= 2 else "insufficient_months", points=evidence_trend), "recurring_gaps": recurring_rows, "recurring_gaps_excluded": excluded_custom_gaps, "outcomes": outcome_stages},
         "register": {"rows": page_rows, "total": total, "page": page, "per_page": per_page, "pages": max(1, (total + per_page - 1) // per_page)},
+        **({"trace": {"key": requested_trace, "rows": sources[(page - 1) * per_page:page * per_page], "total": len(sources),
+                      "page": page, "pages": max(1, (len(sources) + per_page - 1) // per_page)}} if requested_trace else {}),
         "facets": {"states": ["pursued", "not_pursued", "open", "archived"], "kinds": sorted({item["decision_kind"] for item in options}), "members": [{"id": str(person.id), "name": str(person.name or person.email)} for person in members]},
     }

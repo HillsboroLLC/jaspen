@@ -1,7 +1,34 @@
 import React from 'react';
-import { render, screen, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import PricingVariantB from './PricingVariantB';
+import { resetFreePlanCredits } from '../../shared/billing/freePlanCredits';
+
+function catalogWithFree(credits) {
+  return jest.fn().mockResolvedValue({ ok: true, json: async () => ({ plans: { free: { monthly_credits: credits } } }) });
+}
+
+beforeEach(() => {
+  resetFreePlanCredits();
+  global.fetch = catalogWithFree(500);
+});
+
+afterEach(() => {
+  delete global.fetch;
+});
+
+function freeAllowance() {
+  return screen.getAllByText(/credits\/month$/, { selector: '.pvb-card-tagline strong' })[0];
+}
+
+function deferredCatalog() {
+  let answer;
+  const fetchMock = jest.fn(() => new Promise((resolve) => { answer = resolve; }));
+  return {
+    fetchMock,
+    answer: (credits) => answer({ ok: true, json: async () => ({ plans: { free: { monthly_credits: credits } } }) }),
+  };
+}
 
 describe('PricingVariantB', () => {
   it('keeps Essential featured while routing its CTA to free signup', async () => {
@@ -36,7 +63,7 @@ describe('PricingVariantB', () => {
     const user = userEvent.setup();
     render(<PricingVariantB onOpenModal={jest.fn()} />);
 
-    expect(screen.getByText('500 credits/month')).toBeInTheDocument();
+    await waitFor(() => expect(freeAllowance()).toHaveTextContent('500 credits/month'));
     expect(screen.getByText('~1–2 evaluations')).toBeInTheDocument();
     expect(screen.getByText('1,000 credits/month')).toBeInTheDocument();
     expect(screen.getByText('~5–8 evaluations')).toBeInTheDocument();
@@ -339,5 +366,39 @@ describe('Advisory Partnerships tab', () => {
 
     await user.click(screen.getByRole('tab', { name: /business & enterprise/i }));
     expect(screen.getByText('299')).toBeInTheDocument();
+  });
+
+  it('shows no figure before the catalog answers, then the allowance it reports (staging: 500)', async () => {
+    resetFreePlanCredits();
+    const catalog = deferredCatalog();
+    global.fetch = catalog.fetchMock;
+    render(<PricingVariantB onOpenModal={jest.fn()} />);
+
+    expect(freeAllowance()).toHaveTextContent(/^credits\/month$/);
+    expect(within(freeAllowance()).getByTestId('credits-pending')).toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/\b300 credits/);
+
+    await act(async () => { catalog.answer(500); });
+    await waitFor(() => expect(freeAllowance()).toHaveTextContent('500 credits/month'));
+    expect(within(freeAllowance()).queryByTestId('credits-pending')).not.toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/\b300 credits/);
+  });
+
+  it('shows the configured allowance where the catalog reports it (production: 300)', async () => {
+    resetFreePlanCredits();
+    global.fetch = catalogWithFree(300);
+    render(<PricingVariantB onOpenModal={jest.fn()} />);
+    await waitFor(() => expect(freeAllowance()).toHaveTextContent('300 credits/month'));
+    expect(document.body.textContent).not.toMatch(/\b500 credits/);
+  });
+
+  it('never guesses a figure when the catalog cannot be read', async () => {
+    resetFreePlanCredits();
+    global.fetch = jest.fn().mockRejectedValue(new Error('offline'));
+    render(<PricingVariantB onOpenModal={jest.fn()} />);
+    await waitFor(() => expect(global.fetch).toHaveBeenCalled());
+    await waitFor(() => expect(global.fetch.mock.results[0].value).rejects.toThrow('offline'));
+    expect(freeAllowance()).toHaveTextContent(/^credits\/month$/);
+    expect(within(freeAllowance()).getByTestId('credits-pending')).toBeInTheDocument();
   });
 });

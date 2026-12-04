@@ -85,6 +85,7 @@ from app.session_access import (
     check_revision,
     extract_base_revision,
     pin_active_organization,
+    readable_organization_sessions,
     require_can_create_session,
     resolve_session_for_actor,
 )
@@ -95,6 +96,7 @@ from app.project_scope import (
 )
 from app.scorecards import project_scorecard_query
 from .sessions import (
+    _session_row_to_payload,
     load_sessions_for_thread,
     load_user_sessions,
     run_project_write,
@@ -472,9 +474,17 @@ def _collect_completed_scores(
     sort_dir='desc',
     category_filter=None,
     search='',
+    organization_scope=None,
 ):
-    sessions = load_user_sessions(user_id) or {}
-    all_scenarios = _load_scenarios(user_id)
+    projects = {}
+    if organization_scope is None:
+        sessions = load_user_sessions(user_id) or {}
+        all_scenarios = _load_scenarios(user_id)
+    else:
+        user, membership = organization_scope
+        projects = readable_organization_sessions(user, membership)
+        sessions = {key: _session_row_to_payload(row) for key, row in projects.items()}
+        all_scenarios = {key: row.scenarios_json for key, row in projects.items()}
 
     scores = []
     for key, session in (sessions.items() if isinstance(sessions, dict) else []):
@@ -489,14 +499,25 @@ def _collect_completed_scores(
         session_completed = session_status == 'completed'
 
         thread_data = all_scenarios.get(thread_id) or all_scenarios.get(key) or {}
+        project_row = projects.get(thread_id)
+        if project_row is not None and not isinstance(session.get('result'), dict):
+            if not isinstance(thread_data.get('baseline'), dict):
+                history = _scores_analysis_entries(session, thread_id)
+                if history:
+                    result = dict(history[0]['result'])
+                    result.setdefault('analysis_id', history[0]['analysis_id'])
+                    result.setdefault('timestamp', history[0]['created_at'])
+                    session = {**session, 'result': result}
         peer_snapshots = collect_peer_scorecards(
             user_id,
             thread_id,
             legacy_session=session,
             legacy_thread_data=thread_data,
+            project_row=project_row,
         )
-        if peer_snapshots:
+        if peer_snapshots or project_row is not None:
             session_created_at = session.get('created') or session.get('timestamp')
+            can_edit = can_write_session(project_row, user, membership) if project_row is not None else None
             for index, snapshot in enumerate(peer_snapshots):
                 if not isinstance(snapshot, dict):
                     continue
@@ -513,6 +534,8 @@ def _collect_completed_scores(
                     continue
                 if search and search not in row['project_name'].lower():
                     continue
+                if can_edit is not None:
+                    row['can_edit'] = can_edit
                 scores.append(row)
             continue
 
@@ -4752,7 +4775,7 @@ def get_analysis_history():
 @strategy_bp.route('/scores', methods=['GET'])
 @jwt_required()
 def get_completed_scores():
-    """Return completed score rows for the authenticated user."""
+    """Return personal scores or the active organization's readable scores."""
     try:
         current_user_id = get_jwt_identity()
 
@@ -4778,12 +4801,23 @@ def get_completed_scores():
         limit = _scores_parse_int(request.args.get('limit'), default=50, min_value=1, max_value=500)
         offset = _scores_parse_int(request.args.get('offset'), default=0, min_value=0)
 
+        organization_scope = None
+        if request.args.get('scope') == 'organization':
+            user = db.session.get(User, current_user_id)
+            if user is None:
+                return jsonify({'error': 'User not found'}), 404
+            organization, membership = resolve_active_org_for_user(user)
+            if not organization or not membership:
+                return jsonify({'error': 'No active organization'}), 404
+            organization_scope = (user, membership)
+
         scores = _collect_completed_scores(
             current_user_id,
             sort_by=sort_by,
             sort_dir=sort_dir,
             category_filter=category_filter,
             search=search,
+            organization_scope=organization_scope,
         )
         total = len(scores)
         paged = scores[offset:offset + limit]

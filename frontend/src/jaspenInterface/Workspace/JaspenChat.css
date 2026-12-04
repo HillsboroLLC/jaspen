@@ -56,11 +56,6 @@
   margin-top: 30px !important;
 }
 
-.jas-shell .jas-confirm-btn-danger {
-  min-height: 44px;
-  padding: 0 22px;
-}
-
 /* === Base Layout === */
 .jas-workspace-shell,
 .jas-shell {

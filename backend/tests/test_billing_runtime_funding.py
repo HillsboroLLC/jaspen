@@ -262,3 +262,23 @@ def test_a_new_free_version_is_refused_in_production_and_without_a_catalog(db, a
     code, out = _cli(app, ["define-free-allowance", "--credits", "600", "--approver-user-id", owner.id,
                            "--approval-reference", "r", "--confirm-write"], capsys)
     assert code == 2 and "production runtime" in out["error"]
+
+
+def test_the_catalog_offers_the_free_allowance_new_accounts_receive(db, app, client, monkeypatch):
+    session = db.session
+    owner = _user(session)
+    session.commit()
+    # Family off (production): the configured catalog stands.
+    assert client.get("/api/v1/billing/catalog").get_json()["plans"]["free"]["monthly_credits"] == 300
+    monkeypatch.setenv(bc.SETTING, ALL_I2)
+    assert client.get("/api/v1/billing/catalog").get_json()["plans"]["free"]["monthly_credits"] == 300
+    _catalog(session, app, owner)
+    assert client.get("/api/v1/billing/catalog").get_json()["plans"]["free"]["monthly_credits"] == 300
+    funding.define_free_allowance(session, approver_user_id=owner.id, credits=500, approval_reference="r")
+    session.commit()
+    plans = client.get("/api/v1/billing/catalog").get_json()["plans"]
+    assert plans["free"]["monthly_credits"] == 500
+    assert plans["starter"]["monthly_credits"] == 1000  # other plans unchanged
+    # Production refuses the family, so it always shows its configured allowance.
+    monkeypatch.setenv("APP_ENV", "production")
+    assert client.get("/api/v1/billing/catalog").get_json()["plans"]["free"]["monthly_credits"] == 300

@@ -48,3 +48,52 @@
   --shadow-md: 0 4px 12px rgba(22, 31, 59, 0.08);
   --shadow-lg: 0 8px 24px rgba(22, 31, 59, 0.1);
 }
+
+/* Jaspen design system tokens (PEM-DS section 3). Additive: existing names above are unchanged.
+   Read by shared/ui components and by surfaces migrated to the design system. */
+:root {
+  /* color: brand */
+  --j-ink: #161F3B;
+  --j-accent: #A0036C;
+  --j-accent-hover: #7A0252;
+  --j-ink-hover: #0F1730;
+
+  /* color: neutrals (report values) */
+  --j-muted: #4A5170;
+  --j-subtle: #5B6280;
+  --j-line: #E4E6EE;
+  --j-line-strong: #D5D8E3;
+  --j-surface: #FFFFFF;
+  --j-soft: #F4F5F9;
+  --j-tint: #EEF5F7;
+
+  /* color: status (solid tints replace banner gradients) */
+  --j-danger: #C0392B;      --j-danger-soft: #FFF0F0;
+  --j-warn: #9A5B00;        --j-warn-soft: #FFF7EA;
+  --j-accent-soft: #FFF4FB;
+
+  /* type */
+  --j-font-body: 'Source Sans 3', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --j-font-display: 'Source Serif 4', Georgia, serif;
+  --j-font-mono: 'JetBrains Mono', ui-monospace, monospace;
+  --j-text-xs: 13px;  --j-text-sm: 14px;  --j-text-md: 15px;  --j-text-base: 16px;
+  --j-text-lead: 18px; --j-text-h3: 22px; --j-text-h2: 28px;  --j-text-h1: 44px;
+  --j-leading-body: 1.55; --j-leading-heading: 1.2;
+  --j-weight-regular: 400; --j-weight-semibold: 600; --j-weight-bold: 700;
+
+  /* space: 4px base */
+  --j-space-1: 4px;  --j-space-2: 8px;  --j-space-3: 12px; --j-space-4: 16px;
+  --j-space-5: 20px; --j-space-6: 24px; --j-space-8: 32px; --j-space-10: 40px; --j-space-13: 52px;
+
+  /* shape and size */
+  --j-radius-control: 12px;    /* every action button and form control */
+  --j-radius-card: 14px;
+  --j-radius-chip: 999px;      /* tags, badges, status only */
+  /* Border for form fields: 3:1 against --j-surface (PEM-DS section 7, control borders).
+     Addition to section 3, which has no token that meets it (--j-line-strong is 1.4:1). */
+  --j-control-border: #858BA2;
+  --j-control-height: 44px;
+  --j-control-height-sm: 36px;
+  --j-content-width: 880px;
+  --j-focus-ring: 0 0 0 2px var(--j-surface), 0 0 0 4px var(--j-accent);
+}

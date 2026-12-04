@@ -107,11 +107,16 @@ it('opens a register drill-down and navigates back to the stored project', async
   const navigate = jest.fn();
   const { container } = render(<DecisionIntelligenceOverview navigate={navigate} />);
   await screen.findByText('Updated live · last refresh just now');
-  const row = container.querySelector('.di3-row');
-  await userEvent.click(row);
+  const toggle = container.querySelector('.di3-row-toggle');
+  expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  toggle.focus();
+  await userEvent.keyboard('{Enter}');
+  expect(toggle).toHaveAttribute('aria-expanded', 'true');
   expect(screen.getByText(/Use Vendor A/)).toBeVisible();
   expect(screen.getByText(/Security approval: failed/)).toBeVisible();
-  await userEvent.click(screen.getByRole('button', { name: 'Open project' }));
+  const link = screen.getByRole('link', { name: 'Open project' });
+  expect(link).toHaveAttribute('href', '/new?session_id=thread-1');
+  await userEvent.click(link);
   expect(navigate).toHaveBeenCalledWith('/new?session_id=thread-1');
 });
 
@@ -130,6 +135,32 @@ it('renders intended placeholders and unavailable reasons without sample data', 
   expect(screen.getByText(/Options scored and options decided each week/)).toBeVisible();
 });
 
+it('opens the exact scorecard from a paginated metric trace', async () => {
+  const navigate = jest.fn();
+  global.fetch.mockImplementation(async (input) => {
+    const query = new URL(input, 'http://localhost').searchParams;
+    const key = query.getAll('trace');
+    if (!key.length) return response({ ...BASE, scope: 'organization' });
+    const page = Number(query.get('page'));
+    return response({
+      ...BASE, scope: 'organization',
+      trace: {
+        key, page, pages: 2, total: 26,
+        rows: [{
+          id: 'decision:' + page, thread_id: 'project/' + page, scorecard_id: 'score ' + page,
+          decision_title: 'Vendor selection', option_name: 'Vendor ' + page,
+        }],
+      },
+    });
+  });
+  render(<DecisionIntelligenceOverview navigate={navigate} />);
+  await userEvent.click(await screen.findByRole('button', { name: /total scored/i }));
+  expect(await screen.findByRole('link', { name: 'Open project · Vendor 1' })).toBeVisible();
+  await userEvent.click(screen.getByRole('button', { name: 'Next' }));
+  await userEvent.click(await screen.findByRole('link', { name: 'Open project · Vendor 2' }));
+  expect(navigate).toHaveBeenCalledWith('/workspace/project%2F2/score%202');
+});
+
 it('refreshes after 60 seconds while preserving filters and the expanded row', async () => {
   jest.useFakeTimers();
   const { container } = render(<DecisionIntelligenceOverview navigate={jest.fn()} />);
@@ -141,7 +172,7 @@ it('refreshes after 60 seconds while preserving filters and the expanded row', a
   await act(async () => { jest.advanceTimersByTime(60000); await Promise.resolve(); });
   expect(global.fetch).toHaveBeenCalledTimes(initialCalls + 2);
   expect(screen.getByLabelText('Search options and decisions')).toHaveValue('Vendor');
-  expect(container.querySelector('.di3-row')).toHaveAttribute('aria-expanded', 'true');
+  expect(container.querySelector('.di3-row-toggle')).toHaveAttribute('aria-expanded', 'true');
 });
 
 it('does not claim a background refresh succeeded when it failed', async () => {
@@ -194,4 +225,15 @@ it('ranks recurring gap and improvement findings with deterministic wording', as
   render(<DecisionIntelligenceOverview navigate={jest.fn()} />);
   expect(await screen.findByText(/was a gap in 2 of 3 Vendor selection decisions/)).toBeVisible();
   expect(screen.getByText(/Evidence at commitment moved from/)).toBeVisible();
+});
+
+it('renders every action on the overview as the shared Button, figures as pressed tiles', async () => {
+  render(<DecisionIntelligenceOverview navigate={jest.fn()} />);
+  await screen.findByText('Updated live · last refresh just now');
+  const controls = [...screen.getAllByRole('button'), ...screen.queryAllByRole('link')]
+    .filter((el) => !/^Remove filter /.test(el.getAttribute('aria-label') || ''));
+  expect(controls.filter((el) => !el.classList.contains('j-btn'))).toEqual([]);
+  const pursued = screen.getByRole('button', { name: /^1 Pursued Options you’re moving forward with$/ });
+  expect(pursued).toHaveClass('j-btn--tile');
+  expect(pursued).toHaveAttribute('aria-pressed', 'false');
 });

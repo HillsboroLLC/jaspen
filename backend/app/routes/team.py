@@ -46,7 +46,9 @@ from app.orgs import (
     touch_member_activity,
 )
 from app.models import Organization, OrganizationInvitation, OrganizationMember, User, UserSession
-from app.session_access import can_read_session, can_write_session, is_hidden_for, lock_project_row
+from app.session_access import (
+    can_read_session, can_write_session, lock_project_row, readable_organization_sessions,
+)
 
 
 team_bp = register_modern_billing_error_handlers(Blueprint("team", __name__))
@@ -176,7 +178,7 @@ def _project_payload(row, viewer=None):
         "owner_name": owner.name if owner else "Unknown",
         "owner_email": owner.email if owner else None,
         "analysis_id": result.get("analysis_id") or result.get("id"),
-        "score": result.get("jaspen_score") or result.get("overall_score") or result.get("score"),
+        "score": next((result[key] for key in ("jaspen_score", "overall_score", "score") if result.get(key) is not None), None),
         "updated_at": row.updated_at.isoformat() if row.updated_at else None,
         "created_at": row.created_at.isoformat() if row.created_at else None,
         "comment_count": len(comments),
@@ -704,17 +706,14 @@ def list_shared_projects():
 
     touch_member_activity(membership)
 
-    candidates = (
-        UserSession.query
-        .filter(UserSession.organization_id == org.id)
-        .order_by(UserSession.updated_at.desc(), UserSession.id.desc())
-        .limit(500)
-        .all()
+    candidates = sorted(
+        readable_organization_sessions(user, membership).values(),
+        key=lambda row: (row.updated_at, row.id),
+        reverse=True,
     )
     projects = [
         _project_payload(row, viewer=user)
-        for row in candidates
-        if _can_access_project(row, user.id) and not is_hidden_for(row, user.id)
+        for row in candidates[:500]
     ]
     return jsonify({
         "success": True,

@@ -539,22 +539,19 @@ export default function AppMenu() {
             </button>
           )}
 
-          <button className="jas-ud-item is-coming-soon" disabled aria-disabled="true" title="Coming soon">
+          <button className={menuItemClass('/projects')} onClick={() => { close(); navigate('/projects'); }}>
             <FontAwesomeIcon icon={faLayerGroup} />
             <span className="jas-ud-item-label">Projects</span>
-            <span className="jas-ud-item-badge is-soon">Coming soon</span>
           </button>
 
-          <button className="jas-ud-item is-coming-soon" disabled aria-disabled="true" title="Coming soon">
+          <button className={menuItemClass('/scores')} onClick={() => { close(); navigate('/scores'); }}>
             <FontAwesomeIcon icon={faChartLine} />
             <span className="jas-ud-item-label">Scores</span>
-            <span className="jas-ud-item-badge is-soon">Coming soon</span>
           </button>
 
-          <button className="jas-ud-item is-coming-soon" disabled aria-disabled="true" title="Coming soon">
+          <button className={menuItemClass('/insights')} onClick={() => { close(); navigate('/insights'); }}>
             <FontAwesomeIcon icon={faChartLine} />
             <span className="jas-ud-item-label">Insights</span>
-            <span className="jas-ud-item-badge is-soon">Coming soon</span>
           </button>
 
           <button className="jas-ud-item is-coming-soon" disabled aria-disabled="true" title="Coming soon">

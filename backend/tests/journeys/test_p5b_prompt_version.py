@@ -127,6 +127,7 @@ def test_editing_a_static_prompt_constant_changes_its_family_version(app, famili
 @pytest.mark.parametrize("module,function", [
     ("app.jira_portfolio", "ai_prompt_text"),
     ("app.jira_portfolio", "ai_prompt_payload"),
+    ("app.server_data_context", "build_server_data_context_prompt"),
     ("app.memory_context", "render_memory_prompt"),
 ])
 def test_editing_a_cross_module_prompt_renderer_changes_the_conversation_version(app, module, function):
@@ -215,7 +216,9 @@ _NOT_PROMPT_MATERIAL = {
         "app.conversation_title:needs_ai_title",
         "app.conversation_title:display_title",
         "app.connector_monitor:check_connector_health",
+        "app.connector_store:record_connector_read_result",
         "app.connector_store:get_connector_settings",
+        "app.connectors.smartsheet:smartsheet_get_sheet",
         "app.decision_capture:decision_facts",
         "app.decision_facts:normalize_option_facts",
         "app.decision_facts:option_fact_text",
@@ -235,6 +238,7 @@ _NOT_PROMPT_MATERIAL = {
         "app.salesforce_sync:fetch_pipeline_summary",
         "app.servicenow_sync:fetch_servicenow_summary",
         "app.snowflake_insights:extract_kpi_metrics",
+        "app.snowflake_insights:run_allowlisted_query",
         "app.routes.ai_agent:_collect_session_scorecards",
         "app.routes.ai_agent:_connected_connector_types",
         "app.routes.ai_agent:_connected_connector_types_from_registry",

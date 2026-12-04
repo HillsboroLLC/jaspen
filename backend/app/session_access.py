@@ -264,6 +264,31 @@ def canonical_row(user, session_id, *, include_archived=False):
     ).first() or own
 
 
+def canonical_organization_sessions(organization_id, *, session_ids=None, include_archived=False):
+    """Select the canonical row for each project in one organization."""
+    query = UserSession.query.filter(
+        UserSession.organization_id == str(organization_id),
+        UserSession.session_id.not_in(PERSONAL_SESSION_IDS),
+    )
+    if session_ids is not None:
+        query = query.filter(UserSession.session_id.in_(session_ids))
+    if not include_archived:
+        query = query.filter(UserSession.archived_at.is_(None))
+    projects = {}
+    for row in query.order_by(UserSession.created_at.asc(), UserSession.id.asc()):
+        projects.setdefault(str(row.session_id), row)
+    return projects
+
+
+def readable_organization_sessions(user, membership):
+    """List the active membership's visible projects using the workspace read policy."""
+    projects = canonical_organization_sessions(membership.organization_id)
+    return {
+        thread_id: row for thread_id, row in projects.items()
+        if can_read_session(row, user, membership) and not is_hidden_for(row, user.id)
+    }
+
+
 # --- Predicates --------------------------------------------------------------
 
 def attributed_scope_clause(user_id):

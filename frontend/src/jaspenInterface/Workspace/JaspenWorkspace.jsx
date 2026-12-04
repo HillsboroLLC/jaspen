@@ -38,6 +38,8 @@ import ShareButton from '../Sharing/ShareButton';
 import OnePagerReport from '../Sharing/OnePagerReport';
 import { ExecutionPlanBuildFailure, useExecutionPlanBuild } from './useExecutionPlanBuild';
 import PmSyncPanel from './PmSyncPanel';
+import RecordDecisionPanel from './RecordDecisionPanel';
+import { planBelongsToOption, resolvePlanOptionId } from './planOptionIdentity';
 import { planChangedByMutation } from './planRefresh';
 
 // Custom scorecard blocks live on a true 12-col grid: drag the handle to move,
@@ -2291,6 +2293,17 @@ export default function JaspenWorkspace() {
           )}
         </div>
 
+        {isExecution && !loading && bundle?.thread?.id === threadId && execIdeaSnap
+            && planBelongsToOption(wbs, execIdeaSnap) && (
+              <RecordDecisionPanel
+                key={threadId + ':' + resolvePlanOptionId(wbs)}
+                threadId={threadId}
+                alternatives={[execIdeaSnap.project_name || execIdeaSnap.name || 'this option']}
+                selectedAlternative={execIdeaSnap.project_name || execIdeaSnap.name || 'this option'}
+                decisionKit={execIdeaSnap.decision_kit || null}
+                scorecard={execIdeaSnap}
+              />
+        )}
         {(isScorecard || isTradeoff) && failedPlanRequest && (
           <ExecutionPlanBuildFailure
             message={executionPlanFailure}

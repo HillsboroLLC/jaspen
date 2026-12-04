@@ -3,7 +3,8 @@ from datetime import datetime, timedelta
 from flask_jwt_extended import create_access_token
 from werkzeug.security import generate_password_hash
 
-from app.models import Organization, OrganizationMember, User, UserSession
+from app.models import Organization, OrganizationMember, Scorecard, User, UserSession
+from app.models_challenge_event import ChallengeEvent
 from app.models_decision_record import DecisionRecord, DecisionSignal, OptionDecision
 
 
@@ -60,6 +61,13 @@ def test_option_states_reconcile_across_multi_option_rescore_and_filters(client,
     assert {row["option_key"] for row in payload["register"]["rows"]} == {"alpha", "beta", "gamma"}
     pursued = _get(client, app, owner, "scope=mine&state=pursued")
     assert pursued["activity"]["total_scored"]["value"] == 1 and pursued["activity"]["reconciles"] is True
+    outcome_trace = _get(client, app, owner, "scope=mine&trace=state&trace=pursued&per_page=1")
+    assert outcome_trace["activity"]["total_scored"]["value"] == 3
+    assert outcome_trace["trace"]["total"] == 1
+    assert outcome_trace["trace"]["rows"][0]["option_name"] == "Alpha"
+    page_two = _get(client, app, owner, "scope=mine&trace=total&per_page=1&page=2")
+    assert page_two["trace"]["pages"] == 3
+    assert len(page_two["trace"]["rows"]) == 1
 
 
 def test_cohort_and_time_to_plan_use_option_dates(client, db, app):
@@ -267,8 +275,6 @@ def test_too_early_and_future_review_are_awaiting_measurement(client, db, app):
 
 
 def test_gap_resolved_by_ledger_event_and_before_plan_series(client, db, app):
-    from app.models_challenge_event import ChallengeEvent
-
     owner = _user(db, "ledger@example.com", "Owner"); org = _organization(db, owner)
     basis = {"captured_at": "2026-10-03T00:00:00", "evidence_backed_pct": 40, "unevidenced_criteria": [{"key": "margin", "label": "Margin"}]}
     record = _record(db, org, owner, "ledger", [_card("alpha")])
@@ -282,6 +288,160 @@ def test_gap_resolved_by_ledger_event_and_before_plan_series(client, db, app):
     assert gap["resolved"] is True and gap["task_completed"] is False
     point = payload["effectiveness"]["evidence_at_commitment"]["points"][0]
     assert point["gaps_identified"] == 1 and point["gaps_resolved_before_plan_pct"] == 100.0
+
+
+def test_same_thread_in_another_organization_cannot_change_insights(client, db, app):
+    owner = _user(db, "own-insights@example.com", "Owner")
+    outsider = _user(db, "other-insights@example.com", "Outsider")
+    org = _organization(db, owner)
+    other_org = _organization(db, outsider)
+    thread_id = "shared-thread-id"
+    record = _record(db, org, owner, thread_id, [_card("pilot"), _card("fallback")])
+    _decision(db, record, "pilot", "pursue")
+    pilot_plan = {
+        "created_at": "2026-10-03T12:00:00",
+        "decision_basis": {
+            "captured_at": "2026-10-03T00:00:00",
+            "unevidenced_criteria": [{"key": "margin", "label": "Margin"}],
+        },
+        "tasks": [],
+    }
+    _session(db, owner, org, thread_id, {"card-pilot": pilot_plan})
+    _session(db, outsider, other_org, thread_id, {})
+    for event_org in (other_org.id, None):
+        db.session.add(ChallengeEvent(
+            user_id=outsider.id, organization_id=event_org, thread_id=thread_id,
+            epoch=1, seq=1 if event_org else 2, occurred_at=datetime(2026, 10, 2),
+            type="assumption_resolved", target_kind="criterion", target_id="margin",
+            origin="test", dedupe_key=f"unrelated-margin:{event_org}",
+        ))
+        db.session.add(Scorecard(
+            user_id=outsider.id, organization_id=event_org, thread_id=thread_id,
+            project_name="Other fallback", data={"option_key": "fallback"},
+            archived_at=datetime(2026, 10, 3),
+        ))
+    db.session.commit()
+
+    payload = _get(client, app, owner)
+    options = {row["option_key"]: row for row in payload["register"]["rows"]}
+    assert options["pilot"]["gaps"][0]["resolved"] is False
+    assert options["fallback"]["state"] == "open"
+    assert payload["activity"]["reconciles"] is True
+
+    db.session.add(Scorecard(
+        user_id=owner.id, thread_id=thread_id, project_name="Legacy fallback",
+        data={"option_key": "fallback"}, archived_at=datetime(2026, 10, 4),
+    ))
+    db.session.commit()
+    options = {row["option_key"]: row for row in _get(client, app, owner)["register"]["rows"]}
+    assert options["fallback"]["state"] == "archived"
+
+
+def test_organization_project_and_score_lists_follow_canonical_project_access(client, db, app):
+    owner = _user(db, "portfolio-owner@example.com", "Owner")
+    owner.subscription_plan = "team"
+    viewer = _user(db, "portfolio-viewer@example.com", "Viewer")
+    other = _user(db, "portfolio-other@example.com", "Other")
+    org = _organization(db, owner, (viewer, "viewer"), plan="team")
+    other_org = _organization(db, other)
+    shared = _session(db, owner, org, "portfolio-shared", {})
+    shared.visibility = "team"
+    shared.created_at = datetime(2026, 10, 1)
+    private = _session(db, owner, org, "portfolio-private", {})
+    private.created_at = datetime(2026, 10, 1)
+    hidden = _session(db, owner, org, "portfolio-hidden", {})
+    hidden.visibility = "team"
+    hidden.hidden_for_user_ids = [viewer.id]
+    fork = _session(db, viewer, org, private.session_id, {})
+    fork.visibility = "team"
+    fork.created_at = datetime(2026, 10, 2)
+    excluded = _session(db, owner, org, "__user_memory__", {})
+    _session(db, other, other_org, shared.session_id, {})
+
+    shared.payload = {"analysis_history": [{
+        "analysis_id": "shared-legacy", "result": {"project_name": "Legacy score", "jaspen_score": 71},
+    }]}
+    hidden.payload = {"result": {"id": "hidden-score", "project_name": "Hidden score", "jaspen_score": 72}}
+    for project, name, archived_at in (
+        (shared, "Archived alternative", datetime(2026, 10, 3)),
+        (private, "Private score", None),
+        (excluded, "Personal data", None),
+    ):
+        db.session.add(Scorecard(
+            user_id=owner.id, organization_id=org.id, thread_id=project.session_id,
+            project_name=name, data={"project_name": name, "jaspen_score": 84}, score=84,
+            archived_at=archived_at,
+        ))
+    db.session.add(Scorecard(
+        user_id=other.id, organization_id=other_org.id, thread_id=shared.session_id,
+        project_name="Other organization's score", data={"jaspen_score": 62}, score=62,
+    ))
+    db.session.commit()
+
+    def get(path, user):
+        response = client.get(f"/api/v1/{path}", headers=_headers(app, user))
+        assert response.status_code == 200, response.get_json()
+        return response.get_json()
+
+    viewer_projects = get("team/projects", viewer)["projects"]
+    assert [row["session_id"] for row in viewer_projects] == [shared.session_id]
+    assert viewer_projects[0]["can_edit"] is False
+    assert {row["session_id"] for row in get("team/projects", owner)["projects"]} == {
+        shared.session_id, private.session_id, hidden.session_id,
+    }
+    viewer_scores = get("strategy/scores?scope=organization", viewer)["scores"]
+    assert [row["snapshot_id"] for row in viewer_scores] == ["shared-legacy"]
+    assert viewer_scores[0]["can_edit"] is False
+    response = client.delete(
+        f"/api/v1/strategy/scores/{shared.session_id}/shared-legacy", headers=_headers(app, viewer),
+    )
+    assert response.status_code == 403
+    assert get("strategy/scores", viewer)["scores"] == []
+    assert get("strategy/scores?scope=organization&search=Private", viewer)["total"] == 0
+    owner_scores = get("strategy/scores?scope=organization&sort_by=name&limit=1", owner)
+    assert owner_scores["total"] == 3
+    assert owner_scores["scores"][0]["can_edit"] is True
+    other_scores = get("strategy/scores?scope=organization", other)["scores"]
+    assert [row["project_name"] for row in other_scores] == ["Other organization's score"]
+
+
+def test_recorded_option_outcome_reaches_insights_with_project_permissions(client, db, app):
+    owner = _user(db, "outcome-owner@example.com", "Owner")
+    owner.subscription_plan = "team"
+    viewer = _user(db, "outcome-viewer@example.com", "Viewer")
+    outsider = _user(db, "outcome-outsider@example.com", "Outsider")
+    org = _organization(db, owner, (viewer, "viewer"), plan="team")
+    _organization(db, outsider)
+    thread_id = "portfolio-outcome"
+    project = _session(db, owner, org, thread_id, {})
+    project.visibility = "team"
+    record = _record(db, org, owner, thread_id, [_card("pilot"), _card("fallback")], visibility="team")
+    _decision(db, record, "pilot", "pursue")
+    db.session.commit()
+
+    record_path = f"/api/v1/decision-records/{record.id}"
+    outcome_path = f"{record_path}/outcomes"
+    outcome = {"option_key": "pilot", "summary": "Pilot reached its launch target.", "status": "achieved"}
+    assert client.get(record_path, headers=_headers(app, viewer)).status_code == 200
+    assert client.post(outcome_path, json=outcome, headers=_headers(app, viewer)).status_code == 403
+    assert client.get(record_path, headers=_headers(app, outsider)).status_code == 404
+    assert client.post(outcome_path, json=outcome, headers=_headers(app, outsider)).status_code == 404
+    response = client.post(outcome_path, json=outcome, headers=_headers(app, owner))
+    assert response.status_code == 201, response.get_json()
+    assert response.get_json()["record"]["outcomes"][0]["summary"] == outcome["summary"]
+
+    overview = _get(client, app, owner, "scope=organization")
+    by_option = {row["option_key"]: row for row in overview["register"]["rows"]}
+    assert by_option["pilot"]["outcomes"][0]["summary"] == outcome["summary"]
+    assert by_option["fallback"]["outcomes"] == []
+    assert overview["effectiveness"]["outcomes"]["outcomes_recorded"] == 1
+    assert _get(client, app, outsider)["register"]["total"] == 0
+    query = "scope=organization&trace=outcome&trace=outcomes_recorded"
+    sources = _get(client, app, owner, query)["trace"]
+    assert sources["total"] == 1
+    assert sources["rows"][0]["scorecard_id"] == "card-pilot"
+    assert _get(client, app, viewer, query)["trace"]["total"] == 0
+    assert _get(client, app, outsider, query)["trace"]["rows"] == []
 
 
 def test_summary_ranks_exception_then_pattern_with_at_most_three(client, db, app):

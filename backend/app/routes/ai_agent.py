@@ -71,6 +71,7 @@ from app.ai_audit import (
     transaction_counters,
 )
 from app.ai_context import build_shared_assistant_context
+from app.server_data_context import build_server_data_context_prompt
 from app.context_budget import (
     ContextBudgetConfigurationError,
     ContextBudgetOverflow,
@@ -2678,25 +2679,22 @@ def _connector_context_prompt_suffix(connector_snapshot):
     return "\n" + "\n".join(lines)
 
 
-def _jira_portfolio_prompt_suffix(user_id, data_context_connector_ids=None):
-    """Load aggregate-only Jira evidence when both account and thread opt in."""
-    selected = {
-        str(value or "").strip().lower()
-        for value in (data_context_connector_ids or [])
-        if str(value or "").strip()
-    }
-    if not user_id or "jira_sync" not in selected:
-        return ""
-    settings = get_connector_settings(user_id, "jira_sync")
-    if not bool(settings.get("jira_data_enabled")):
-        return ""
-    try:
-        from app.jira_portfolio import ai_prompt_text, refresh_portfolio
-        snapshot = refresh_portfolio(user_id)
-        return "\n\n[AUTHORIZED JIRA DATA & INSIGHTS]\n" + ai_prompt_text(snapshot)
-    except Exception:
-        current_app.logger.exception("Failed to load authorized Jira portfolio context")
-        return ""
+def _jira_portfolio_prompt_suffix(
+    user_id,
+    data_context_connector_ids=None,
+    *,
+    authorized_project_id=None,
+):
+    """Compatibility seam for Jira's now-shared server context owner."""
+    selected = [
+        value for value in (data_context_connector_ids or [])
+        if str(value or "").strip().lower() == "jira_sync"
+    ]
+    return build_server_data_context_prompt(
+        user_id,
+        selected,
+        authorized_project_id=authorized_project_id,
+    )
 
 
 def _session_memory_snippet(session):
@@ -4646,7 +4644,7 @@ def _tools_for_stage(tools, stage):
     return [tool for tool in tools if tool.get("name") not in dropped]
 
 
-def _build_agent_system_prompt(*, context_summary_text, intake_context, view_context, connector_context_snapshot, user_id, thread_id, chat_history=None, readiness=None, data_context_connector_ids=None, project=None, stage=None):
+def _build_agent_system_prompt(*, context_summary_text, intake_context, view_context, connector_context_snapshot, user_id, thread_id, chat_history=None, readiness=None, data_context_connector_ids=None, project=None, stage=None, authorized_project_id=None):
     return (
         f"{_system_prompt_prefix(stage)}"
         f"{_original_intake_prompt_suffix(chat_history)}"
@@ -4654,7 +4652,7 @@ def _build_agent_system_prompt(*, context_summary_text, intake_context, view_con
         f"{_intake_context_prompt_suffix(intake_context)}"
         f"{_view_context_prompt_suffix(view_context)}"
         f"{_connector_context_prompt_suffix(connector_context_snapshot)}"
-        f"{_jira_portfolio_prompt_suffix(user_id, data_context_connector_ids)}"
+        f"{build_server_data_context_prompt(user_id, data_context_connector_ids, authorized_project_id=authorized_project_id)}"
         f"{_cross_session_memory_prompt_suffix(user_id, thread_id)}"
         f"{_organizational_memory_prompt_suffix(user_id, thread_id, project=project)}"
         f"{_batch_promotion_prompt_suffix(user_id, thread_id, project=project)}"
@@ -4690,6 +4688,7 @@ def _build_shared_system_prompt(*, session, chat_history, context_summary_text,
         data_context_connector_ids=shared.session.get("data_context_connector_ids"),
         project=project,
         stage=stage,
+        authorized_project_id=shared.project_id,
     )
     system_prompt += _scorecard_content_prompt_suffix(
         shared.session, shared.view_context,

@@ -286,6 +286,23 @@ def define_free_allowance(session, *, approver_user_id, credits, approval_refere
     return latest.version + 1, "inserted"
 
 
+def offered_free_credit_amount(session, config=None):
+    """The monthly Free allowance a new account receives now, in ledger units, or ``None``.
+
+    With the credit-funding family on (staging), that is the Free definition in force, the one a newly opened
+    Free entitlement binds; otherwise ``None`` and the configured catalog stands (production). Read only.
+    """
+    from .billing_cutover import cutover_config
+
+    config = cutover_config() if config is None else config
+    if not config.enabled(FAMILY):
+        return None
+    definition = current_definition(session, plan_definition_key("free"), _database_now(session))
+    if definition is None:
+        return None
+    return int(definition.funding_policy_json["credit_amount"])
+
+
 def current_definition(session, key, at):
     """The approved definition in force for ``key`` at ``at`` (highest version), or ``None``."""
     rows = session.execute(

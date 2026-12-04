@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { faArrowUpRightFromSquare, faChartLine, faDownload, faChevronDown, faChevronUp, faTimes, faTrash } from '@fortawesome/free-solid-svg-icons';
@@ -9,6 +9,8 @@ import ConfirmDialog from '../../shared/components/ConfirmDialog';
 import EmptyState from '../../homeSections/homeUi/EmptyState';
 import './Scores.css';
 import AppMenu from '../shared/AppMenu';
+import Button from '../../shared/ui/Button';
+import { followInApp } from '../../shared/ui/linkClick';
 
 const CATEGORY_OPTIONS = ['All', 'Excellent', 'Good', 'Fair', 'At Risk'];
 const PAGE_LIMIT = 200;
@@ -169,6 +171,7 @@ export default function Scores() {
   const [confirmDialog, setConfirmDialog] = useState(null);
   const [selectedForCompare, setSelectedForCompare] = useState(new Set());
   const [compareModalOpen, setCompareModalOpen] = useState(false);
+  const compareDialogRef = useRef(null);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -184,6 +187,7 @@ export default function Scores() {
 
     try {
       const params = new URLSearchParams({
+        scope: 'organization',
         sort_by: sortBy,
         sort_dir: sortDir,
         limit: String(PAGE_LIMIT),
@@ -279,9 +283,49 @@ export default function Scores() {
     setOffset(0);
   }
 
+  // The compare dialog takes focus when it opens, keeps Tab inside, closes on Escape and
+  // gives focus back to whatever opened it.
+  useEffect(() => {
+    if (!compareModalOpen) return undefined;
+    const opener = document.activeElement;
+    const dialog = compareDialogRef.current;
+    const first = dialog?.querySelector('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])');
+    first?.focus();
+    return () => {
+      if (opener && typeof opener.focus === 'function' && document.contains(opener)) opener.focus();
+    };
+  }, [compareModalOpen]);
+
+  function handleCompareDialogKeyDown(event) {
+    if (event.key === 'Escape') {
+      event.stopPropagation();
+      setCompareModalOpen(false);
+      return;
+    }
+    if (event.key !== 'Tab') return;
+    const focusable = Array.from(compareDialogRef.current?.querySelectorAll(
+      'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+    ) || []);
+    if (!focusable.length) return;
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
+
   function sortIndicator(column) {
     if (sortBy !== column) return null;
-    return sortDir === 'asc' ? ' ↑' : ' ↓';
+    return <span aria-hidden="true">{sortDir === 'asc' ? ' ↑' : ' ↓'}</span>;
+  }
+
+  function ariaSort(column) {
+    if (sortBy !== column) return 'none';
+    return sortDir === 'asc' ? 'ascending' : 'descending';
   }
 
   function toggleExpanded(rowKey) {
@@ -297,9 +341,30 @@ export default function Scores() {
     setPageInput(String(nextPage));
   }
 
-  function openAnalysis(threadId) {
+  function analysisPath(threadId, snapshotId) {
     const encoded = encodeURIComponent(String(threadId || ''));
-    navigate(`/new?session_id=${encoded}&sid=${encoded}`);
+    return snapshotId ? `/workspace/${encoded}/${encodeURIComponent(snapshotId)}` : `/new?session_id=${encoded}&sid=${encoded}`;
+  }
+
+  function openAnalysis(threadId, snapshotId) {
+    navigate(analysisPath(threadId, snapshotId));
+  }
+
+  // The project name is a destination, so it is a link (shared Button, text presentation).
+  function renderProjectLink(row, projectName) {
+    const path = analysisPath(row?.thread_id, row?.snapshot_id);
+    return (
+      <Button
+        as="a"
+        variant="text"
+        className="scores-link-btn"
+        href={path}
+        title="Open analysis in workspace"
+        onClick={(event) => followInApp(event, navigate, path)}
+      >
+        {projectName}
+      </Button>
+    );
   }
 
   function toggleCompareSelection(rowKey, checked) {
@@ -339,6 +404,7 @@ export default function Scores() {
   }
 
   async function deleteScoreEntry(row) {
+    if (row?.can_edit !== true) return;
     const label = row?.project_name || 'this entry';
     const rowKey = `${row?.thread_id || ''}:${row?.snapshot_id || ''}`;
     setConfirmDialog({
@@ -382,6 +448,7 @@ export default function Scores() {
 
       for (;;) {
         const params = new URLSearchParams({
+          scope: 'organization',
           sort_by: sortBy,
           sort_dir: sortDir,
           limit: String(batchLimit),
@@ -553,14 +620,7 @@ export default function Scores() {
               />
             </div>
             <div className="scores-virtual-col project">
-              <button
-                type="button"
-                className="scores-link-btn"
-                onClick={() => openAnalysis(row?.thread_id)}
-                title="Open analysis in workspace"
-              >
-                {projectName}
-              </button>
+              {renderProjectLink(row, projectName)}
               <div className="scores-trend-row">
                 <span className="scores-trend-label">Trend</span>
                 <Sparkline points={trendPoints} />
@@ -586,40 +646,39 @@ export default function Scores() {
               <span>{formatFullDate(row?.created_at || row?.updated_at)}</span>
             </div>
             <div className="scores-actions">
-              <button
-                type="button"
+              <Button
                 className="scores-expand-btn"
                 onClick={() => toggleExpanded(rowKey)}
                 aria-expanded={expanded}
               >
                 {expanded ? 'Hide' : 'View'} details <FontAwesomeIcon icon={expanded ? faChevronUp : faChevronDown} />
-              </button>
-              <button
-                type="button"
-                className="scores-icon-btn"
+              </Button>
+              <Button
+                iconOnly
                 title="View analysis"
-                onClick={() => openAnalysis(row?.thread_id)}
+                aria-label="View analysis"
+                onClick={() => openAnalysis(row?.thread_id, row?.snapshot_id)}
               >
                 <FontAwesomeIcon icon={faArrowUpRightFromSquare} />
-              </button>
-              <button
-                type="button"
-                className="scores-icon-btn"
+              </Button>
+              <Button
+                iconOnly
                 title="Export individual report"
+                aria-label="Export individual report"
                 onClick={() => exportRowReport(row)}
               >
                 <FontAwesomeIcon icon={faDownload} />
-              </button>
-              <button
-                type="button"
-                className="scores-icon-btn scores-delete-btn"
+              </Button>
+              {row?.can_edit === true && <Button
+                iconOnly
+                variant="danger"
                 title={row?.is_baseline ? 'Delete project and all variants' : 'Delete this variant'}
+                aria-label={row?.is_baseline ? 'Delete project and all variants' : 'Delete this variant'}
                 onClick={() => deleteScoreEntry(row)}
                 disabled={Boolean(deletingRowKeyValue)}
-                aria-disabled={Boolean(deletingRowKeyValue)}
               >
                 <FontAwesomeIcon icon={faTrash} />
-              </button>
+              </Button>}
             </div>
           </div>
 
@@ -694,8 +753,8 @@ export default function Scores() {
     <div className={`scores-container int-page ${portfolioDrawerOpen ? 'drawer-open' : ''}`}>
       <AppMenu />
       {!portfolioDrawerOpen && (
-        <button
-          type="button"
+        <Button
+          variant="primary"
           className="scores-agent-tab"
           onClick={openPortfolioDrawer}
           aria-label="Open Jaspen drawer"
@@ -703,7 +762,7 @@ export default function Scores() {
           aria-controls="scores-portfolio-agent-drawer"
         >
           JASPEN
-        </button>
+        </Button>
       )}
 
       <aside
@@ -716,14 +775,14 @@ export default function Scores() {
             <div className="scores-agent-title">Jaspen</div>
             <div className="scores-agent-subtitle">{portfolioScopeLabel}</div>
           </div>
-          <button
-            type="button"
-            className="scores-agent-close"
+          <Button
+            iconOnly
+            variant="quiet"
             onClick={() => setPortfolioDrawerOpen(false)}
             aria-label="Close Jaspen drawer"
           >
             <FontAwesomeIcon icon={faTimes} />
-          </button>
+          </Button>
         </div>
 
         <div className="scores-agent-body">
@@ -735,15 +794,15 @@ export default function Scores() {
               </p>
               <div className="scores-agent-starters">
                 {PORTFOLIO_STARTER_PROMPTS.map((prompt) => (
-                  <button
+                  <Button
                     key={prompt}
-                    type="button"
+                    variant="secondary"
                     className="scores-agent-starter"
                     onClick={() => submitPortfolioPrompt(prompt)}
-                    disabled={portfolioBusy || loading || total === 0} aria-disabled={portfolioBusy || loading || total === 0}
+                    disabled={portfolioBusy || loading || total === 0}
                   >
                     {prompt}
-                  </button>
+                  </Button>
                 ))}
               </div>
             </div>
@@ -766,6 +825,7 @@ export default function Scores() {
               className="scores-agent-input"
               rows={3}
               placeholder="Ask which project you should do next and why."
+              aria-label="Ask Jaspen about your scored portfolio"
               value={portfolioInput}
               onChange={(event) => setPortfolioInput(event.target.value)}
               onKeyDown={(event) => {
@@ -776,14 +836,14 @@ export default function Scores() {
               }}
               disabled={portfolioBusy || loading || total === 0}
             />
-            <button
-              type="button"
-              className="scores-primary-btn scores-agent-send int-btn int-btn-primary"
+            <Button
+              variant="primary"
+              className="scores-agent-send"
               onClick={() => submitPortfolioPrompt(portfolioInput)}
-              disabled={portfolioBusy || loading || total === 0 || !portfolioInput.trim()} aria-disabled={portfolioBusy || loading || total === 0 || !portfolioInput.trim()}
+              disabled={portfolioBusy || loading || total === 0 || !portfolioInput.trim()}
             >
               {portfolioBusy ? 'Thinking…' : 'Send'}
-            </button>
+            </Button>
           </div>
         </div>
       </aside>
@@ -796,9 +856,9 @@ export default function Scores() {
             <p>All completed analyses and adopted scenarios</p>
           </div>
           <div className="scores-toolbar-actions">
-            <button type="button" className="scores-primary-btn int-btn int-btn-primary" onClick={exportCsv} disabled={exportingCsv || loading || total === 0} aria-disabled={exportingCsv || loading || total === 0}>
+            <Button variant="primary" onClick={exportCsv} disabled={exportingCsv || loading || total === 0}>
               {exportingCsv ? 'Exporting...' : 'Export CSV'}
-            </button>
+            </Button>
           </div>
         </div>
 
@@ -831,10 +891,12 @@ export default function Scores() {
           <input
             type="text"
             placeholder="Search by project name..."
+            aria-label="Search by project name"
             value={searchInput}
             onChange={(event) => setSearchInput(event.target.value)}
           />
           <select
+            aria-label="Category"
             value={category}
             onChange={(event) => {
               setCategory(event.target.value);
@@ -849,9 +911,9 @@ export default function Scores() {
 
         {selectedForCompare.size === 2 && (
           <div className="scores-compare-cta">
-            <button type="button" className="int-btn int-btn-primary" onClick={() => setCompareModalOpen(true)}>
+            <Button variant="primary" onClick={() => setCompareModalOpen(true)}>
               Compare selected ideas →
-            </button>
+            </Button>
           </div>
         )}
 
@@ -859,9 +921,9 @@ export default function Scores() {
         {!loading && error && (
           <div className="scores-state scores-state-error" role="status" aria-live="polite">
             <p>{error}</p>
-            <button type="button" className="int-btn int-btn-ghost scores-retry-btn" onClick={loadScores}>
+            <Button className="scores-retry-btn" onClick={loadScores}>
               Retry
-            </button>
+            </Button>
           </div>
         )}
         {!loading && !error && total === 0 && (
@@ -871,9 +933,9 @@ export default function Scores() {
             description="Start your first project in Jaspen and complete an analysis to populate this page."
             icon={<FontAwesomeIcon icon={faChartLine} />}
             action={(
-              <button type="button" className="int-btn int-btn-primary" onClick={() => navigate('/new')}>
+              <Button variant="primary" onClick={() => navigate('/new')}>
                 Start first project
-              </button>
+              </Button>
             )}
           />
         )}
@@ -914,14 +976,14 @@ export default function Scores() {
                 <table className="scores-table">
                   <thead>
                     <tr>
-                      <th>Compare</th>
-                      <th onClick={() => toggleSort('name')}>Project Name{sortIndicator('name')}</th>
-                      <th onClick={() => toggleSort('score')}>Jaspen Score{sortIndicator('score')}</th>
-                      <th onClick={() => toggleSort('category')}>Category{sortIndicator('category')}</th>
-                      <th>Variant</th>
-                      <th>Component Scores</th>
-                      <th onClick={() => toggleSort('date')}>Date{sortIndicator('date')}</th>
-                      <th>Actions</th>
+                      <th scope="col">Compare</th>
+                      <th scope="col" aria-sort={ariaSort('name')}><Button variant="quiet" className="scores-sort" onClick={() => toggleSort('name')}>Project Name{sortIndicator('name')}</Button></th>
+                      <th scope="col" aria-sort={ariaSort('score')}><Button variant="quiet" className="scores-sort" onClick={() => toggleSort('score')}>Jaspen Score{sortIndicator('score')}</Button></th>
+                      <th scope="col" aria-sort={ariaSort('category')}><Button variant="quiet" className="scores-sort" onClick={() => toggleSort('category')}>Category{sortIndicator('category')}</Button></th>
+                      <th scope="col">Variant</th>
+                      <th scope="col">Component Scores</th>
+                      <th scope="col" aria-sort={ariaSort('date')}><Button variant="quiet" className="scores-sort" onClick={() => toggleSort('date')}>Date{sortIndicator('date')}</Button></th>
+                      <th scope="col">Actions</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -946,14 +1008,7 @@ export default function Scores() {
                               />
                             </td>
                             <td>
-                              <button
-                                type="button"
-                                className="scores-link-btn"
-                                onClick={() => openAnalysis(row?.thread_id)}
-                                title="Open analysis in workspace"
-                              >
-                                {projectName}
-                              </button>
+                              {renderProjectLink(row, projectName)}
                               <div className="scores-trend-row">
                                 <span className="scores-trend-label">Trend</span>
                                 <Sparkline points={trendPoints} />
@@ -972,47 +1027,46 @@ export default function Scores() {
                             </td>
                             <td>{variantLabel}</td>
                             <td>
-                              <button
-                                type="button"
+                              <Button
                                 className="scores-expand-btn"
                                 onClick={() => toggleExpanded(rowKey)}
                                 aria-expanded={expanded}
                               >
                                 {expanded ? 'Hide' : 'View'} details{' '}
                                 <FontAwesomeIcon icon={expanded ? faChevronUp : faChevronDown} />
-                              </button>
+                              </Button>
                             </td>
                             <td>
                               {formatFullDate(row?.created_at || row?.updated_at)}
                             </td>
                             <td>
                               <div className="scores-actions">
-                                <button
-                                  type="button"
-                                  className="scores-icon-btn"
+                                <Button
+                                  iconOnly
                                   title="View analysis"
-                                  onClick={() => openAnalysis(row?.thread_id)}
+                                  aria-label="View analysis"
+                                  onClick={() => openAnalysis(row?.thread_id, row?.snapshot_id)}
                                 >
                                   <FontAwesomeIcon icon={faArrowUpRightFromSquare} />
-                                </button>
-                                <button
-                                  type="button"
-                                  className="scores-icon-btn"
+                                </Button>
+                                <Button
+                                  iconOnly
                                   title="Export individual report"
+                                  aria-label="Export individual report"
                                   onClick={() => exportRowReport(row)}
                                 >
                                   <FontAwesomeIcon icon={faDownload} />
-                                </button>
-                                <button
-                                  type="button"
-                                  className="scores-icon-btn scores-delete-btn"
+                                </Button>
+                                {row?.can_edit === true && <Button
+                                  iconOnly
+                                  variant="danger"
                                   title={row?.is_baseline ? 'Delete project and all variants' : 'Delete this variant'}
+                                  aria-label={row?.is_baseline ? 'Delete project and all variants' : 'Delete this variant'}
                                   onClick={() => deleteScoreEntry(row)}
                                   disabled={Boolean(deletingRowKey)}
-                                  aria-disabled={Boolean(deletingRowKey)}
                                 >
                                   <FontAwesomeIcon icon={faTrash} />
-                                </button>
+                                </Button>}
                               </div>
                             </td>
                           </tr>
@@ -1094,31 +1148,25 @@ export default function Scores() {
                     onChange={(event) => setPageInput(event.target.value)}
                     placeholder={currentPage ? String(currentPage) : '1'}
                   />
-                  <button
+                  <Button
                     type="submit"
-                    className="scores-secondary-btn int-btn int-btn-ghost"
                     disabled={totalPages <= 1}
-                    aria-disabled={totalPages <= 1}
                   >
                     Go
-                  </button>
+                  </Button>
                 </form>
-                <button
-                  type="button"
-                  className="scores-secondary-btn int-btn int-btn-ghost"
+                <Button
                   onClick={() => setOffset((prev) => Math.max(0, prev - PAGE_LIMIT))}
-                  disabled={!hasPrevious} aria-disabled={!hasPrevious}
+                  disabled={!hasPrevious}
                 >
                   Previous
-                </button>
-                <button
-                  type="button"
-                  className="scores-secondary-btn int-btn int-btn-ghost"
+                </Button>
+                <Button
                   onClick={() => setOffset((prev) => prev + PAGE_LIMIT)}
-                  disabled={!hasNext} aria-disabled={!hasNext}
+                  disabled={!hasNext}
                 >
                   Next
-                </button>
+                </Button>
               </div>
             </div>
           </>
@@ -1126,13 +1174,20 @@ export default function Scores() {
       </div>
 
       {compareModalOpen && compareRows.length === 2 && (
-        <div className="scores-compare-modal-overlay" role="dialog" aria-modal="true" aria-label="Compare selected ideas">
+        <div
+          className="scores-compare-modal-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Compare selected ideas"
+          ref={compareDialogRef}
+          onKeyDown={handleCompareDialogKeyDown}
+        >
           <div className="scores-compare-modal">
             <div className="scores-compare-head">
               <h3>Compare Ideas</h3>
-              <button type="button" className="scores-agent-close" onClick={() => setCompareModalOpen(false)} aria-label="Close compare modal">
+              <Button iconOnly variant="quiet" onClick={() => setCompareModalOpen(false)} aria-label="Close compare modal">
                 <FontAwesomeIcon icon={faTimes} />
-              </button>
+              </Button>
             </div>
             <div className="scores-compare-subhead">
               <strong>{compareRows[0]?.project_name || 'Idea A'}</strong>

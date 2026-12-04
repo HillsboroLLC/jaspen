@@ -263,6 +263,18 @@ def list_plans():
     return jsonify(current_app.config.get('STRIPE_PRICE_IDS', {})), 200
 
 
+def _offered_free_credit_amount():
+    """The Free allowance new accounts receive under modern credit funding (staging), else ``None``."""
+    from .. import billing_runtime_funding as funding
+
+    try:
+        with db.session.begin_nested():
+            return funding.offered_free_credit_amount(db.session)
+    except Exception:  # the catalog still answers with the configured plan values
+        current_app.logger.exception("billing catalog could not read the Free definition in force")
+        return None
+
+
 @billing_bp.route('/catalog', methods=['GET'])
 def get_billing_catalog():
     raw_plan_catalog = get_plan_catalog(current_app.config)
@@ -275,6 +287,9 @@ def get_billing_catalog():
         monthly_tokens = row.get('monthly_credits')
         row['monthly_credits'] = tokens_to_credits(monthly_tokens, precision=0) if monthly_tokens is not None else None
         plan_catalog[key] = row
+    offered_free = _offered_free_credit_amount()
+    if offered_free is not None and 'free' in plan_catalog:
+        plan_catalog['free']['monthly_credits'] = tokens_to_credits(offered_free, precision=0)
 
     pack_catalog = {}
     for key, pack in (raw_pack_catalog or {}).items():

@@ -27,6 +27,8 @@ import {
 } from '../../shared/auth/pendingIntakeContext';
 import { getPlanConnectorSentence } from '../../shared/billing/planConnectors';
 import { projectEstimateForPlan } from '../../shared/billing/thinkingPowerEstimates';
+import { useFreePlanCredits } from '../../shared/billing/freePlanCredits';
+import CreditsFigure from '../../shared/billing/CreditsFigure';
 import {
   GuidedDecisionButton,
   GuidedDecisionModal,
@@ -4443,6 +4445,8 @@ useEffect(() => {
     ? `/connectors-manage?admin_preview=workspace&plan_key=${encodeURIComponent(adminWorkspacePreviewPlan)}${adminPreviewRole ? `&role=${encodeURIComponent(adminPreviewRole)}` : ''}`
     : '/connectors-manage';
   const monthlyCreditLimit = billingStatus?.monthly_credit_limit;
+  // The Free welcome states this member's own allowance (billing status), else what the catalog offers.
+  const freePlanCredits = useFreePlanCredits(monthlyCreditLimit);
   const creditsRemaining = billingStatus?.credits_remaining;
   const monthlyCreditsUsed = billingStatus?.credits_used;
   const usageWarningLevel = String(billingStatus?.usage_warning_level || 'normal').toLowerCase();
@@ -5684,20 +5688,17 @@ useEffect(() => {
               <span className="jas-ud-item-label">New Project</span>
             </button>
           )}
-          <button className="jas-ud-item is-coming-soon" disabled aria-disabled="true" title="Coming soon">
+          <button className="jas-ud-item" onClick={() => { onClose?.(); navigate('/projects'); }}>
             <FontAwesomeIcon icon={faLayerGroup} />
             <span className="jas-ud-item-label">Projects</span>
-            <span className="jas-ud-item-badge is-soon">Coming soon</span>
           </button>
-          <button className="jas-ud-item is-coming-soon" disabled aria-disabled="true" title="Coming soon">
+          <button className="jas-ud-item" onClick={() => { onClose?.(); navigate('/scores'); }}>
             <FontAwesomeIcon icon={faChartLine} />
             <span className="jas-ud-item-label">Scores</span>
-            <span className="jas-ud-item-badge is-soon">Coming soon</span>
           </button>
-          <button className="jas-ud-item is-coming-soon" disabled aria-disabled="true" title="Coming soon">
+          <button className="jas-ud-item" onClick={() => { onClose?.(); navigate('/insights'); }}>
             <FontAwesomeIcon icon={faChartLine} />
             <span className="jas-ud-item-label">Insights</span>
-            <span className="jas-ud-item-badge is-soon">Coming soon</span>
           </button>
           <button className="jas-ud-item is-coming-soon" disabled aria-disabled="true" title="Coming soon">
             <FontAwesomeIcon icon={faDownload} />
@@ -7517,7 +7518,7 @@ const renderConnectorContextTags = () => {
   return (
     <div className="jas-connector-context-tags">
       <span className="jas-connector-context-label">
-        {contextSourceLoading ? 'Loading…' : 'Data context'}
+        Data context
       </span>
       {DISCOVERY_DATA_CONTEXTS.map((available) => {
         const source = connectedById.get(available.id) || available;
@@ -7570,24 +7571,19 @@ const renderSelectedDataContextPills = (className = '') => {
   return (
     <div className={`jas-selected-data-context-pills ${className}`.trim()}>
       {activeSources.map((source) => {
-        const srcData = contextSourceData[source.id] || '';
-        const hasError = typeof srcData === 'string' && srcData.startsWith('__error__');
-        const isLoading = contextSourceLoading && !srcData;
         return (
           <span
             key={source.id}
-            className={`jas-objective-selection-pill${hasError ? ' jas-pill-error' : ''}${isLoading ? ' jas-pill-loading' : ''}`}
-            title={hasError ? srcData.replace('__error__:', '') : `${source.label} data loaded as AI context`}
+            className="jas-objective-selection-pill"
+            title={`${source.label} data will be loaded by Jaspen for the next message`}
           >
             <span className="jas-objective-selection-pill-text">
-              {isLoading ? `${source.label}…` : source.label}
+              {source.label}
             </span>
             <button
               type="button"
               className="jas-objective-selection-pill-clear"
               onClick={() => {
-                // Clear error state and deactivate
-                setContextSourceData((prev) => { const n = {...prev}; delete n[source.id]; return n; });
                 setActiveContextSourceIds((prev) => { const n = new Set(prev); n.delete(source.id); return n; });
               }}
               aria-label={`Remove ${source.label} data context`}
@@ -8352,9 +8348,6 @@ const [connectedDataSources, setConnectedDataSources] = useState([]);
 const [connectorStatusById, setConnectorStatusById] = useState({});
 const [activeContextSourceIds, setActiveContextSourceIds] = useState(new Set());
 const [usedContextSourceIds, setUsedContextSourceIds] = useState(new Set()); // persistent: accumulates all sources ever successfully sent to AI this session
-const [contextSourceData, setContextSourceData] = useState({});
-const [contextSourceMeta, setContextSourceMeta] = useState({});
-const [contextSourceLoading, setContextSourceLoading] = useState(false);
 const dataContextChecksInFlightRef = useRef(new Set());
 
 // Confidence has one source: the backend computes it from the saved knowledge
@@ -8455,7 +8448,7 @@ const renderCollectedSignals = () => {
 };
 
 const sfConnected = connectedDataSources.some((item) => item.id === 'salesforce_insights');
-const sfPipelineLoading = contextSourceLoading && activeContextSourceIds.has('salesforce_insights');
+const sfPipelineLoading = false;
 const hasProjectPlan = useMemo(
   () => Array.isArray(threadWbs?.tasks) && threadWbs.tasks.length > 0,
   [threadWbs]
@@ -8906,148 +8899,14 @@ useEffect(() => {
   loadConnectedSources();
 }, [authFetch, planCategory, user?.email, user?.id]);
 
-function formatConnectorContextForAgent(data, connectorType) {
-  if (connectorType === 'jira') {
-    // Backend returns a pre-formatted context_text — use it directly
-    if (typeof data?.context_text === 'string' && data.context_text.trim()) {
-      return data.context_text;
-    }
-    const s = (data && typeof data.summary === 'object') ? data.summary : {};
-    return (
-      `Jira delivery capacity: ${s.project_count || 0} projects | ` +
-      `At risk: ${s.at_risk_projects || 0} | ` +
-      `Complete: ${s.completion_percent ?? 'unknown'}% | ` +
-      `Overdue: ${s.overdue_count || 0} | Blocked: ${s.blocked_count || 0}`
-    );
-  }
-  if (connectorType === 'snowflake' && Array.isArray(data?.rows)) {
-    const meta = typeof data?.summary === 'object' && data.summary ? data.summary : {};
-    const table = meta.table || 'unknown_table';
-    const cols = Array.isArray(meta.used_columns) ? meta.used_columns.join(', ') : 'all columns';
-    const rowCount = meta.returned_rows ?? data.rows.length;
-    const rowsText = data.rows
-      .slice(0, 50)
-      .map((row, i) => `Row ${i + 1}: ${JSON.stringify(row)}`)
-      .join('\n');
-    return (
-      `Source: Snowflake | Table: ${table}\n` +
-      `Columns available: ${cols}\n` +
-      `Rows returned: ${rowCount}\n\n` +
-      `DATA:\n${rowsText}`
-    );
-  }
-  if (connectorType === 'salesforce') {
-    const summary = (data && typeof data.summary === 'object') ? data.summary : {};
-    const records = Array.isArray(data?.records) ? data.records : [];
-    const stageRows = Array.isArray(summary?.stage_breakdown) ? summary.stage_breakdown.slice(0, 8) : [];
-    const stageText = stageRows.length
-      ? stageRows.map((row) => `${row?.stage || 'Unknown'}: count=${Number(row?.count || 0)}, amount=${Number(row?.amount || 0)}`).join('\n')
-      : 'No stage breakdown available.';
-    const preview = records.slice(0, 25).map((row, i) => `Row ${i + 1}: ${JSON.stringify(row)}`).join('\n');
-    const accountList = Array.isArray(summary?.accounts) ? summary.accounts : [];
-    const accountsText = accountList.length
-      ? accountList.slice(0, 50).join(', ')
-      : 'No account names available.';
-    return (
-      `Source: Salesforce | Lookback days: ${Number(summary?.lookback_days || 90)}\n` +
-      `Opportunity count: ${Number(summary?.opportunity_count || records.length)}\n` +
-      `Open: ${Number(summary?.open_count || 0)} | Closed: ${Number(summary?.closed_count || 0)}\n` +
-      `Total amount: ${Number(summary?.total_amount || 0)} | Weighted amount: ${Number(summary?.weighted_amount || 0)}\n` +
-      `Accounts (${Number(summary?.account_count || accountList.length)}): ${accountsText}\n` +
-      `Stage breakdown:\n${stageText}\n\n` +
-      `DATA:\n${preview || 'No records returned.'}`
-    );
-  }
-  if (typeof data?.pipeline_summary === 'string') return data.pipeline_summary;
-  if (typeof data?.summary === 'string') return data.summary;
-  if (typeof data?.message === 'string') return data.message;
-  return JSON.stringify(data).slice(0, 5000);
-}
-
 const handleToggleContextSource = useCallback(async (connectorId, label) => {
-  const wasActive = activeContextSourceIds.has(connectorId);
   setActiveContextSourceIds((prev) => {
     const next = new Set(prev);
     if (next.has(connectorId)) next.delete(connectorId);
     else next.add(connectorId);
     return next;
   });
-
-  if (wasActive || contextSourceData[connectorId]) return;
-  setContextSourceLoading(true);
-  try {
-    let url = '';
-    let method = 'GET';
-    let body = null;
-    const sourceMeta = connectedDataSources.find((item) => item.id === connectorId);
-    if (connectorId === 'jira_sync') {
-      url = `${API_BASE}/api/v1/connectors/jira/context/summary`;
-    } else if (connectorId === 'salesforce_insights') {
-      url = `${API_BASE}/api/v1/connectors/salesforce/pipeline/summary?days=90&limit=100`;
-    } else if (connectorId === 'snowflake_insights') {
-      url = `${API_BASE}/api/v1/connectors/snowflake/query`;
-      method = 'POST';
-      const defaultTable = String(sourceMeta?.defaultTable || '').trim();
-      if (!defaultTable) {
-        throw new Error('Snowflake allowlist is empty. Add at least one table in Connectors first.');
-      }
-      body = JSON.stringify({
-        table: defaultTable,
-        limit: 100,
-      });
-    }
-
-    if (!url) {
-      setContextSourceData((prev) => ({
-        ...prev,
-        [connectorId]: `${label} is connected. Detailed context fetcher will be added as this connector API is finalized.`,
-      }));
-      showToast(`${label} connected. Context placeholder loaded.`, 'success');
-      return;
-    }
-
-    const response = await fetch(url, {
-      method,
-      headers: buildAuthHeaders(method === 'POST' ? { 'Content-Type': 'application/json' } : {}, method),
-      credentials: 'include',
-      ...(body ? { body } : {}),
-    });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(data?.error || `Could not load ${label} data.`);
-    const MAX_CONNECTOR_CONTEXT_CHARS = 8000;
-    const sourceType = connectorId === 'jira_sync'
-      ? 'jira'
-      : connectorId === 'snowflake_insights'
-        ? 'snowflake'
-        : connectorId === 'salesforce_insights'
-          ? 'salesforce'
-          : 'generic';
-    const summary = formatConnectorContextForAgent(data, sourceType).slice(0, MAX_CONNECTOR_CONTEXT_CHARS).trim();
-    if (!summary) throw new Error(`No ${label} context available.`);
-    setContextSourceData((prev) => ({ ...prev, [connectorId]: summary }));
-    if (connectorId === 'jira_sync' && data?.snapshot) {
-      setContextSourceMeta((prev) => ({ ...prev, [connectorId]: data.snapshot }));
-    }
-    showToast(`${label} data loaded as context.`, 'success');
-  } catch (err) {
-    // Keep the pill visible — don't silently remove it. Store an error marker
-    // so the pill shows an error state and the AI knows the fetch failed.
-    const rawMsg = err?.message || `Could not load ${label} data.`;
-    // Detect Salesforce reconnect-needed errors and show a helpful action
-    const needsReconnect = /reconnect|refresh token|not connected/i.test(rawMsg) && connectorId === 'salesforce_insights';
-    const errMsg = needsReconnect
-      ? `Salesforce token expired — please reconnect in Data Sources.`
-      : rawMsg;
-    setContextSourceData((prev) => ({ ...prev, [connectorId]: `__error__:${errMsg}` }));
-    showToast(
-      errMsg,
-      'error',
-      needsReconnect ? { label: 'Reconnect', action: () => window.open('/connectors-manage', '_blank') } : undefined
-    );
-  } finally {
-    setContextSourceLoading(false);
-  }
-}, [activeContextSourceIds, connectedDataSources, contextSourceData, showToast]);
+}, []);
 
 const handleLoadSalesforcePipeline = useCallback(async () => {
   await handleToggleContextSource('salesforce_insights', 'Salesforce');
@@ -9509,18 +9368,10 @@ const handleSaveStarter = async () => {
       uploading: true,
     }));
     const selectedContextIds = [...activeContextSourceIds];
-    const backendManagedContextIds = new Set(['jira_sync']);
-    const successfulContextIds = selectedContextIds.filter(
-      (id) => !String(contextSourceData[id] || '').startsWith('__error__')
-        && (backendManagedContextIds.has(id) || contextSourceData[id])
-    );
+    const successfulContextIds = selectedContextIds;
     const selectedContextLabels = successfulContextIds
       .map((id) => connectedDataSources.find((item) => item.id === id)?.label || id)
       .filter(Boolean);
-    const activeContextParts = successfulContextIds.filter((id) => !backendManagedContextIds.has(id)).map((id) => {
-      const source = connectedDataSources.find((item) => item.id === id);
-      return `[${source?.label || id} Context]\n${contextSourceData[id]}`;
-    });
     // Mark these sources as "used this session" — persists in context bar even after user removes from toolbar
     if (successfulContextIds.length > 0) {
       setUsedContextSourceIds((prev) => {
@@ -9528,22 +9379,6 @@ const handleSaveStarter = async () => {
         successfulContextIds.forEach((id) => next.add(id));
         return next;
       });
-    }
-    const erroredSources = selectedContextIds.filter(
-      (id) => typeof contextSourceData[id] === 'string' && contextSourceData[id].startsWith('__error__')
-    );
-    // Backend-managed sources (Jira) are attached server-side, so they never
-    // load here. Only browser-loaded sources can still be pending.
-    const pendingContextIds = selectedContextIds.filter(
-      (id) => !backendManagedContextIds.has(id) && !contextSourceData[id]
-    );
-    if (pendingContextIds.length > 0 && activeContextParts.length === 0 && erroredSources.length === 0) {
-      showToast('Selected data context is still loading. Please wait a moment, then send again.', 'info');
-      return;
-    }
-    if (erroredSources.length > 0) {
-      const labels = erroredSources.map((id) => connectedDataSources.find((item) => item.id === id)?.label || id).join(', ');
-      showToast(`${labels} data could not be loaded — sending without that context.`, 'warning');
     }
     // B2 fix: read any data files (Excel/CSV/etc.) BEFORE sending and fold their
     // insight into the message context, so the agent actually receives the file
@@ -9558,7 +9393,7 @@ const handleSaveStarter = async () => {
       dataContextParts.push(...dataRes.parts);
     }
 
-    const mergedContextParts = [...dataContextParts, ...activeContextParts];
+    const mergedContextParts = [...dataContextParts];
     const contextPrefix = mergedContextParts.length > 0
       ? `${mergedContextParts.join('\n\n')}\n\n---\n\n`
       : '';
@@ -12885,7 +12720,7 @@ const handleSnapshotDelete = useCallback(async (snapshotId, label) => {
                   <p className="jas-low-credits-banner-title">Welcome to Jaspen — here's what you get on the free plan</p>
                   <ul className="jas-free-tier-list">
                     <li>10 AI-powered analyses per day (5 per hour)</li>
-                    <li>300 Thinking Power credits per month · ~1–2 evaluations</li>
+                    <li><CreditsFigure value={freePlanCredits} /> Thinking Power credits per month · ~1–2 evaluations</li>
                     <li>Resets monthly on your signup anniversary</li>
                   </ul>
                   <p>
@@ -14679,20 +14514,6 @@ const handleSnapshotDelete = useCallback(async (snapshotId, label) => {
 
             {/* ── Dynamic content per pill (driven by header stage pills) ── */}
             <div className="jas-insights-body">
-
-              {activeContextSourceIds.has('jira_sync') && contextSourceMeta?.jira_sync?.portfolio && (() => {
-                const jira = contextSourceMeta.jira_sync;
-                const metrics = jira.portfolio || {};
-                return (
-                  <div className="jas-insights-tip" style={{ marginBottom: 12 }}>
-                    <p className="jas-insights-tip-title">Delivery capacity (from Jira)</p>
-                    <p className="jas-insights-tip-body">
-                      {metrics.project_count || 0} projects · {metrics.at_risk_projects || 0} at risk · {metrics.overdue_count || 0} overdue · {metrics.blocked_count || 0} blocked · {metrics.overloaded_assignee_count || 0} overloaded
-                    </p>
-                    <p className="jas-insights-tip-body">As of {jira.fetched_at ? new Date(jira.fetched_at).toLocaleString() : 'unknown'}{jira.stale ? ' · stale' : ''}</p>
-                  </div>
-                );
-              })()}
 
               {/* Discovery: What Jaspen knows checklist + improvement coaching */}
               {activePill === 'discovery' && sessionId && (

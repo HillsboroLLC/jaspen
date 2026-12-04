@@ -36,30 +36,32 @@ export const syncLogStatusLabel = (status) => LOG_STATUS_LABELS[status] || 'Sync
 
 export function syncOwnerLabel(binding) {
   const owner = binding?.sync_owner || {};
-  return owner.name || owner.email || 'the person who connected Jira';
+  const label = binding?.connector_id === 'smartsheet_sync' ? 'Smartsheet' : 'Jira';
+  return owner.name || owner.email || `the person who connected ${label}`;
 }
 
 export function syncWarningMessage(binding) {
   const owner = syncOwnerLabel(binding);
+  const label = binding?.connector_id === 'smartsheet_sync' ? 'Smartsheet' : 'Jira';
   const code = binding?.sync_warning_code || binding?.pause_reason;
   const missing = Number(binding?.config?.missing_issue_count || 0);
   if (code === 'links_missing' || binding?.status === 'links_missing') {
-    return `${missing} linked Jira issue${missing === 1 ? '' : 's'} no longer ${missing === 1 ? 'exists' : 'exist'} in ${binding?.external_container_id}.`;
+    return `${missing} linked ${label === 'Jira' ? 'Jira issue' : 'Smartsheet row'}${missing === 1 ? '' : 's'} no longer ${missing === 1 ? 'exists' : 'exist'} in ${binding?.external_container_id}.`;
   }
   if (code === 'authorization_expired' || binding?.status === 'reconnect_required') {
-    return `Jira needs to be reconnected by ${owner} before this plan can sync.`;
+    return `${label} needs to be reconnected by ${owner} before this plan can sync.`;
   }
   if (code === 'sync_owner_read_only') {
-    return 'Jira sync is paused because the person who connected it no longer has permission to make changes to this project.';
+    return `${label} sync is paused because the person who connected it no longer has permission to make changes to this project.`;
   }
   if (code === 'sync_owner_left_organization' || code === 'sync_owner_unavailable') {
-    return 'Sync is paused because the person who connected Jira no longer has access.';
+    return `Sync is paused because the person who connected ${label} no longer has access.`;
   }
   if (code === 'credential_disconnected') {
-    return `Jira was disconnected by ${owner}. Reconnect Jira before this plan can sync.`;
+    return `${label} was disconnected by ${owner}. Reconnect ${label} before this plan can sync.`;
   }
   if (code === 'sync_failed' || binding?.status === 'error') {
-    return `Jira sync needs attention. ${owner} can retry or reconnect Jira.`;
+    return `${label} sync needs attention. ${owner} can retry or reconnect ${label}.`;
   }
   return '';
 }
@@ -168,6 +170,9 @@ export default function PmSyncPanel({ threadId, planKey, taskCount = 0, compact 
   const [keyError, setKeyError] = useState('');
   const openedSync = useRef('');
   const summaryLog = lastSyncSummary(logs);
+  const providerLabel = binding?.connector_id === 'smartsheet_sync' || tool === 'smartsheet'
+    ? 'Smartsheet'
+    : 'Jira';
 
   const applySyncResult = useCallback(async (data) => {
     setBinding((current) => ({ ...(current || {}), ...(data?.result?.binding || data?.binding || {}) }));
@@ -177,7 +182,8 @@ export default function PmSyncPanel({ threadId, planKey, taskCount = 0, compact 
     if (changed > 0) {
       try {
         await onPlanUpdated?.({ result: data?.result || {}, data });
-        setSyncNotice(`Updated from Jira: ${changed} change${changed === 1 ? '' : 's'}`);
+        const label = data?.result?.binding?.connector_id === 'smartsheet_sync' ? 'Smartsheet' : 'Jira';
+        setSyncNotice(`Updated from ${label}: ${changed} change${changed === 1 ? '' : 's'}`);
       } catch (refreshError) {
         setError(String(refreshError?.message || refreshError || 'Jira changes were saved, but the plan could not refresh.'));
       }
@@ -235,26 +241,36 @@ export default function PmSyncPanel({ threadId, planKey, taskCount = 0, compact 
   };
 
   const chooseTool = async (nextTool) => {
-    if (nextTool !== 'jira') return;
+    if (!['jira', 'smartsheet'].includes(nextTool)) return;
     setTool(nextTool); setBusy(true); setError(''); setGuidance('');
     try {
       const [projectData, previewData] = await Promise.all([
-        Jaspen.listJiraProjects(), Jaspen.previewPmSync(threadId, planKey, true),
+        nextTool === 'smartsheet' ? Jaspen.listSmartsheetSheets() : Jaspen.listJiraProjects(),
+        Jaspen.previewPmSync(threadId, planKey, nextTool === 'jira'),
       ]);
-      setProjects(projectData?.projects || []);
+      const destinations = nextTool === 'smartsheet'
+        ? (projectData?.sheets || []).map((sheet) => ({ ...sheet, key: String(sheet?.key || sheet?.id || '') }))
+        : (projectData?.projects || []);
+      setProjects(destinations);
       setConnectionInfo(projectData?.connection || null);
-      setDestinationMode((projectData?.projects || []).length ? 'existing' : '');
-      if (!(projectData?.projects || []).length) setGuidance('No Jira projects were found. Choose Create new or use a different Jira account.');
+      setDestinationMode(destinations.length ? 'existing' : '');
+      if (!destinations.length) {
+        setGuidance(nextTool === 'smartsheet'
+          ? 'No Smartsheet sheets were found for this connection.'
+          : 'No Jira projects were found. Choose Create new or use a different Jira account.');
+      }
       setPreview(previewData?.preview || null);
     } catch (e) {
       const info = e?.data?.connection || null;
       setConnectionInfo(info);
-      if (isReconnectError(e)) {
+      if (nextTool === 'jira' && isReconnectError(e)) {
         openConnection(info, RECONNECT_MESSAGE);
-      } else if (!info?.has_api_token) {
+      } else if (nextTool === 'jira' && !info?.has_api_token) {
         openConnection(info, 'Connect Jira to choose or create a project for this execution plan.');
       } else {
-        setError(friendlyJiraError(e, 'Jira projects could not be loaded. Try again or use a different account.'));
+        setError(nextTool === 'smartsheet'
+          ? String(e?.data?.error || e?.message || 'Smartsheet sheets could not be loaded.')
+          : friendlyJiraError(e, 'Jira projects could not be loaded. Try again or use a different account.'));
       }
     } finally { setBusy(false); }
   };
@@ -332,9 +348,12 @@ export default function PmSyncPanel({ threadId, planKey, taskCount = 0, compact 
     setBusy(true); setError('');
     try {
       const data = await Jaspen.createPmSyncBinding({
-        thread_id: threadId, plan_key: planKey, connector_id: 'jira_sync',
+        thread_id: threadId, plan_key: planKey,
+        connector_id: tool === 'smartsheet' ? 'smartsheet_sync' : 'jira_sync',
         external_container_id: projectKey, mode, conflict_policy: policy,
-        config: { task_issue_type: issueType, group_under_epics: groupEpics },
+        config: tool === 'smartsheet'
+          ? { group_under_epics: false }
+          : { task_issue_type: issueType, group_under_epics: groupEpics },
       });
       setBinding(data?.binding || data?.result?.binding || null);
       if (data?.result?.errors?.length) setError(`${data.result.failed} item(s) need attention. Retry will continue without duplicates.`);
@@ -409,9 +428,11 @@ export default function PmSyncPanel({ threadId, planKey, taskCount = 0, compact 
   if (binding && !open) return <div style={{ display: 'inline-flex', alignItems: 'center', gap: 7, flexWrap: 'wrap', maxWidth: compact ? 560 : 'none' }}>
     <div style={{ display:'grid', gap:3 }}>
       <span style={{ ...buttonStyle, cursor: 'default', color: ['error', 'reconnect_required', 'paused', 'links_missing'].includes(binding.status) ? '#b91c1c' : COLOR.greenInk }}>
-        ● {bindingStatusLabel(binding.status)}{binding.last_success_at ? ` · ${new Date(binding.last_success_at).toLocaleString()}` : ''}
+        ● {binding.connector_id === 'smartsheet_sync'
+          ? `${binding.status === 'active' ? 'Synced with Smartsheet' : 'Smartsheet sync'}${binding.status === 'error' ? ' error' : ''}`
+          : bindingStatusLabel(binding.status)}{binding.last_success_at ? ` · ${new Date(binding.last_success_at).toLocaleString()}` : ''}
       </span>
-      <span style={{ color:COLOR.ink, fontSize:11.5 }}>Synced by {syncOwnerLabel(binding)} with their Jira account</span>
+      <span style={{ color:COLOR.ink, fontSize:11.5 }}>Synced by {syncOwnerLabel(binding)} with their {providerLabel} account</span>
       {syncWarningMessage(binding) && <span role="alert" style={{ color:'#b91c1c', fontSize:11.5 }}>{syncWarningMessage(binding)}</span>}
     </div>
     {!['links_missing', 'disconnected'].includes(binding.status) && <label style={{ ...buttonStyle, display:'inline-flex', gap:6, alignItems:'center' }}><input type="checkbox" checked={binding.mode === 'two_way'} onChange={(e) => toggleTwoWay(e.target.checked)} />Two-way sync</label>}
@@ -419,8 +440,8 @@ export default function PmSyncPanel({ threadId, planKey, taskCount = 0, compact 
     {binding.status === 'links_missing' && <button type="button" onClick={recreateMissing} disabled={busy} style={{ ...buttonStyle, background:COLOR.rose, borderColor:COLOR.rose, color:'#fff' }}>{busy ? 'Recreating…' : `Recreate in ${binding.external_container_id}`}</button>}
     {binding.status === 'links_missing' && <button type="button" onClick={unlinkPlan} disabled={busy} style={buttonStyle}>Unlink this plan</button>}
     {binding.status === 'paused' && binding.pause_reason !== 'credential_disconnected' && <button type="button" onClick={resumeSync} disabled={busy} style={buttonStyle}>Resume sync</button>}
-    {(binding.status === 'reconnect_required' || binding.pause_reason === 'credential_disconnected') && <button type="button" onClick={reconnectBinding} disabled={busy} style={buttonStyle}>Reconnect Jira</button>}
-    {binding.external_container_url && <a href={binding.external_container_url} target="_blank" rel="noreferrer" style={{ ...buttonStyle, textDecoration: 'none' }}>View in Jira</a>}
+    {(binding.status === 'reconnect_required' || binding.pause_reason === 'credential_disconnected') && binding.connector_id !== 'smartsheet_sync' && <button type="button" onClick={reconnectBinding} disabled={busy} style={buttonStyle}>Reconnect Jira</button>}
+    {binding.external_container_url && <a href={binding.external_container_url} target="_blank" rel="noreferrer" style={{ ...buttonStyle, textDecoration: 'none' }}>View in {providerLabel}</a>}
     {error && <span role="alert" style={{ color: '#b91c1c', fontSize: 11.5 }}>{error}</span>}
     {syncNotice && <span role="status" style={{ color: COLOR.greenInk, fontSize: 11.5 }}>{syncNotice}</span>}
     {summaryLog && <span style={{ color: COLOR.mute, fontSize: 11.5 }}>Last sync: {syncLogStatusLabel(summaryLog.status)} · {summaryLog.items_synced || 0} {summaryLog.items_synced === 1 ? 'change' : 'changes'}{(summaryLog.sync_metadata?.conflicts || []).length ? ` · ${summaryLog.sync_metadata.conflicts.length} need review` : ''}</span>}
@@ -440,14 +461,14 @@ export default function PmSyncPanel({ threadId, planKey, taskCount = 0, compact 
     }}>
       <div style={{ width: 620, maxWidth: '100%', maxHeight: '88vh', overflow: 'auto', background: '#fff', borderRadius: 14, padding: 24, boxShadow: '0 24px 70px rgba(22,31,59,.25)' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12 }}>
-          <div><h2 style={{ margin: 0, color: COLOR.navy, fontSize: 20 }}>Sync this execution plan</h2><p style={{ margin: '6px 0 18px', color: COLOR.ink, fontSize: 13 }}>{tool ? 'Connect this plan to a project.' : 'Choose where this plan should stay in sync.'}</p></div>
+          <div><h2 style={{ margin: 0, color: COLOR.navy, fontSize: 20 }}>Sync this execution plan</h2><p style={{ margin: '6px 0 18px', color: COLOR.ink, fontSize: 13 }}>{tool ? `Connect this plan to a ${tool === 'smartsheet' ? 'sheet' : 'project'}.` : 'Choose where this plan should stay in sync.'}</p></div>
           <button type="button" aria-label="Close" onClick={close} style={{ ...buttonStyle, width: 34, height: 34 }}>×</button>
         </div>
         {error && <div role="alert" style={{ padding: 10, borderRadius: 8, background: '#fff1f2', color: '#9f1239', fontSize: 12, marginBottom: 14 }}>{error}</div>}
         {guidance && <div role="status" style={{ padding: 10, borderRadius: 8, background: COLOR.line2, color: COLOR.navy2, fontSize: 12, marginBottom: 14 }}>{guidance}</div>}
         {!tool ? <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:10 }}>
           <Choice checked={false} onClick={() => chooseTool('jira')} title="Jira" detail="Connect an existing project or create a new one" />
-          <Choice checked={false} disabled title="Smartsheet" detail="Coming soon" />
+          <Choice checked={false} onClick={() => chooseTool('smartsheet')} title="Smartsheet" detail="Connect an existing sheet" />
         </div> : connect ? <div style={{ display: 'grid', gap: 10 }}>
           <strong style={{ color: COLOR.navy }}>Connect Jira</strong>
           <input aria-label="Jira site URL" style={inputStyle} placeholder="https://company.atlassian.net" value={connect.jira_base_url} onChange={(e) => setConnect({ ...connect, jira_base_url: e.target.value })} />
@@ -456,15 +477,15 @@ export default function PmSyncPanel({ threadId, planKey, taskCount = 0, compact 
           <div style={{ color:COLOR.ink, fontSize:12 }}>Create an Atlassian API token, then paste it here. <a href="https://id.atlassian.com/manage-profile/security/api-tokens" target="_blank" rel="noreferrer">Open Atlassian API tokens</a></div>
           <div style={{ display:'flex', gap:8 }}><button type="button" onClick={() => { setTool(''); setConnect(null); setError(''); }} style={buttonStyle}>Back</button><button type="button" onClick={testConnection} disabled={busy || !connect.jira_base_url || !connect.jira_email || !connect.jira_api_token} style={buttonStyle}>{busy ? 'Testing…' : 'Test connection'}</button><button type="button" onClick={saveConnection} disabled={busy || !connectionTested} style={{ ...buttonStyle, border:`1px solid ${connectionTested ? COLOR.rose : COLOR.line}`, background:connectionTested ? COLOR.rose : '#fff', color:connectionTested ? '#fff' : COLOR.mute }}>Save and continue</button></div>
         </div> : <div style={{ display: 'grid', gap: 16 }}>
-          {connectionInfo && <div style={{ background:COLOR.line2, borderRadius:8, padding:10, color:COLOR.navy2, fontSize:12 }}>
+          {tool === 'jira' && connectionInfo && <div style={{ background:COLOR.line2, borderRadius:8, padding:10, color:COLOR.navy2, fontSize:12 }}>
             Using Jira: {connectionInfo.base_url || 'saved site'} · {connectionInfo.email || 'saved email'} · <button type="button" onClick={() => openConnection(connectionInfo)} style={{ border:0, background:'transparent', color:COLOR.rose, fontWeight:700, cursor:'pointer', padding:0 }}>Use a different account</button>
           </div>}
           <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:8 }}>
-            <Choice checked={destinationMode === 'existing'} disabled={!projects.length} onClick={() => { setDestinationMode('existing'); setNewProject(null); void updatePreview(true); }} title="Choose existing" detail={projects.length ? `${projects.length} project${projects.length === 1 ? '' : 's'} available` : 'No projects available'} />
-            <Choice checked={destinationMode === 'create'} onClick={() => { setDestinationMode('create'); setProjectKey(''); setNewProject({ key:'', name:'' }); setKeyError(''); void updatePreview(false); }} title="Create new" detail="Create a Jira project for this plan" />
+            <Choice checked={destinationMode === 'existing'} disabled={!projects.length} onClick={() => { setDestinationMode('existing'); setNewProject(null); void updatePreview(true); }} title="Choose existing" detail={projects.length ? `${projects.length} ${tool === 'smartsheet' ? 'sheet' : 'project'}${projects.length === 1 ? '' : 's'} available` : `No ${tool === 'smartsheet' ? 'sheets' : 'projects'} available`} />
+            <Choice checked={destinationMode === 'create'} disabled={tool !== 'jira'} onClick={() => { setDestinationMode('create'); setProjectKey(''); setNewProject({ key:'', name:'' }); setKeyError(''); void updatePreview(false); }} title="Create new" detail={tool === 'jira' ? 'Create a Jira project for this plan' : 'Create sheets in Smartsheet first'} />
           </div>
-          {destinationMode === 'existing' && projects.length > 0 && <label style={{ display: 'grid', gap: 5, fontSize: 12, color: COLOR.navy, fontWeight: 650 }}>Destination project
-            <select aria-label="Destination project" value={projectKey} onChange={(e) => setProjectKey(e.target.value)} style={{ padding: 9, border: `1px solid ${COLOR.line}`, borderRadius: 8 }}><option value="">Choose a Jira project…</option>{projects.map((p) => <option key={p.key} value={p.key}>{p.key} · {p.name}</option>)}</select>
+          {destinationMode === 'existing' && projects.length > 0 && <label style={{ display: 'grid', gap: 5, fontSize: 12, color: COLOR.navy, fontWeight: 650 }}>Destination {tool === 'smartsheet' ? 'sheet' : 'project'}
+            <select aria-label={`Destination ${tool === 'smartsheet' ? 'sheet' : 'project'}`} value={projectKey} onChange={(e) => setProjectKey(e.target.value)} style={{ padding: 9, border: `1px solid ${COLOR.line}`, borderRadius: 8 }}><option value="">Choose a {providerLabel} {tool === 'smartsheet' ? 'sheet' : 'project'}…</option>{projects.map((p) => <option key={p.key} value={p.key}>{tool === 'smartsheet' ? p.name : `${p.key} · ${p.name}`}</option>)}</select>
           </label>}
           {destinationMode === 'create' && newProject && <div style={{ display:'grid', gap:8 }}>
             <label style={{ display:'grid', gap:5, fontSize:12, color:COLOR.navy, fontWeight:650 }}>Project name<input style={inputStyle} aria-label="Project name" placeholder="Jaspen Production Test" value={newProject.name} onChange={(e) => { const name=e.target.value; setNewProject({ ...newProject, name, key:suggestedProjectKey(name) }); setKeyError(''); }} /></label>
@@ -472,18 +493,18 @@ export default function PmSyncPanel({ threadId, planKey, taskCount = 0, compact 
             <div style={{ color:keyError ? '#9f1239' : COLOR.mute, fontSize:11.5 }}>{keyError || 'Short code used in issue IDs, e.g. JPT-12'}</div>
             <button type="button" onClick={createProject} disabled={busy || !newProject.key || !newProject.name || Boolean(keyError)} style={buttonStyle}>Create project</button>
           </div>}
-          <div style={{ display: 'flex', gap: 14 }}>
+          {tool === 'jira' && <div style={{ display: 'flex', gap: 14 }}>
             <label style={{ flex: 1, display: 'grid', gap: 5, fontSize: 12, color: COLOR.navy, fontWeight: 650 }}>Issue type<select aria-label="Task issue type" value={issueType} onChange={(e) => setIssueType(e.target.value)} style={{ padding: 9, border: `1px solid ${COLOR.line}`, borderRadius: 8 }}><option>Task</option><option>Story</option></select></label>
             <label style={{ flex: 1, display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: COLOR.navy }}><input type="checkbox" checked={groupEpics} onChange={(e) => updatePreview(e.target.checked)} /> Group tasks under epics</label>
-          </div>
+          </div>}
           <label style={{ display:'flex', alignItems:'center', gap:8, color:COLOR.navy, fontSize:12, fontWeight:650 }}><input type="checkbox" checked={mode === 'two_way'} onChange={(e) => setMode(e.target.checked ? 'two_way' : 'push_only')} />Two-way sync <span style={{ color:COLOR.mute, fontWeight:400 }}>(on by default; off is push only)</span></label>
-          <details><summary style={{ color:COLOR.navy, fontSize:12, fontWeight:700, cursor:'pointer' }}>Advanced conflict handling</summary><div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginTop:8 }}>{POLICIES.map(([value, label]) => <Choice key={value} checked={policy === value} onClick={() => setPolicy(value)} title={label} />)}</div></details>
+          <details><summary style={{ color:COLOR.navy, fontSize:12, fontWeight:700, cursor:'pointer' }}>Advanced conflict handling</summary><div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginTop:8 }}>{POLICIES.map(([value, label]) => <Choice key={value} checked={policy === value} onClick={() => setPolicy(value)} title={tool === 'smartsheet' ? label.replace('Jira', 'Smartsheet') : label} />)}</div></details>
           {preview && <div style={{ background: COLOR.line2, borderRadius: 9, padding: 12, color: COLOR.navy2, fontSize: 12.5 }}>
             <div>{preview.structure || `Creates ${preview.issues} tasks.`}{selectedProject ? ` Destination: ${selectedProject.key}.` : ''}</div>
-            {preview.tasks_without_start_date > 0 && <div style={{ marginTop:6 }}>{preview.tasks_without_start_date} task{preview.tasks_without_start_date === 1 ? '' : 's'} {preview.tasks_without_start_date === 1 ? 'has' : 'have'} no start date and won't appear on Jira's timeline.</div>}
-            {preview.unmapped_owners > 0 && <div style={{ marginTop:6 }}>{preview.unmapped_owners} owner{preview.unmapped_owners === 1 ? '' : 's'} will be left unassigned.</div>}
+            {tool === 'jira' && preview.tasks_without_start_date > 0 && <div style={{ marginTop:6 }}>{preview.tasks_without_start_date} task{preview.tasks_without_start_date === 1 ? '' : 's'} {preview.tasks_without_start_date === 1 ? 'has' : 'have'} no start date and won't appear on Jira's timeline.</div>}
+            {tool === 'jira' && preview.unmapped_owners > 0 && <div style={{ marginTop:6 }}>{preview.unmapped_owners} owner{preview.unmapped_owners === 1 ? '' : 's'} will be left unassigned.</div>}
           </div>}
-          <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}><button type="button" onClick={() => { setTool(''); setError(''); }} style={buttonStyle}>Back</button><div style={{ display:'flex', gap:8 }}><button type="button" onClick={close} style={buttonStyle}>Cancel</button><button type="button" onClick={send} disabled={busy || !projectKey} style={{ ...buttonStyle, border:`1px solid ${COLOR.rose}`, background: COLOR.rose, color: '#fff' }}>{busy ? 'Linking…' : 'Link project'}</button></div></div>
+          <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}><button type="button" onClick={() => { setTool(''); setError(''); }} style={buttonStyle}>Back</button><div style={{ display:'flex', gap:8 }}><button type="button" onClick={close} style={buttonStyle}>Cancel</button><button type="button" onClick={send} disabled={busy || !projectKey} style={{ ...buttonStyle, border:`1px solid ${COLOR.rose}`, background: COLOR.rose, color: '#fff' }}>{busy ? 'Linking…' : `Link ${tool === 'smartsheet' ? 'sheet' : 'project'}`}</button></div></div>
         </div>}
       </div>
     </div>}

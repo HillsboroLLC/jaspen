@@ -8,6 +8,8 @@ import {
   THINKING_POWER_PROJECT_ESTIMATES,
   THINKING_POWER_VARIABILITY_NOTE,
 } from '../../shared/billing/thinkingPowerEstimates';
+import { useFreePlanCredits } from '../../shared/billing/freePlanCredits';
+import CreditsFigure from '../../shared/billing/CreditsFigure';
 import './PricingVariantB.css';
 
 const analytics = createAnalytics('homepage_pricing');
@@ -19,7 +21,7 @@ const PLANS = [
     monthly: 0,
     annual: 0,
     seats: '1 seat',
-    allowance: '500 credits/month',
+    allowance: null, // the Free allowance comes from the billing catalog (useFreePlanCredits)
     projectEstimate: THINKING_POWER_PROJECT_ESTIMATES.free,
     tagline: 'Run a confidence check on something you are weighing.',
     cta: 'Sign up',
@@ -84,7 +86,7 @@ const FEATURES = [
   {
     category: 'Credits & capacity',
     rows: [
-      { label: 'Monthly credits',            sub: 'Resets each billing cycle',         free: '500',     starter: '1,000',   essential: '7,000',  team: '29,000',      business: '80,000'    },
+      { label: 'Monthly credits',            sub: 'Resets each billing cycle',         free: null,      starter: '1,000',   essential: '7,000',  team: '29,000',      business: '80,000'    },
       { label: 'Approximate project evaluations', sub: 'Varies with each evaluation',  free: THINKING_POWER_PROJECT_ESTIMATES.free, starter: THINKING_POWER_PROJECT_ESTIMATES.starter, essential: THINKING_POWER_PROJECT_ESTIMATES.essential, team: THINKING_POWER_PROJECT_ESTIMATES.team, business: THINKING_POWER_PROJECT_ESTIMATES.business },
       { label: 'Credits shared across team', sub: 'Pool drawn from one balance',        free: false,     starter: false,     essential: false,    team: true,          business: true        },
       { label: 'Buy additional credits',     sub: 'Top up any time mid-cycle',          free: true,      starter: true,      essential: true,     team: true,          business: true        },
@@ -226,8 +228,14 @@ export default function PricingVariantB({ onOpenModal }) {
   const [activeAudience, setActiveAudience] = useState('individuals');
   const isBusinessAudience = activeAudience === 'business';
   const isAdvisoryAudience = activeAudience === 'advisory';
-  const individualPlans = PLANS.filter(plan => plan.key !== 'business');
-  const visiblePlans = isBusinessAudience ? PLANS.filter(plan => plan.key === 'business') : individualPlans;
+  const freeCredits = <CreditsFigure value={useFreePlanCredits()} />;
+  const plans = PLANS.map(plan => (plan.key === 'free' ? { ...plan, allowance: <>{freeCredits} credits/month</> } : plan));
+  const features = FEATURES.map(section => ({
+    ...section,
+    rows: section.rows.map(row => (row.label === 'Monthly credits' ? { ...row, free: freeCredits } : row)),
+  }));
+  const individualPlans = plans.filter(plan => plan.key !== 'business');
+  const visiblePlans = isBusinessAudience ? plans.filter(plan => plan.key === 'business') : individualPlans;
 
   const selectAudience = (audience) => {
     setActiveAudience(audience);
@@ -560,7 +568,7 @@ export default function PricingVariantB({ onOpenModal }) {
                 </tr>
               </thead>
               <tbody>
-                {FEATURES.map(section => (
+                {features.map(section => (
                   <React.Fragment key={section.category}>
                     <tr className="pvb-category-row">
                       <td colSpan={individualPlans.length + 1}>{section.category}</td>

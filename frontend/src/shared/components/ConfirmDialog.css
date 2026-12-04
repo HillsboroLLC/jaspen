@@ -66,44 +66,4 @@
   margin: 0;
 }
 
-.jas-confirm-btn {
-  border: 1px solid transparent;
-  border-radius: 9px;
-  min-height: 36px;
-  padding: 0 14px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.jas-confirm-btn:disabled {
-  opacity: 0.65;
-  cursor: not-allowed;
-}
-
-.jas-confirm-btn-cancel {
-  background: transparent;
-  border: 0;
-  border-radius: 0;
-  min-height: auto;
-  padding: 0;
-  color: var(--color-text-primary, #161f3b);
-  font-weight: 600;
-  text-decoration: none;
-}
-
-.jas-confirm-btn-cancel:hover,
-.jas-confirm-btn-cancel:focus-visible {
-  text-decoration: underline;
-}
-
-.jas-confirm-btn-primary {
-  background: var(--color-brand-navy, #161f3b);
-  color: var(--color-text-inverse, #ffffff);
-}
-
-.jas-confirm-btn-danger {
-  background: var(--color-brand-magenta, #a0036c);
-  color: var(--color-text-inverse, #ffffff);
-  min-height: 44px;
-  padding: 0 22px;
-}
+/* Action buttons are the shared Button (shared/ui/Button). */

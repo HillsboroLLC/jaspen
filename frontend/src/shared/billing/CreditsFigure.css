@@ -1,0 +1,8 @@
+.credits-figure--pending {
+  display: inline-block;
+  width: 2.2em;
+  height: 0.85em;
+  vertical-align: baseline;
+  border-radius: 4px;
+  background: #E4E6EE;
+}
