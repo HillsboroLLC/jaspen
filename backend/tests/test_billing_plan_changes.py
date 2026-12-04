@@ -73,7 +73,7 @@ MIGRATIONS_DIR = str(Path(__file__).resolve().parents[1] / "migrations")
 
 def _assert_phase7_model_schema(engine):
     script = ScriptDirectory(MIGRATIONS_DIR)
-    assert script.get_heads() == ["a9c1e3b5d7f2"]  # Cache usage follows I3; I3 follows I2; I2 follows I1; I1 follows BI-1; BI-1 extends the Phase 17 guard, which extends Phase 14 without changing Phase 7.
+    assert script.get_heads() == ["c4e6a8b0d2f5"]  # Free adjustment follows cache usage; Cache usage follows I3; I3 follows I2; I2 follows I1; I1 follows BI-1; BI-1 extends the Phase 17 guard, which extends Phase 14 without changing Phase 7.
     assert script.get_revision("a7d9e2f4b6c8").down_revision == "f5c8d3e0b2a1"
     inspector = sa.inspect(engine)
     for model in (ScheduledPlanChange, PlanChangeEvent, UpgradeCreditAllocation):

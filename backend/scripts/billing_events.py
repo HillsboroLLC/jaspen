@@ -10,6 +10,9 @@ Output is canonical JSON on stdout.
   define-free-allowance  record a new staging version of the Free definition with another
                        monthly allowance; open Free entitlements keep their own version
                        (credit_funding family)
+  adjust-free-allowance  move one existing Free organization onto the Free version in force now,
+                       within its current period: the period keeps its lot and gains the
+                       difference, later periods use the new allowance (credit_funding family)
   allocate-free        D4: open each modern organization's current monthly Free lot
                        from its account anchor (credit_funding family)
   allocate-annual      open the current monthly release of each modern paid annual
@@ -49,6 +52,12 @@ def _parser():
     allowance.add_argument("--approver-user-id", required=True, help="the approving user (staging admin)")
     allowance.add_argument("--approval-reference", required=True, help="where the decision is recorded")
     allowance.add_argument("--confirm-write", action="store_true")
+    adjust = commands.add_parser("adjust-free-allowance",
+                                 help="apply the Free allowance in force to one existing Free organization")
+    adjust.add_argument("--organization-id", required=True, help="the one organization to adjust")
+    adjust.add_argument("--approver-user-id", required=True, help="the approving user (staging admin)")
+    adjust.add_argument("--approval-reference", required=True, help="where the decision is recorded")
+    adjust.add_argument("--confirm-write", action="store_true")
     free = commands.add_parser("allocate-free", help="open each modern organization's monthly Free lot")
     free.add_argument("--organization-id", help="only this organization")
     free.add_argument("--confirm-write", action="store_true")
@@ -113,6 +122,13 @@ def run(argv=None, *, app=None):
                 session.commit()
                 _emit({"definition": {"key": funding.plan_definition_key("free"), "version": version,
                                       "state": state, "credits": args.credits}})
+            elif args.command == "adjust-free-allowance":
+                context = bc.modern_context(session, family=funding.FAMILY, organization_id=args.organization_id)
+                result = funding.adjust_free_allowance(
+                    session, context, approver_user_id=args.approver_user_id,
+                    approval_reference=args.approval_reference)
+                session.commit()
+                _emit({"adjustment": result.__dict__})
             elif args.command in ("allocate-free", "allocate-annual"):
                 funding.require_family()
                 contexts = funding.modern_contexts(session)

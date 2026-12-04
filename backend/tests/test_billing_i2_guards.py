@@ -18,7 +18,7 @@ from tests.test_billing_financial_effects import (
 
 PG = pytest.mark.skipif(not os.environ.get("TEST_DATABASE_URL"), reason="local disposable PostgreSQL is not configured")
 HEAD = "e7b9d1f3a5c6"
-HEADS = {HEAD, "d7e9b1c3a5f8", "a9c1e3b5d7f2"}  # I3 follows I2 at integration
+HEADS = {HEAD, "d7e9b1c3a5f8", "a9c1e3b5d7f2", "c4e6a8b0d2f5"}  # I3 follows I2 at integration
 
 
 def _engine():

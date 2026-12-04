@@ -2868,6 +2868,7 @@ from .models_billing_phase7 import (  # noqa: E402,F401
     ScheduledPlanChange,
     UpgradeCreditAllocation,
 )
+from .models_billing_free_allowance import FreeAllowanceAdjustment  # noqa: E402,F401
 from .models_billing_phase8 import (  # noqa: E402,F401
     SeatChange,
     SeatChangeEvent,

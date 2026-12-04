@@ -68,6 +68,7 @@ from .models_billing_phase4 import (
 )
 from .models_billing_phase5 import FinancialCase
 from .models_billing_phase7 import ScheduledPlanChange, UpgradeCreditAllocation
+from .models_billing_free_allowance import FreeAllowanceAdjustment
 from .models_billing_phase12 import AIBillingOperation, AICapacityDecision
 from .models_billing_phase14 import BillingMigrationOpening
 
@@ -301,12 +302,19 @@ def _current_period(session, account_id, instance, subscription, at):
 
     A Phase 7 paid upgrade supersedes the entitlement mid-period but keeps the
     subscription's period, so a subscription-backed plan is matched by
-    subscription, not by the (new) entitlement instance.
+    subscription, not by the (new) entitlement instance. A Free allowance
+    adjustment does the same for a Free account, so a Free plan is matched by
+    the account's Free period, which is unique per period start (its Phase 6
+    allocation key is account-scoped).
     """
     if instance is None:
         return None
-    owner = CreditPeriod.subscription_id == subscription.id if subscription is not None \
-        else CreditPeriod.entitlement_instance_id == instance.id
+    if subscription is not None:
+        owner = CreditPeriod.subscription_id == subscription.id
+    elif instance.source_type == "free":
+        owner = CreditPeriod.kind == "free"
+    else:
+        owner = CreditPeriod.entitlement_instance_id == instance.id
     periods = session.execute(
         select(CreditPeriod).where(
             CreditPeriod.billing_account_id == account_id,
@@ -322,8 +330,15 @@ def _current_period(session, account_id, instance, subscription, at):
 
 
 def _period_lot_ids(session, period):
-    """The period's own allocation lot plus Phase 7 upgrade lots funded for the same period."""
+    """The period's own allocation lot plus upgrade or Free adjustment lots funded for the same period."""
     lot_ids = {period.funded_lot_id} if period.funded_lot_id else set()
+    if period.kind == "free":
+        lot_ids.update(session.execute(
+            select(FreeAllowanceAdjustment.funded_lot_id).where(
+                FreeAllowanceAdjustment.credit_period_id == period.id,
+                FreeAllowanceAdjustment.funded_lot_id.is_not(None),
+            )
+        ).scalars().all())
     if period.subscription_id is not None:
         lot_ids.update(session.execute(
             select(UpgradeCreditAllocation.funded_lot_id).where(

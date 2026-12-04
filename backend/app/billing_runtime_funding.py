@@ -18,6 +18,12 @@ contracts keep their own Phase 11 keys.
 organization lot per calendar month from the billing account anchor, using the approved
 ``plan.free`` definition's quantity. There is no personal Free credit.
 
+**Free allowance adjustment.** A later Free version never reaches an open Free entitlement by itself.
+``adjust_free_allowance`` is the explicit, approved command that moves one existing Free account onto the
+Free version in force: its Free entitlement is superseded by one on the new version, the current period
+keeps its funded lot and gains one difference lot for the rest of the period (evidence row
+``free_allowance_adjustments``), and later periods are funded at the new amount.
+
 **Communications.** No customer template, channel or locale is approved, and wording
 needs Lydia's approval before production. Phase 5.4 still requires an obligation, so a
 staging-only placeholder (channel ``none``, version ``unapproved-v0``) is recorded. It is
@@ -36,12 +42,22 @@ from .billing_allocations import (
     RecurringAllocationRetryError,
     _claim_registry,
     _complete_registry_if_claimed,
+    _record_event,
     allocate_recurring_credits,
 )
 from .billing_cutover import _database_now, cutover_config
 from .billing_entitlements import append_entitlement_transition, monthly_period_bounds
-from .billing_ledger import lock_billing_account
-from .models import BillingAccount, EntitlementDefinition, EntitlementInstance
+from .billing_ledger import append_entry, lock_billing_account
+from .models import (
+    BillingAccount,
+    CreditLedgerEntry,
+    CreditLot,
+    CreditPeriod,
+    EntitlementDefinition,
+    EntitlementInstance,
+    IdempotencyRegistry,
+)
+from .models_billing_free_allowance import FreeAllowanceAdjustment
 from .models_billing_identity import BillingModelAssignment
 
 
@@ -415,8 +431,15 @@ def allocate_free(session, context):
     instance = next((i for i in plan_instances if i.source_type == "free"), None)
     if instance is not None:
         # An open Free entitlement keeps the definition it was opened with: a later Free version
-        # applies to entitlements opened after it, never retroactively.
+        # applies to entitlements opened after it, never retroactively, unless an approved
+        # adjustment (``adjust_free_allowance``) moved this account onto it.
         definition = session.get(EntitlementDefinition, instance.entitlement_definition_id)
+        covered = _free_period(session, account.id, index)
+        if covered is not None and covered.entitlement_instance_id != instance.id:
+            # This period was funded under the Free entitlement the current one superseded, and the
+            # adjustment funded the difference; the account-scoped period is never funded twice.
+            return FreeAllocation(outcome="duplicate",
+                                  credit_amount=int(definition.funding_policy_json["credit_amount"]), **base)
     else:
         definition = current_definition(session, plan_definition_key("free"), period_start)
         if definition is None:
@@ -452,6 +475,205 @@ def allocate_free(session, context):
         raise FundingRuntimeError(str(exc)) from exc
     return FreeAllocation(outcome=state, credit_amount=int(definition.funding_policy_json["credit_amount"]),
                           **base)
+
+
+# ---------------------------------------------------------------------------
+# Free allowance adjustment (an approved later Free version, applied within the period)
+# ---------------------------------------------------------------------------
+
+ADJUSTMENT_NAMESPACE = "free_allowance_adjustment"
+ADJUSTMENT_EVENT = "free_allowance_adjusted"
+ADJUSTMENT_REASON = "free_allowance_adjustment"
+
+
+@dataclass(frozen=True)
+class FreeAllowanceAdjustmentResult:
+    organization_id: str
+    billing_account_id: str
+    outcome: str  # inserted | duplicate | already_current
+    period_index: int | None = None
+    adjustment_id: str | None = None
+    prior_period_amount: int | None = None  # what the current period held before
+    credit_amount: int | None = None  # the monthly allowance now
+    difference_amount: int | None = None  # funded for the rest of the current period
+
+
+def _free_period(session, account_id, period_index):
+    """The account's Free credit period with this index, if one was opened (one per period start)."""
+    periods = session.execute(select(CreditPeriod).where(
+        CreditPeriod.billing_account_id == account_id, CreditPeriod.kind == "free",
+        CreditPeriod.period_index == period_index,
+    )).scalars().all()
+    if len(periods) > 1:
+        raise FundingRuntimeError("more than one Free credit period exists for this period")
+    return periods[0] if periods else None
+
+
+def _period_allocated(session, period):
+    """What the Free period holds now: its funded lot plus earlier adjustment lots."""
+    funded = session.get(CreditLot, period.funded_lot_id) if period.funded_lot_id else None
+    adjusted = sum(int(amount) for amount in session.execute(
+        select(FreeAllowanceAdjustment.credit_amount).where(FreeAllowanceAdjustment.credit_period_id == period.id)
+    ).scalars())
+    return (int(funded.original_amount) if funded is not None else 0) + adjusted
+
+
+def _adjustment_result(session, base, registry):
+    adjustment = session.execute(select(FreeAllowanceAdjustment).where(
+        FreeAllowanceAdjustment.idempotency_registry_id == registry.id)).scalar_one_or_none()
+    if registry.state != "completed" or adjustment is None:
+        raise FundingRetryError("the Free allowance adjustment is already in progress")
+    return FreeAllowanceAdjustmentResult(
+        outcome="duplicate", adjustment_id=adjustment.id, prior_period_amount=int(adjustment.prior_period_amount),
+        credit_amount=int(adjustment.new_period_amount), difference_amount=int(adjustment.credit_amount), **base)
+
+
+def adjust_free_allowance(session, context, *, approver_user_id, approval_reference):
+    """Move one existing Free account onto the Free version in force, within its current period.
+
+    An explicit administrative command: nothing calls it when a Free version is recorded, so every other
+    account keeps its own version (``define_free_allowance``). For this account:
+
+    * its current monthly period is opened first if it is not yet (``allocate_free``), so the period, its
+      funded lot and its renewal date stay exactly as they are;
+    * its active Free entitlement expires and a new one on the current Free version supersedes it from now;
+    * the period gains one lot for the difference between the new allowance and what the period already
+      holds, expiring with the period; nothing is taken away and no used credit changes;
+    * later periods are funded at the new allowance by ``allocate_free`` as usual.
+
+    Only an increase is applied. It is idempotent per account and Free version: a retry, or a concurrent
+    request (serialized by the billing account lock and the idempotency claim), returns ``duplicate`` with
+    the recorded result. The caller commits.
+    """
+    from .models import User
+
+    _refuse_production()
+    require_family()
+    if context is None:
+        raise FundingRuntimeError("the organization is not on the modern billing model")
+    approver = session.get(User, str(approver_user_id or ""))
+    if approver is None:
+        raise FundingRuntimeError("the approver user does not exist")
+    reference = str(approval_reference or "").strip()
+    if not reference:
+        raise FundingRuntimeError("an approval reference is required")
+    if len(reference) > 255:
+        raise FundingRuntimeError("the approval reference is longer than 255 characters")
+
+    opened = allocate_free(session, context)
+    if opened.outcome == "paid_plan_active":
+        raise FundingRuntimeError("the account has a paid plan; a Free allowance applies only to Free accounts")
+    if opened.outcome in ("no_definition", "not_yet_effective"):
+        raise FundingRuntimeError("no Free definition is in force")
+
+    account = lock_billing_account(session, context.billing_account_id)
+    at = _database_now(session)
+    index = period_index_at(account.account_anchor_at, at)
+    period_start, period_end = monthly_period_bounds(_utc(account.account_anchor_at), index)
+    base = dict(organization_id=context.organization_id, billing_account_id=account.id, period_index=index)
+    target = current_definition(session, plan_definition_key("free"), at)
+    if target is None:
+        raise FundingRuntimeError("no Free definition is in force")
+    new_amount = int(target.funding_policy_json["credit_amount"])
+    key = f"free-allowance:{account.id}:{target.id}"
+
+    registry = session.execute(select(IdempotencyRegistry).where(
+        IdempotencyRegistry.namespace == ADJUSTMENT_NAMESPACE, IdempotencyRegistry.key == key,
+    ).with_for_update()).scalar_one_or_none()
+    if registry is not None:
+        return _adjustment_result(session, base, registry)
+
+    prior = active_free_instance(session, account.id)
+    if prior is None:
+        raise FundingRuntimeError("the account has no active Free entitlement")
+    if prior.entitlement_definition_id == target.id:
+        return FreeAllowanceAdjustmentResult(outcome="already_current", credit_amount=new_amount, **base)
+    prior_definition = session.get(EntitlementDefinition, prior.entitlement_definition_id)
+    if new_amount <= int(prior_definition.funding_policy_json["credit_amount"]):
+        raise FundingRuntimeError(
+            "only a larger Free allowance can be applied within the current period")
+    period = _free_period(session, account.id, index)
+    if period is None or period.state != "funded" or _utc(period.starts_at) != period_start:
+        raise FundingRuntimeError("the current Free period is not funded")
+    allocated = _period_allocated(session, period)
+    difference = max(0, new_amount - allocated)
+
+    adjustment_id = str(uuid.uuid4())
+    fingerprint = _fingerprint({
+        "billing_account_id": account.id, "prior_entitlement_instance_id": prior.id,
+        "target_entitlement_definition_id": target.id, "credit_period_id": period.id,
+        "prior_period_amount": allocated, "new_period_amount": new_amount, "credit_amount": difference,
+        "approved_by_user_id": approver.id, "approval_evidence_reference": reference,
+    })
+    try:
+        registry, inserted = _claim_registry(session, ADJUSTMENT_NAMESPACE, key, fingerprint, at)
+    except RecurringAllocationRetryError as exc:
+        raise FundingRetryError(str(exc)) from exc
+    except RecurringAllocationError as exc:
+        raise FundingRuntimeError(str(exc)) from exc
+    if not inserted:
+        return _adjustment_result(session, base, registry)
+
+    try:
+        event, _messages, event_state = _record_event(session, event={
+            "billing_account_id": account.id,
+            "event_key": f"{ADJUSTMENT_EVENT}:{adjustment_id}",
+            "event_type": ADJUSTMENT_EVENT,
+            "aggregate_type": "free_allowance_adjustment",
+            "aggregate_id": adjustment_id,
+            "occurred_at": at,
+            "reference_ids": [adjustment_id, period.id, prior.id, target.id],
+        }, delivery_obligations=placeholder_obligations(ADJUSTMENT_EVENT))
+    except RecurringAllocationError as exc:
+        raise FundingRuntimeError(str(exc)) from exc
+    if event_state != "inserted":
+        raise FundingRuntimeError("a new Free allowance adjustment reused an existing domain event")
+
+    transition_instance(session, prior, "expired", "free_allowance_replaced", at, adjustment_id)
+    successor = EntitlementInstance(
+        id=str(uuid.uuid4()), billing_account_id=account.id, entitlement_definition_id=target.id,
+        subscription_id=None, state="proposed", starts_at=at, ends_at=None, source_type="free",
+        source_id=f"free-adjustment:{adjustment_id}", approval_evidence_reference=reference,
+        supersedes_instance_id=prior.id,
+    )
+    session.add(successor)
+    session.flush()
+    transition_instance(session, successor, "scheduled", "free_allowance_adjustment_approved", at, adjustment_id)
+    transition_instance(session, successor, "active", "free_allowance_adjustment_activated", at, adjustment_id)
+
+    lot_id = str(uuid.uuid4()) if difference else None
+    entry_id = str(uuid.uuid4()) if difference else None
+    adjustment = FreeAllowanceAdjustment(
+        id=adjustment_id, billing_account_id=account.id, credit_period_id=period.id,
+        prior_entitlement_instance_id=prior.id, target_entitlement_instance_id=successor.id,
+        idempotency_registry_id=registry.id, domain_event_id=event.id, funded_lot_id=lot_id,
+        grant_entry_id=entry_id, approved_by_user_id=approver.id, approval_evidence_reference=reference,
+        allocation_key=key, request_fingerprint=fingerprint, prior_period_amount=allocated,
+        new_period_amount=new_amount, period_starts_at=period_start, period_ends_at=period_end,
+        applied_at=at, credit_amount=difference,
+    )
+    session.add(adjustment)
+    session.flush()
+    if difference:
+        evidence = {"free_allowance_adjustment_id": adjustment_id, "credit_period_id": period.id,
+                    "approval_evidence_reference": reference}
+        session.add(CreditLot(
+            id=lot_id, billing_account_id=account.id, source_type="free_recurring", source_id=adjustment_id,
+            original_amount=difference, available_at=at, expires_at=period_end, origin_evidence_json=evidence,
+        ))
+        session.flush()
+        append_entry(session, CreditLedgerEntry(
+            id=entry_id, billing_account_id=account.id, lot_id=lot_id, entry_type="grant",
+            available_delta=difference, held_delta=0, idempotency_registry_id=registry.id,
+            effective_at=at, actor_type="user", actor_id=approver.id,
+            reason_code=ADJUSTMENT_REASON, evidence_json=evidence,
+        ))
+    _complete_registry_if_claimed(session, registry, completed_at=at,
+                                  result_type="free_allowance_adjustment", result_id=adjustment_id)
+    session.flush()
+    return FreeAllowanceAdjustmentResult(
+        outcome="inserted", adjustment_id=adjustment_id, prior_period_amount=allocated,
+        credit_amount=new_amount, difference_amount=difference, **base)
 
 
 def modern_contexts(session):

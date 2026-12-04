@@ -204,6 +204,7 @@ SHADOW_CENSUS_TABLES = tuple(dict.fromkeys(PHASE15_CENSUS_TABLES + (
     "credit_reservations", "ai_billing_operations", "ai_capacity_decisions", "ai_provider_call_usage",
     "ai_absorbed_usage", "ai_operation_checkpoints", "credit_periods", "entitlement_definitions",
     "entitlement_events", "recurring_credit_allocations", "scheduled_plan_changes", "upgrade_credit_allocations",
+    "free_allowance_adjustments",
     "seat_commitments", "seat_changes", "financial_lines", "financial_cases", "financial_case_events",
     "financial_case_event_ledger_entries", "credit_purchase_fundings", "financial_case_credit_effects",
     "credit_offer_redemptions", "credit_offer_fundings", "enterprise_contracts", "external_event_inbox",

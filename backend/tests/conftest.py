@@ -10,6 +10,7 @@ from werkzeug.security import generate_password_hash
 
 from app import connector_store
 from app import create_app, db as _db
+from app.models_billing_free_allowance import FreeAllowanceAdjustment
 from app.models_billing_phase12 import (
     AIAbsorbedUsage,
     AIBillingOperation,
@@ -392,6 +393,7 @@ def db(app):
             SeatCommitment,
             SeatCommitmentFence,
             PlanChangeEvent,
+            FreeAllowanceAdjustment,
             UpgradeCreditAllocation,
             ScheduledPlanChange,
             RecurringCreditAllocation,

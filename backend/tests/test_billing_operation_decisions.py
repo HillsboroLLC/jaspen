@@ -586,7 +586,7 @@ def test_revision_extends_phase17_and_is_the_single_head():
     from alembic.script import ScriptDirectory
     from tests.test_billing_migration import MIGRATIONS_DIR
     script = ScriptDirectory(str(MIGRATIONS_DIR))
-    assert script.get_heads() == ["a9c1e3b5d7f2"]  # Cache usage follows I3; I3 follows I2; I2 follows I1; I1 follows BI-1
+    assert script.get_heads() == ["c4e6a8b0d2f5"]  # Free adjustment follows cache usage; Cache usage follows I3; I3 follows I2; I2 follows I1; I1 follows BI-1
     assert script.get_revision(REVISION).down_revision == "f3a5c7e9b1d2"
 
 
