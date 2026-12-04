@@ -181,3 +181,84 @@ def test_the_command_line_needs_confirmation_and_the_family(db, app, capsys, mon
     code, out = _cli(app, ["allocate-free", "--confirm-write"], capsys)
     assert code == 0
     assert [(o["organization_id"], o["outcome"]) for o in out["organizations"]] == [(org.id, "inserted")]
+
+
+# ---------------------------------------------------------------------------
+# A later Free allowance (Dec 3 2026: 500 credits for new staging Free accounts)
+# ---------------------------------------------------------------------------
+
+def _ledger(session, account_id):
+    return sorted((e.id, e.entry_type, e.available_delta) for e in session.query(CreditLedgerEntry).join(
+        CreditLot, CreditLot.id == CreditLedgerEntry.lot_id).filter(CreditLot.billing_account_id == account_id))
+
+
+def test_a_new_free_version_applies_to_new_accounts_and_never_to_open_ones(db, app, families, monkeypatch):
+    session = db.session
+    owner, old_org, old_assignment = _modern_org(session)
+    _catalog(session, app, owner)
+    old_context = bc.modern_context(session, family="credit_funding", organization_id=old_org.id)
+    assert funding.allocate_free(session, old_context).credit_amount == 300_000
+    session.commit()
+    ledger_before = _ledger(session, old_assignment.billing_account_id)
+
+    assert funding.define_free_allowance(session, approver_user_id=owner.id, credits=500,
+                                         approval_reference="decision-free-500") == (2, "inserted")
+    session.commit()
+    assert funding.define_free_allowance(session, approver_user_id=owner.id, credits=500,
+                                         approval_reference="decision-free-500") == (2, "unchanged")
+    v2 = session.query(EntitlementDefinition).filter_by(key="plan.free", version=2).one()
+    v1 = session.query(EntitlementDefinition).filter_by(key="plan.free", version=1).one()
+    assert v2.funding_policy_json == {**v1.funding_policy_json, "credit_amount": 500_000}
+    assert (v2.capability_json, v2.exclusivity_key) == (v1.capability_json, v1.exclusivity_key)
+    assert v2.approval_evidence_reference == "decision-free-500"
+    # The catalog still converges: v1 is its own record.
+    assert {state for _k, _v, state in _catalog(session, app, owner)} == {"unchanged"}
+
+    # The open account keeps 300 and its ledger is untouched, now and at its next calendar month.
+    again = funding.allocate_free(session, old_context)
+    session.commit()
+    assert (again.outcome, again.credit_amount) == ("duplicate", 300_000)
+    assert _ledger(session, old_assignment.billing_account_id) == ledger_before
+    later = bc._database_now(session) + timedelta(days=32)
+    monkeypatch.setattr(funding, "_database_now", lambda _s: later)
+    renewed = funding.allocate_free(session, old_context)
+    session.commit()
+    assert (renewed.outcome, renewed.period_index, renewed.credit_amount) == ("inserted", 1, 300_000)
+    monkeypatch.undo()
+    monkeypatch.setenv(bc.SETTING, ALL_I2)
+
+    # A new account opens on 500.
+    _owner2, new_org, new_assignment = _modern_org(session)
+    new_context = bc.modern_context(session, family="credit_funding", organization_id=new_org.id)
+    first = funding.allocate_free(session, new_context)
+    session.commit()
+    assert (first.outcome, first.credit_amount) == ("inserted", 500_000)
+    lot = session.query(CreditLot).filter_by(billing_account_id=new_assignment.billing_account_id).one()
+    assert lot.original_amount == 500_000
+    instance = session.query(EntitlementInstance).filter_by(
+        billing_account_id=new_assignment.billing_account_id).one()
+    assert instance.entitlement_definition_id == v2.id
+
+
+def test_a_new_free_version_is_refused_in_production_and_without_a_catalog(db, app, families, monkeypatch, capsys):
+    session = db.session
+    owner = _user(session)
+    session.commit()
+    with pytest.raises(funding.FundingRuntimeError, match="test catalog"):
+        funding.define_free_allowance(session, approver_user_id=owner.id, credits=500, approval_reference="r")
+    with pytest.raises(funding.FundingRuntimeError, match="positive whole"):
+        funding.define_free_allowance(session, approver_user_id=owner.id, credits=0, approval_reference="r")
+    code, out = _cli(app, ["define-free-allowance", "--credits", "500", "--approver-user-id", owner.id,
+                           "--approval-reference", "r"], capsys)
+    assert code == 2 and "--confirm-write" in out["error"]
+    _catalog(session, app, owner)
+    code, out = _cli(app, ["define-free-allowance", "--credits", "500", "--approver-user-id", owner.id,
+                           "--approval-reference", "r", "--confirm-write"], capsys)
+    assert code == 0 and out["definition"] == {"key": "plan.free", "version": 2, "state": "inserted",
+                                               "credits": 500}
+    monkeypatch.setenv("APP_ENV", "production")
+    with pytest.raises(funding.FundingRuntimeError, match="production"):
+        funding.define_free_allowance(session, approver_user_id=owner.id, credits=600, approval_reference="r")
+    code, out = _cli(app, ["define-free-allowance", "--credits", "600", "--approver-user-id", owner.id,
+                           "--approval-reference", "r", "--confirm-write"], capsys)
+    assert code == 2 and "production runtime" in out["error"]

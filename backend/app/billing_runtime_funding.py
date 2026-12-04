@@ -220,9 +220,11 @@ def define_test_catalog(session, *, approver_user_id, app_config, effective_at=N
     results = []
     for spec in test_catalog_specs(app_config):
         capability_json = {"schema_version": 1, "capabilities": spec["capabilities"]}
+        # Version 1 is the catalog's own record; a later Free version is a separate decision
+        # (``define_free_allowance``) and does not make the catalog differ.
         existing = session.execute(
-            select(EntitlementDefinition).where(EntitlementDefinition.key == spec["key"])
-            .order_by(EntitlementDefinition.version.desc()).limit(1)
+            select(EntitlementDefinition).where(EntitlementDefinition.key == spec["key"],
+                                                EntitlementDefinition.version == 1)
         ).scalar_one_or_none()
         if existing is not None:
             if (existing.capability_json, existing.funding_policy_json, existing.exclusivity_key) != (
@@ -240,6 +242,48 @@ def define_test_catalog(session, *, approver_user_id, app_config, effective_at=N
         session.flush()
         results.append((spec["key"], 1, "inserted"))
     return results
+
+
+def define_free_allowance(session, *, approver_user_id, credits, approval_reference, config=None):
+    """Record a new staging version of ``plan.free`` with another monthly allowance. Returns ``(version, state)``.
+
+    Staging only. The new version copies the latest Free definition and changes only ``credit_amount``
+    (displayed credits, a whole number); it takes effect now. Free entitlements already open keep the
+    definition they were opened with, so existing accounts and their ledgers are unchanged; organizations
+    whose Free entitlement opens from now on use the new version. Re-running with the same amount converges
+    (``unchanged``). The caller commits.
+    """
+    from .billing_config import TOKENS_PER_CREDIT
+    from .models import User
+
+    _refuse_production()
+    require_family(config)
+    approver = session.get(User, str(approver_user_id or ""))
+    if approver is None:
+        raise FundingRuntimeError("the approver user does not exist")
+    reference = str(approval_reference or "").strip()
+    if not reference:
+        raise FundingRuntimeError("an approval reference is required")
+    if isinstance(credits, bool) or not isinstance(credits, int) or credits <= 0:
+        raise FundingRuntimeError("the Free allowance must be a positive whole number of credits")
+    key = plan_definition_key("free")
+    latest = session.execute(
+        select(EntitlementDefinition).where(EntitlementDefinition.key == key)
+        .order_by(EntitlementDefinition.version.desc()).limit(1)
+    ).scalar_one_or_none()
+    if latest is None or latest.approved_at is None:
+        raise FundingRuntimeError("no approved Free definition exists; record the test catalog first")
+    funding = {**latest.funding_policy_json, "credit_amount": credits * TOKENS_PER_CREDIT}
+    if funding == latest.funding_policy_json:
+        return latest.version, "unchanged"
+    at = _database_now(session)
+    session.add(EntitlementDefinition(
+        id=str(uuid.uuid4()), key=key, version=latest.version + 1, exclusivity_key=latest.exclusivity_key,
+        capability_json=latest.capability_json, funding_policy_json=funding, effective_at=at,
+        approved_at=at, approved_by_user_id=approver.id, approval_evidence_reference=reference,
+    ))
+    session.flush()
+    return latest.version + 1, "inserted"
 
 
 def current_definition(session, key, at):
@@ -351,14 +395,17 @@ def allocate_free(session, context):
     plan_instances = _active_plan_instances(session, account.id)
     if any(instance.source_type != "free" for instance in plan_instances):
         return FreeAllocation(outcome="paid_plan_active", **base)
-    definition = current_definition(session, plan_definition_key("free"), period_start)
-    if definition is None:
-        if current_definition(session, plan_definition_key("free"), at) is not None:
-            return FreeAllocation(outcome="not_yet_effective", **base)
-        return FreeAllocation(outcome="no_definition", **base)
     instance = next((i for i in plan_instances if i.source_type == "free"), None)
-    if instance is not None and instance.entitlement_definition_id != definition.id:
-        raise FundingRuntimeError("the active Free entitlement uses another definition version")
+    if instance is not None:
+        # An open Free entitlement keeps the definition it was opened with: a later Free version
+        # applies to entitlements opened after it, never retroactively.
+        definition = session.get(EntitlementDefinition, instance.entitlement_definition_id)
+    else:
+        definition = current_definition(session, plan_definition_key("free"), period_start)
+        if definition is None:
+            if current_definition(session, plan_definition_key("free"), at) is not None:
+                return FreeAllocation(outcome="not_yet_effective", **base)
+            return FreeAllocation(outcome="no_definition", **base)
     if instance is None:
         source_id = f"free:{account.id}:{period_start.strftime('%Y-%m-%dT%H:%M:%SZ')}"
         instance = session.execute(select(EntitlementInstance).where(

@@ -7,6 +7,9 @@ Output is canonical JSON on stdout.
 
   define-test-catalog  D2: record the staging test-pricing entitlement definitions,
                        copied from the configured catalog (credit_funding family)
+  define-free-allowance  record a new staging version of the Free definition with another
+                       monthly allowance; open Free entitlements keep their own version
+                       (credit_funding family)
   allocate-free        D4: open each modern organization's current monthly Free lot
                        from its account anchor (credit_funding family)
   allocate-annual      open the current monthly release of each modern paid annual
@@ -41,6 +44,11 @@ def _parser():
     catalog.add_argument("--approver-user-id", required=True, help="the approving user (staging admin)")
     catalog.add_argument("--effective-at", help="ISO-8601 UTC time the definitions take effect (default: now)")
     catalog.add_argument("--confirm-write", action="store_true")
+    allowance = commands.add_parser("define-free-allowance", help="record a new staging Free allowance version")
+    allowance.add_argument("--credits", type=int, required=True, help="monthly allowance in displayed credits")
+    allowance.add_argument("--approver-user-id", required=True, help="the approving user (staging admin)")
+    allowance.add_argument("--approval-reference", required=True, help="where the decision is recorded")
+    allowance.add_argument("--confirm-write", action="store_true")
     free = commands.add_parser("allocate-free", help="open each modern organization's monthly Free lot")
     free.add_argument("--organization-id", help="only this organization")
     free.add_argument("--confirm-write", action="store_true")
@@ -98,6 +106,13 @@ def run(argv=None, *, app=None):
                     effective_at=_effective_at(args.effective_at))
                 session.commit()
                 _emit({"definitions": [{"key": k, "version": v, "state": s} for k, v, s in results]})
+            elif args.command == "define-free-allowance":
+                version, state = funding.define_free_allowance(
+                    session, approver_user_id=args.approver_user_id, credits=args.credits,
+                    approval_reference=args.approval_reference)
+                session.commit()
+                _emit({"definition": {"key": funding.plan_definition_key("free"), "version": version,
+                                      "state": state, "credits": args.credits}})
             elif args.command in ("allocate-free", "allocate-annual"):
                 funding.require_family()
                 contexts = funding.modern_contexts(session)

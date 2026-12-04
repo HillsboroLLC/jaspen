@@ -3875,6 +3875,43 @@ def _criteria_card_after_scoring(user_id, thread_id, project=None):
     return _rubric_card(rubric, kit=kit)
 
 
+def _completed_scorecards(executed_actions):
+    """(title, overall score) of each scorecard this turn completed, in order."""
+    out = []
+    for action in executed_actions or []:
+        if not isinstance(action, dict) or action.get("tool") != "generate_scorecard":
+            continue
+        result = action.get("result") if isinstance(action.get("result"), dict) else {}
+        artifact = result.get("artifact") if isinstance(result.get("artifact"), dict) else {}
+        scorecard = result.get("scorecard") if isinstance(result.get("scorecard"), dict) else artifact.get("data")
+        if not result.get("ok") or not isinstance(scorecard, dict):
+            continue
+        title = str(scorecard.get("name") or scorecard.get("project_name") or scorecard.get("label") or "").strip()
+        try:
+            score = int(round(float(scorecard.get("jaspen_score"))))
+        except (TypeError, ValueError):
+            continue
+        if title:
+            out.append((title, score))
+    return out
+
+
+def _credit_stop_reply(exc, reply_text, executed_actions):
+    """The reply when the AI's closing explanation was refused for credits (Dec 3 2026, approved).
+
+    A scorecard that completed is confirmed deterministically, with its title and overall score, instead of
+    an empty message; no further AI call is made for it. Any words the AI already wrote stand, and every
+    other stop keeps its own behavior.
+    """
+    from app.billing_runtime_ai import is_credit_stop
+
+    if str(reply_text or "").strip() or not is_credit_stop(exc):
+        return reply_text
+    lines = [f"Scorecard complete: {title}. Overall score: {score}." for title, score
+             in _completed_scorecards(executed_actions)]
+    return "\n".join(lines) or reply_text
+
+
 def _finalize_agent_reply(
     reply,
     fallback_reply,
@@ -12364,7 +12401,7 @@ def _generate_assistant_reply_anthropic(
             )
             return reply, usage, executed_actions, executed_mutations, undo_snapshot
         raise
-    except Exception:
+    except Exception as exc:
         current_app.logger.exception("ai_agent anthropic generation failed")
         if _has_successful_mutations(executed_mutations):
             current_app.logger.warning(
@@ -12373,7 +12410,7 @@ def _generate_assistant_reply_anthropic(
                 thread_id,
             )
             reply = _finalize_agent_reply(
-                _anthropic_response_text(response),
+                _credit_stop_reply(exc, _anthropic_response_text(response), executed_actions),
                 fallback_reply,
                 tool_confirmations,
                 executed_actions=executed_actions,
@@ -12689,7 +12726,7 @@ def _stream_assistant_reply_events_anthropic(
             })
             return
         raise
-    except Exception:
+    except Exception as exc:
         current_app.logger.exception("ai_agent anthropic streaming failed")
         if _has_successful_mutations(executed_mutations):
             current_app.logger.warning(
@@ -12698,7 +12735,8 @@ def _stream_assistant_reply_events_anthropic(
                 thread_id,
             )
             reply = _finalize_agent_reply(
-                "" if leak_detected else "".join(streamed_reply_parts).strip(),
+                _credit_stop_reply(
+                    exc, "" if leak_detected else "".join(streamed_reply_parts).strip(), executed_actions),
                 fallback_reply,
                 tool_confirmations,
                 executed_actions=executed_actions,
@@ -12958,7 +12996,7 @@ def _generate_assistant_reply_gemini(
                 executed_actions, executed_mutations, undo_snapshot,
             )
         raise
-    except Exception:
+    except Exception as exc:
         current_app.logger.exception("ai_agent gemini generation failed")
         if _has_successful_mutations(executed_mutations):
             total_usage.update(degraded=True, error_code="narration_failed")
@@ -12974,7 +13012,7 @@ def _generate_assistant_reply_gemini(
                 total_input_tokens_across_calls=total_usage.get("input_tokens"),
             )
             reply = _finalize_agent_reply(
-                assistant_text,
+                _credit_stop_reply(exc, assistant_text, executed_actions),
                 fallback_reply,
                 tool_confirmations,
                 executed_actions=executed_actions,
@@ -13251,7 +13289,7 @@ def _stream_assistant_reply_events_gemini(
             })
             return
         raise
-    except Exception:
+    except Exception as exc:
         current_app.logger.exception("ai_agent gemini streaming failed")
         if _has_successful_mutations(executed_mutations):
             total_usage.update(degraded=True, error_code="narration_failed")
@@ -13261,7 +13299,7 @@ def _stream_assistant_reply_events_gemini(
                 thread_id,
             )
             reply = _finalize_agent_reply(
-                "".join(streamed_parts).strip(),
+                _credit_stop_reply(exc, "".join(streamed_parts).strip(), executed_actions),
                 fallback_reply,
                 tool_confirmations,
                 executed_actions=executed_actions,
