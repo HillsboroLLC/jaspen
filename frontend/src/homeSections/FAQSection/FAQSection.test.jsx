@@ -9,7 +9,7 @@ describe('FAQSection Thinking Power copy', () => {
     render(<FAQSection />);
 
     await user.click(screen.getByRole('button', { name: /what is a credit/i }));
-    expect(screen.getByText(/Free 300 supports ~1–2 evaluations/)).toBeInTheDocument();
+    expect(screen.getByText(/Free 500 supports ~1–2 evaluations/)).toBeInTheDocument();
     expect(screen.getByText(/Team 29,000 shared supports ~165–230 evaluations/)).toBeInTheDocument();
     expect(screen.getByText(/Business 80,000 shared supports ~455–640 evaluations/)).toBeInTheDocument();
     expect(screen.getByText(/These ranges are approximate, not guaranteed/)).toHaveTextContent(/attachments, analysis depth, revisions, and follow-up/);

@@ -19,7 +19,7 @@ const PLANS = [
     monthly: 0,
     annual: 0,
     seats: '1 seat',
-    allowance: '300 credits/month',
+    allowance: '500 credits/month',
     projectEstimate: THINKING_POWER_PROJECT_ESTIMATES.free,
     tagline: 'Run a confidence check on something you are weighing.',
     cta: 'Sign up',
@@ -84,7 +84,7 @@ const FEATURES = [
   {
     category: 'Credits & capacity',
     rows: [
-      { label: 'Monthly credits',            sub: 'Resets each billing cycle',         free: '300',     starter: '1,000',   essential: '7,000',  team: '29,000',      business: '80,000'    },
+      { label: 'Monthly credits',            sub: 'Resets each billing cycle',         free: '500',     starter: '1,000',   essential: '7,000',  team: '29,000',      business: '80,000'    },
       { label: 'Approximate project evaluations', sub: 'Varies with each evaluation',  free: THINKING_POWER_PROJECT_ESTIMATES.free, starter: THINKING_POWER_PROJECT_ESTIMATES.starter, essential: THINKING_POWER_PROJECT_ESTIMATES.essential, team: THINKING_POWER_PROJECT_ESTIMATES.team, business: THINKING_POWER_PROJECT_ESTIMATES.business },
       { label: 'Credits shared across team', sub: 'Pool drawn from one balance',        free: false,     starter: false,     essential: false,    team: true,          business: true        },
       { label: 'Buy additional credits',     sub: 'Top up any time mid-cycle',          free: true,      starter: true,      essential: true,     team: true,          business: true        },

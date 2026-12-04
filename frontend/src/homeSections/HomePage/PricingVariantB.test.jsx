@@ -36,7 +36,7 @@ describe('PricingVariantB', () => {
     const user = userEvent.setup();
     render(<PricingVariantB onOpenModal={jest.fn()} />);
 
-    expect(screen.getByText('300 credits/month')).toBeInTheDocument();
+    expect(screen.getByText('500 credits/month')).toBeInTheDocument();
     expect(screen.getByText('~1–2 evaluations')).toBeInTheDocument();
     expect(screen.getByText('1,000 credits/month')).toBeInTheDocument();
     expect(screen.getByText('~5–8 evaluations')).toBeInTheDocument();
