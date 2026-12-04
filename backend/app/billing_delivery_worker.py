@@ -464,7 +464,7 @@ class DeliveryContext:
         return number
 
     def check_call(self, *, attempt_number, call_index, provider, model, max_input_tokens, max_output_tokens,
-                   component=None):
+                   component=None, **estimate):
         """Phase 12's pre-call check, then the durable in-flight marker for this call."""
         self.flush()
         if self.should_stop():
@@ -477,6 +477,8 @@ class DeliveryContext:
                 session, **self._identity(), attempt_number=attempt_number, call_index=call_index,
                 provider=provider, model=model, max_input_tokens=max_input_tokens,
                 max_output_tokens=max_output_tokens,
+                **{k: v for k, v in estimate.items()
+                   if k in ("expected_input_tokens", "repeated_input_tokens") and v is not None},
             )
             marker = {
                 "attempt_number": int(attempt_number), "call_index": int(call_index), "provider": provider,

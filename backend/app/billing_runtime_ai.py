@@ -97,6 +97,7 @@ class Phase12CallRecorder:
         self._new_attempt = False
         self.delivered_attempt = None
         self.recorded_calls = 0
+        self._previous_input = None  # (prompt characters, exact input tokens) of the last reported call
 
     def before_call(self, provider, model, request):
         if self._attempt is None or self._new_attempt:
@@ -106,13 +107,20 @@ class Phase12CallRecorder:
         else:
             self._call_index += 1
             component = "tool_iteration"
-        max_input = input_token_bound(request.get("input_characters"))
+        characters = int(request.get("input_characters") or 0)
+        max_input = input_token_bound(characters)
         max_output = max(1, int(request.get("max_output_tokens") or 1))
+        estimate = {}
+        if self._previous_input is not None and characters >= self._previous_input[0]:
+            # The next round repeats the last call's prompt (known exactly) and adds new characters (bounded).
+            previous_characters, previous_tokens = self._previous_input
+            estimate = {"expected_input_tokens": previous_tokens + input_token_bound(characters - previous_characters),
+                        "repeated_input_tokens": previous_tokens}
         checked = self._ctx.check_call(attempt_number=self._attempt, call_index=self._call_index,
                                        provider=provider, model=model, max_input_tokens=max_input,
-                                       max_output_tokens=max_output)
+                                       max_output_tokens=max_output, **estimate)
         return {"attempt": self._attempt, "call_index": self._call_index, "component": component,
-                "provider": provider, "model": model, "requested_at": self._ctx.now(),
+                "provider": provider, "model": model, "requested_at": self._ctx.now(), "characters": characters,
                 # Phase 12 prices cached input for this model: the adapter may ask the provider to cache.
                 "cache_pricing": bool(isinstance(checked, dict) and checked.get("cache_pricing"))}
 
@@ -136,6 +144,9 @@ class Phase12CallRecorder:
                if reported and (cache_write_tokens or cache_read_tokens) else {}),
         )
         self.recorded_calls += 1
+        if reported:
+            self._previous_input = (int(handle.get("characters") or 0),
+                                    int(input_tokens) + int(cache_write_tokens or 0) + int(cache_read_tokens or 0))
         if mapped == "succeeded":
             self.delivered_attempt = handle["attempt"]
         else:

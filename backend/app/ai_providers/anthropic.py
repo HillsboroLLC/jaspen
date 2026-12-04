@@ -76,7 +76,8 @@ def message_create(client, *, candidates, stream=False, **kwargs):
             with_options = getattr(client, "with_options", None) if call is not None else None
             request_client = with_options(max_retries=0) if callable(with_options) else client
             request_kwargs = dict(kwargs)
-            if call is not None and call.cache_pricing and prompt_caching_enabled():
+            if (call is not None and call.cache_pricing and prompt_caching_enabled()
+                    and worth_caching(request_kwargs)):
                 request_kwargs = with_prompt_cache(request_kwargs)
             if not model_accepts_temperature(candidate):
                 request_kwargs.pop("temperature", None)
@@ -319,6 +320,13 @@ def prompt_caching_enabled():
     if value is None:
         value = os.getenv("AI_PROMPT_CACHING_ENABLED")
     return str(value).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def worth_caching(request_kwargs):
+    """Cache only a tool conversation: its rounds and turns re-send the same prompt. A request without tools
+    (a scorecard generation, a title, a classifier) is a one-time prompt that is unlikely to be read again, so
+    a cache write would only add the write premium."""
+    return bool(request_kwargs.get("tools"))
 
 
 def with_prompt_cache(request_kwargs):

@@ -196,3 +196,83 @@ def test_a_scoring_step_refused_for_capacity_ends_the_turn_with_the_scoring_answ
     history = UserSession.query.filter_by(session_id=thread_id).one().payload["chat_history"]
     statuses = [m["artifact"]["data"] for m in history if (m.get("artifact") or {}).get("type") == "status"]
     assert statuses and statuses[-1]["message"] == result["error"]
+
+
+APPROVED_RUBRIC = {"criteria": [{"key": "value", "label": "Value", "weight": 1.0}], "source": "user",
+                   "approval_status": "approved", "presented_at": "2026-12-03T18:00:00Z",
+                   "approved_by_user_at": "2026-12-03T18:01:00Z"}
+
+
+def _scorecard():
+    ref = {"id": "ev_1", "kind": "conversation", "excerpt": "margin is about 12%", "evidence_role": "support",
+           "captured_at": "2026-12-04T00:00:00", "locator": {"message_index": 0, "start": 1, "end": 9}}
+    return {
+        "id": "sc-9", "name": "Bid", "jaspen_score": 58, "score_category": "Fair", "data_confidence": 50,
+        "initial_jaspen_score": 58, "executive_summary": "Bid scores 58/100.",
+        "scoring_weights": {"value": 1.0},
+        "dimensions": {"value": {"label": "Value", "score": 58, "raw_score": 70, "confidence": "medium",
+                                 "evidence_status": "evidence_backed", "rationale": "Stated margin.",
+                                 "what_would_improve": "A cost breakdown.", "evidence_references": [ref]}},
+        "evidence_profile": {"evidence_backed_pct": 100, "assumption_dependent_pct": 0,
+                             "criteria": [{"key": "value", "capped": True, "cap": 58}], "claims": ["x" * 4000]},
+        "top_risks": [{"risk": "Margin erosion", "probability": "Medium", "impact": None}],
+        "neutral_criteria": [], "npv_irr_analysis": {"npv_3_year": None},
+        "section_provenance": {"top_risks": "derived_from_conversation", "valuation": "missing"},
+        "_evidence_corpus": "the whole conversation" * 200, "rubric": APPROVED_RUBRIC,
+    }
+
+
+def test_the_model_reads_a_scorecard_summary_while_the_member_keeps_the_full_scorecard(client, app, db, team,
+                                                                                       monkeypatch):
+    thread_id = _seed(team, rubric=APPROVED_RUBRIC)
+    capture = _install(monkeypatch, rounds=[[("generate_scorecard", {
+        "idea_description": "Bid on the regional contract", "user_request_quote": "score it"})]])
+    full = _scorecard()
+
+    def scored(*_a, **_k):
+        return {"ok": True, "tool": "generate_scorecard", "confirmation": "Generated scorecard 'Bid' (58).",
+                "scorecard": full, "neutral_criteria": [], "evaluation_id": "ev-1",
+                "artifact": {"type": "scorecard", "data": full}}
+
+    monkeypatch.setattr(_ai(), "_execute_mutation_tool", scored)
+
+    payload = _send(client, app, team, thread_id, message="Go ahead and score it")
+
+    [action] = payload["actions"]
+    assert action["result"]["scorecard"] == full  # the member's action, card and history keep everything
+    tool_result = capture.requests[1]["messages"][-1]["content"][0]
+    model_view = json.loads(tool_result["content"])
+    assert "scorecard" not in model_view and "artifact" not in model_view
+    assert model_view["card_shown_to_member"] == "scorecard"
+    summary = model_view["scorecard_summary"]
+    assert (summary["name"], summary["jaspen_score"], summary["score_category"]) == ("Bid", 58, "Fair")
+    [criterion] = summary["criteria"]
+    assert criterion["weight"] == 1.0 and criterion["raw_score"] == 70 and criterion["evidence_cap"] == 58
+    assert criterion["evidence"] == [{"id": "ev_1", "kind": "conversation", "excerpt": "margin is about 12%",
+                                      "evidence_role": "support"}]
+    assert summary["top_risks"] == [{"risk": "Margin erosion", "probability": "Medium"}]
+    assert summary["missing_sections"] == ["valuation"] and "npv_irr_analysis" not in summary
+    assert "_evidence_corpus" not in summary and "rubric" not in summary and "claims" not in json.dumps(summary)
+    assert len(tool_result["content"]) < len(json.dumps(full)) / 4
+
+
+def test_other_tool_results_reach_the_model_unchanged():
+    result = {"ok": True, "tool": "set_scoring_rubric", "rubric": APPROVED_RUBRIC, "artifact": {"type": "rubric"}}
+    assert _ai()._model_tool_result(result) is result
+
+
+def test_an_approved_rubric_is_given_to_the_model_as_in_force(client, app, db, team, monkeypatch):
+    capture = _install(monkeypatch)
+    _send(client, app, team, _seed(team, rubric=APPROVED_RUBRIC))
+    system = capture.requests[0]["system"]
+    assert '"criteria":[{"label":"Value","weight":1.0}]' in system
+    assert "This approved rubric is in force" in system
+
+
+def test_a_proposed_rubric_is_not_described_as_in_force(client, app, db, team, monkeypatch):
+    capture = _install(monkeypatch)
+    proposed = {**APPROVED_RUBRIC, "approval_status": "proposed", "source": "jaspen_proposed"}
+    proposed.pop("approved_by_user_at")
+    _send(client, app, team, _seed(team, rubric=proposed))
+    system = capture.requests[0]["system"]
+    assert '"status":"proposed"' in system and "in force" not in system

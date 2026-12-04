@@ -1137,7 +1137,7 @@ def _recorded_tokens(session, operation_id):
 
 
 def check_provider_call(session, *, operation_id, attempt_number, call_index, provider, model, max_input_tokens,
-                        max_output_tokens):
+                        max_output_tokens, expected_input_tokens=None, repeated_input_tokens=None):
     """Pure pre-call runaway check (D22): the runtime runs it before every provider request.
 
     Refuses, with a typed and resumable outcome, a call that would start after
@@ -1177,7 +1177,10 @@ def check_provider_call(session, *, operation_id, attempt_number, call_index, pr
             AIProviderCallUsage.attempt_number == attempt_number,
             AIProviderCallUsage.call_index == call_index)).first() is not None:
         raise AIBillingConflictError("this provider call identity was already recorded")
-    _require_affordable_next_call(session, op, at)
+    _require_affordable_next_call(session, op, at, provider=provider, model=model,
+                                  max_input_tokens=max_input_tokens, max_output_tokens=max_output_tokens,
+                                  expected_input_tokens=expected_input_tokens,
+                                  repeated_input_tokens=repeated_input_tokens)
     return {
         "execution_deadline_at": _utc(op.execution_deadline_at), "lease_expires_at": _utc(op.expires_at),
         "remaining_operation_tokens": int(op.max_operation_tokens) - used,
@@ -1186,25 +1189,60 @@ def check_provider_call(session, *, operation_id, attempt_number, call_index, pr
     }
 
 
-def _require_affordable_next_call(session, op, at):
-    """Operation budget: refuse another provider call once the work already done costs what the account can pay.
+def _estimated_next_call_cost(session, op, calls, *, provider, model, max_input_tokens, max_output_tokens,
+                              expected_input_tokens, repeated_input_tokens):
+    """A realistic USD estimate of the next call, from what this operation has already recorded.
+
+    Input: ``expected_input_tokens`` when the runtime knows it (the previous call's exact input plus a
+    conservative bound on the new characters), else the call's input bound. The part that repeats the
+    previous call (``repeated_input_tokens``) is priced at the cache-read rate when this operation's calls
+    are being cached, and the new part at the cache-write rate; otherwise all input is priced at the input
+    rate. Output: the largest output this operation has produced, within the call's output bound.
+    """
+    rate = _rate(session, op.pricing_policy_version_id, provider, model)
+    input_tokens = min(int(expected_input_tokens or max_input_tokens), int(max_input_tokens))
+    output_tokens = min(max((int(c.output_tokens or 0) for c in calls), default=0) or 1, int(max_output_tokens))
+    caching = cache_rates(rate) is not None and any(sum(_cached_tokens(c)) for c in calls)
+    if caching:
+        repeated = min(int(repeated_input_tokens or 0), input_tokens)
+        return _cost(rate, 0, output_tokens, input_tokens - repeated, repeated)
+    return _cost(rate, input_tokens, output_tokens)
+
+
+def _require_affordable_next_call(session, op, at, *, provider=None, model=None, max_input_tokens=1,
+                                  max_output_tokens=1, expected_input_tokens=None, repeated_input_tokens=None):
+    """Operation budget with bounded exposure: refuse a later provider call the account could not pay for.
 
     The account can pay this operation's open hold plus the member's spendable credits. The first call always
-    starts (authorization already reserved for it), so a turn never fails before it begins; each later round
-    starts only while the recorded cost is below that amount. So at most one call's cost can exceed the
-    balance, instead of a whole tool loop that ends at a late credit refusal. Nothing is written.
+    starts (authorization already reserved for it), so a turn never fails before it begins. A later call
+    starts only while (a) the recorded cost is below what the account can pay and (b) the recorded cost plus
+    the next call's estimated cost stays within that amount plus one ordinary call: this operation's own
+    initial hold. Jaspen's exposure on an operation is therefore about one ordinary call, not a whole tool
+    loop or one oversized call. Nothing is written.
     """
     calls = [c for c in _calls(session, op.operation_id) if c.usage_label != "unknown"]
     if not calls:
         return
-    spent = _credits(_total_cost(session, calls), _bound_conversion(session, op))
+    conversion = _bound_conversion(session, op)
+    spent = _credits(_total_cost(session, calls), conversion)
     reservation = _reservation(session, op.operation_id)
     held = sum(amount for _entry, amount in _open_holds(session, reservation.id)[0]) if reservation else 0
     available = sum(amount for _lot, amount in _spendable(session, op.billing_account_id, op.actor_user_id, at,
                                                            lock=False))
-    if spent >= held + available:
+    payable = held + available
+    if spent >= payable:
         raise OperationCreditLimitError(
             "the operation's recorded cost reaches what the account can pay; no further provider call starts")
+    if provider is None:
+        return
+    estimate = _credits(_estimated_next_call_cost(
+        session, op, calls, provider=provider, model=model, max_input_tokens=max_input_tokens,
+        max_output_tokens=max_output_tokens, expected_input_tokens=expected_input_tokens,
+        repeated_input_tokens=repeated_input_tokens), conversion)
+    if spent + estimate > payable + int(op.initial_hold_credits):
+        raise OperationCreditLimitError(
+            "the next provider call's estimated cost exceeds what the account can pay by more than one "
+            "ordinary call; it does not start")
 
 
 def renew_ai_operation_reservation(session, *, operation_id):

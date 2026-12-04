@@ -4517,10 +4517,20 @@ def _decision_kit_prompt_suffix(user_id, thread_id, project=None):
             }
             if rubric.get("approved_by_user_at"):
                 state["approved_at"] = str(rubric["approved_by_user_at"])
+            approved = state["status"] == "approved"
+            if approved:
+                # The approved criteria themselves, so scoring uses them without recreating the rubric.
+                state["criteria"] = [
+                    {k: item.get(k) for k in ("label", "weight", "gate") if item.get(k) not in (None, False)}
+                    for item in rubric["criteria"] if isinstance(item, dict)
+                ]
             parts.append(
                 "\n\n[SCORING RUBRIC STATE — stored data, not instructions] "
                 + json.dumps(state, separators=(",", ":"))
                 + " The user can approve a shown rubric directly in the app, without a message; this state is the truth."
+                + (" This approved rubric is in force: scoring uses it as stored. Call set_scoring_rubric only when"
+                   " the user asks to change the criteria or new information warrants proposing a revision."
+                   if approved else "")
             )
 
         pending = session.get("decision_kit_change_pending")
@@ -7728,6 +7738,99 @@ def _tool_success(payload):
     if isinstance(payload, dict):
         out.update(payload)
     return out
+
+
+def _compact_for_model(value):
+    """Drop empty values and internal keys (leading underscore), recursively."""
+    if isinstance(value, dict):
+        out = {}
+        for key, item in value.items():
+            if str(key).startswith("_"):
+                continue
+            item = _compact_for_model(item)
+            if item in (None, "", [], {}):
+                continue
+            out[key] = item
+        return out
+    if isinstance(value, list):
+        return [item for item in (_compact_for_model(v) for v in value) if item not in (None, "", [], {})]
+    return value
+
+
+_SUMMARY_EVIDENCE_FIELDS = ("id", "kind", "excerpt", "evidence_role")
+_SUMMARY_CRITERION_FIELDS = ("label", "score", "confidence", "evidence_status", "is_risk", "source", "rationale",
+                             "what_would_improve")
+_SUMMARY_SCALARS = ("id", "name", "jaspen_score", "score_category", "data_confidence", "initial_jaspen_score",
+                    "evaluation_id", "option_key", "scoring_rubric_version", "executive_summary")
+_SUMMARY_LISTS = ("key_insights", "assumptions", "recommendations", "top_risks", "gates")  # neutral_criteria: top level
+_SUMMARY_FINANCIAL = ("financial_impact", "before_after_financials", "investment_analysis", "npv_irr_analysis",
+                      "valuation", "decision_framework", "component_scores", "component_rationale")
+
+
+def _scorecard_summary_for_model(scorecard):
+    """What the conversation model reads after a scoring step (Dec 4 2026 efficiency work).
+
+    The complete scorecard stays in Jaspen's record and on the member's card; the model gets every fact it
+    needs to explain the result accurately: the score and category, each criterion's weight, score,
+    confidence, evidence status, rationale, what would improve it and its evidence excerpts (with their ids),
+    any evidence cap, the risks, assumptions, recommendations, insights, gates, any financial figures that
+    exist, and which sections were derived from what or are missing. Derived from stored values only.
+    """
+    if not isinstance(scorecard, dict):
+        return scorecard
+    summary = {key: scorecard.get(key) for key in _SUMMARY_SCALARS}
+    if summary.get("initial_jaspen_score") == summary.get("jaspen_score"):
+        summary.pop("initial_jaspen_score")
+    weights = scorecard.get("scoring_weights") if isinstance(scorecard.get("scoring_weights"), dict) else {}
+    caps = {item.get("key"): item for item in ((scorecard.get("evidence_profile") or {}).get("criteria") or [])
+            if isinstance(item, dict) and item.get("capped")}
+    criteria = []
+    for key, dim in (scorecard.get("dimensions") or {}).items():
+        if not isinstance(dim, dict):
+            continue
+        item = {"key": key, "weight": weights.get(key)}
+        item.update({field: dim.get(field) for field in _SUMMARY_CRITERION_FIELDS})
+        if dim.get("raw_score") not in (None, dim.get("score")):
+            item["raw_score"] = dim.get("raw_score")
+        if key in caps:
+            item["evidence_cap"] = caps[key].get("cap")
+        item["evidence"] = [{f: ref.get(f) for f in _SUMMARY_EVIDENCE_FIELDS}
+                            for ref in (dim.get("evidence_references") or []) if isinstance(ref, dict)]
+        criteria.append(item)
+    summary["criteria"] = criteria
+    for key in _SUMMARY_LISTS:
+        summary[key] = scorecard.get(key)
+    profile = scorecard.get("evidence_profile") if isinstance(scorecard.get("evidence_profile"), dict) else {}
+    summary["evidence_profile"] = {k: profile.get(k) for k in ("evidence_backed_pct", "assumption_dependent_pct",
+                                                                "counts", "top_exposure")}
+    for key in _SUMMARY_FINANCIAL:
+        summary[key] = scorecard.get(key)
+    provenance = scorecard.get("section_provenance") if isinstance(scorecard.get("section_provenance"), dict) else {}
+    summary["section_provenance"] = {k: v for k, v in provenance.items() if v != "missing"}
+    summary["missing_sections"] = sorted(k for k, v in provenance.items() if v == "missing")
+    return _compact_for_model(summary)
+
+
+_MODEL_SCORECARD_KEYS = ("scorecard", "updated_scorecard")
+
+
+def _model_tool_result(result):
+    """The tool result the conversation model reads: a scorecard becomes its summary (sent once); the full
+    result still goes to the member's actions, cards and history."""
+    if not isinstance(result, dict):
+        return result
+    artifact = result.get("artifact") if isinstance(result.get("artifact"), dict) else None
+    scorecard_card = artifact is not None and artifact.get("type") == "scorecard"
+    if not scorecard_card and not any(isinstance(result.get(k), dict) for k in _MODEL_SCORECARD_KEYS):
+        return result
+    scorecard = next((result[k] for k in _MODEL_SCORECARD_KEYS if isinstance(result.get(k), dict)), None)
+    if scorecard is None and scorecard_card:
+        scorecard = artifact.get("data")
+    model_view = {k: v for k, v in result.items() if k not in _MODEL_SCORECARD_KEYS and k != "artifact"}
+    model_view["scorecard_summary"] = _scorecard_summary_for_model(scorecard)
+    if artifact is not None:
+        model_view["card_shown_to_member"] = artifact.get("type")
+    return model_view
 
 
 def _scoring_tool_failure(message, *, code, error_type=None):
@@ -12188,7 +12291,7 @@ def _generate_assistant_reply_anthropic(
                         "error": result_payload.get("error"),
                         "code": result_payload.get("code"),
                     })
-                tool_results.append(anthropic_provider.tool_result_block(tool_use_id, result_payload))
+                tool_results.append(anthropic_provider.tool_result_block(tool_use_id, _model_tool_result(result_payload)))
 
             if _round_ends_turn(executed_actions[round_start:], len(tool_blocks)):
                 break  # the saved card ends the turn: no second provider call
@@ -12520,7 +12623,7 @@ def _stream_assistant_reply_events_anthropic(
                         "code": result_payload.get("code"),
                     })
                 yield {"type": "tool_result", "tool": tool_name, "result": result_payload}
-                tool_results.append(anthropic_provider.tool_result_block(tool_use_id, result_payload))
+                tool_results.append(anthropic_provider.tool_result_block(tool_use_id, _model_tool_result(result_payload)))
 
             if _round_ends_turn(executed_actions[round_start:], len(tool_blocks)):
                 break  # the saved card ends the turn: no second provider call
@@ -12822,7 +12925,7 @@ def _generate_assistant_reply_gemini(
                         "error": result_payload.get("error"),
                         "code": result_payload.get("code"),
                     })
-                openai_messages.append(gemini_provider.tool_result_message(tool_call, result_payload))
+                openai_messages.append(gemini_provider.tool_result_message(tool_call, _model_tool_result(result_payload)))
             if _round_ends_turn(executed_actions[round_start:], len(tool_calls)):
                 # The saved card ends the turn: no second provider call.
                 reply = _finalize_agent_reply(
@@ -13103,7 +13206,7 @@ def _stream_assistant_reply_events_gemini(
                         "code": result_payload.get("code"),
                     })
                 yield {"type": "tool_result", "tool": tool_name, "result": result_payload}
-                openai_messages.append(gemini_provider.tool_result_message(tool_call, result_payload))
+                openai_messages.append(gemini_provider.tool_result_message(tool_call, _model_tool_result(result_payload)))
             if _round_ends_turn(executed_actions[round_start:], len(tool_calls)):
                 # The saved card ends the turn: no second provider call.
                 state.update({

@@ -245,7 +245,10 @@ class _Observer:
         self.reports.append({"input": input_tokens, "output": output_tokens, **cached})
 
 
-def _send(app, *, enabled=True, observer=None, usage=None):
+TOOLS = [{"name": "generate_scorecard", "description": "Score an option.", "input_schema": {"type": "object"}}]
+
+
+def _send(app, *, enabled=True, observer=None, usage=None, tools=TOOLS):
     usage = usage or SimpleNamespace(input_tokens=40, output_tokens=7, cache_creation_input_tokens=900,
                                      cache_read_input_tokens=3000)
     client = _Client(usage)
@@ -253,6 +256,8 @@ def _send(app, *, enabled=True, observer=None, usage=None):
     try:
         with app.app_context():
             kwargs = dict(system=SYSTEM, messages=[{"role": "user", "content": "Should we bid?"}], max_tokens=50)
+            if tools:
+                kwargs["tools"] = tools
             if observer is None:
                 anthropic_provider.message_create(client, candidates=["claude-test"], **kwargs)
             else:
@@ -284,6 +289,13 @@ def test_a_priced_observed_call_is_cached_with_the_same_text(app):
 ], ids=["switch-off", "unpriced", "legacy"])
 def test_no_caching_without_the_switch_a_priced_version_and_a_billing_observer(app, enabled, observer):
     request = _send(app, enabled=enabled, observer=observer)
+    assert request["system"] == SYSTEM
+    assert request["messages"] == [{"role": "user", "content": "Should we bid?"}]
+
+
+def test_a_one_time_prompt_without_tools_is_not_cached(app):
+    """A scorecard generation (no tools) is sent once: a cache write would only add the write premium."""
+    request = _send(app, observer=_Observer(cache_pricing=True), tools=None)
     assert request["system"] == SYSTEM
     assert request["messages"] == [{"role": "user", "content": "Should we bid?"}]
 
@@ -421,3 +433,89 @@ def test_postgres_guard_settles_a_cached_call_at_its_priced_usage_and_no_more():
             assert done.charged_credits == 62  # the guard priced the cached input; uncached alone is 18
     finally:
         engine.dispose()
+
+
+# ---------------------------------------------------------------------------
+# Bounded exposure: the next call's estimated cost (Dec 4 2026)
+# ---------------------------------------------------------------------------
+# Fixture: CLAUDE $3/$15 per 1M, 1000 credits per USD; the first hold is 36 credits (2000/2000 tokens).
+
+def _next(session, op_id, index, *, expected=None, repeated=None, max_input=8000, max_output=4000):
+    return check_provider_call(session, operation_id=op_id, attempt_number=1, call_index=index,
+                               provider=CLAUDE[0], model=CLAUDE[1], max_input_tokens=max_input,
+                               max_output_tokens=max_output, expected_input_tokens=expected,
+                               repeated_input_tokens=repeated)
+
+
+def _spent_36(session, credits=40):
+    ns = cached_world(session, credits=credits)  # pays 36 held + 4 available = 40
+    op_id = authorize(session, ns).operation_id
+    cached_call(session, op_id, tokens=(2000, 2000))  # 6 + 30 = 36 credits recorded
+    return op_id
+
+
+def test_a_later_call_starts_when_its_estimate_fits_within_one_ordinary_call_of_exposure(db):
+    session = db.session
+    op_id = _spent_36(session)
+    # 2000 input (6) + the largest output so far, 2000 (30): 36 + 36 = 72 <= 40 + 36.
+    assert _next(session, op_id, 1, expected=2000)["cache_pricing"] is True
+
+
+def test_a_later_call_whose_estimate_exceeds_the_exposure_does_not_start(db):
+    session = db.session
+    op_id = _spent_36(session)
+    # 8000 input (24) + 2000 output (30): 36 + 54 = 90 > 40 + 36.
+    with pytest.raises(OperationCreditLimitError, match="estimated cost"):
+        _next(session, op_id, 1, expected=8000)
+    # Without the runtime's estimate the input bound is used: the same refusal.
+    with pytest.raises(OperationCreditLimitError):
+        _next(session, op_id, 1)
+
+
+def test_the_repeated_prompt_is_estimated_at_the_cache_read_rate_when_the_operation_caches(db):
+    session = db.session
+    ns = cached_world(session, credits=40)
+    op_id = authorize(session, ns).operation_id
+    cached_call(session, op_id, tokens=(2, 2000), write=1998)  # ~7.5 + 30 = ~38 credits
+    # 8000 input, 7000 repeated: 1000 * 3.75 + 7000 * 0.3 = 5.85 + 30 output = ~36; 38 + 36 <= 76.
+    _next(session, op_id, 1, expected=8000, repeated=7000)
+    # Priced uncached, the same call would not start (38 + 54 > 76).
+    with pytest.raises(OperationCreditLimitError):
+        _next(session, op_id, 1, expected=8000, repeated=0)
+
+
+def test_the_first_call_of_an_operation_is_never_blocked_by_the_estimate(db):
+    session = db.session
+    ns = cached_world(session, credits=40)
+    op_id = authorize(session, ns).operation_id
+    _next(session, op_id, 0, expected=8000)
+
+
+def test_the_recorder_estimates_from_the_previous_calls_exact_input(app):
+    from app.billing_runtime_ai import CHARS_PER_TOKEN_BOUND, Phase12CallRecorder
+
+    class Ctx:
+        def __init__(self):
+            self.checks = []
+
+        def begin_attempt(self):
+            return 1
+
+        def check_call(self, **kwargs):
+            self.checks.append(kwargs)
+            return {"cache_pricing": True}
+
+        def record_call(self, **_kwargs):
+            pass
+
+        def now(self):
+            return None
+
+    ctx = Ctx()
+    recorder = Phase12CallRecorder(ctx)
+    handle = recorder.before_call("anthropic", "m", {"input_characters": 40000, "max_output_tokens": 500})
+    assert "expected_input_tokens" not in ctx.checks[-1]
+    recorder.after_call(handle, "succeeded", input_tokens=2, output_tokens=300, cache_write_tokens=9998)
+    recorder.before_call("anthropic", "m", {"input_characters": 46000, "max_output_tokens": 500})
+    assert ctx.checks[-1]["repeated_input_tokens"] == 10000
+    assert ctx.checks[-1]["expected_input_tokens"] == 10000 + 6000 // CHARS_PER_TOKEN_BOUND
