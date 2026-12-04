@@ -168,3 +168,31 @@ def test_data_instructions_follow_real_connector_data(monkeypatch):
     assert stage({"data_context_connector_ids": ["snowflake"]}) is True
     monkeypatch.setattr(_ai(), "_user_has_active_connector", lambda _uid: True)
     assert stage({}) is True
+
+
+def test_a_scoring_step_refused_for_capacity_ends_the_turn_with_the_scoring_answer(client, app, db, team, monkeypatch):
+    from app.billing_runtime_ai import ModernOperationRefused
+
+    rubric = {"criteria": [{"key": "value", "label": "Value", "weight": 1.0}], "source": "user",
+              "approval_status": "approved", "presented_at": "2026-12-03T18:00:00Z",
+              "approved_by_user_at": "2026-12-03T18:01:00Z"}
+    thread_id = _seed(team, rubric=rubric)
+    capture = _install(monkeypatch, rounds=[[("generate_scorecard", {
+        "idea_description": "Bid on the regional contract", "user_request_quote": "score it"})]])
+
+    def refused(*_a, **_k):
+        raise ModernOperationRefused("capacity_denied")
+
+    monkeypatch.setattr(_ai(), "_execute_mutation_tool", refused)
+
+    payload = _send(client, app, team, thread_id, message="Go ahead and score it")
+
+    assert len(capture.requests) == 1  # no further AI round after the refusal
+    [action] = payload["actions"]
+    result = action["result"]
+    assert result["ends_turn"] is True and result["code"] == "scoring_refused"
+    assert result["credits_charged"] == 0 and result["error"]
+    _db.session.expire_all()
+    history = UserSession.query.filter_by(session_id=thread_id).one().payload["chat_history"]
+    statuses = [m["artifact"]["data"] for m in history if (m.get("artifact") or {}).get("type") == "status"]
+    assert statuses and statuses[-1]["message"] == result["error"]

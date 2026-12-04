@@ -22,6 +22,7 @@ generation cannot add or lose credits (F4), an unsaved reply is never charged
 (F2), and a dropped connection neither strands nor charges a reservation (F3).
 """
 
+import contextvars
 import hashlib
 import math
 import uuid
@@ -152,6 +153,9 @@ INITIAL_INPUT_BOUND = 2000
 INITIAL_OUTPUT_BOUND = 1000
 EXECUTOR_NAME = "in_process"
 _REGISTRY = {}  # operation id -> _Pending, for the process that submitted it
+# The operation this worker thread is running, as (operation id, actor user id): a step that the running
+# turn starts (a scorecard from a chat turn) runs within it and does not compete with it for a slot.
+_RUNNING_TURN = contextvars.ContextVar("phase12_running_turn", default=None)
 
 
 class _Pending:
@@ -230,6 +234,7 @@ def _run_registered(ctx):
 
     from .routes.ai_agent import ai_customer_scope
 
+    running = _RUNNING_TURN.set((ctx.operation_id, str(ctx.actor_user_id)))
     try:
         # No signed-in request carries the customer on the worker thread; the scope does (as for plan builds).
         with (
@@ -241,6 +246,8 @@ def _run_registered(ctx):
     except Exception as exc:  # the generation's own failure: no usable response
         pending.failure = exc
         raise worker.DeliveryFailed(type(exc).__name__) from exc
+    finally:
+        _RUNNING_TURN.reset(running)
     if usage.get("generation_failed") is True:
         # A governed generator rejected its own output before it could be
         # delivered. Keep the existing failure/fallback path for its caller.
@@ -336,12 +343,15 @@ def submit_modern_operation(session, *, context, user_id, operation_type, genera
             candidates = configured_candidates(session, config)
             provider, model = tuple(reservation_model) if reservation_model else (None, None)
             reserve_for = reservation_candidate(candidates, provider, model)
+            turn = _RUNNING_TURN.get()
+            within = turn[0] if turn and turn[1] == str(user_id) else None
             auth = authorize_ai_operation(
                 session, operation_id=operation.id, actor_user_id=str(user_id), step_key=f"{operation_type}:1",
                 candidates=[list(pair) for pair in candidates],
                 max_input_tokens=INITIAL_INPUT_BOUND,
                 max_output_tokens=max(1, min(int(max_output_tokens or 1), INITIAL_OUTPUT_BOUND)),
                 reserve_for=list(reserve_for) if reserve_for is not None else None,
+                **({"within_operation_id": within} if within else {}),
             )
             refusal = None
             refusal_facts = {}

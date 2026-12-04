@@ -739,11 +739,16 @@ def _window(session, *, op, member, window, candidates, at):
 
 
 def _concurrent(session, filters, maximum, at, exclude):
-    """Operations whose reservation lease is live; a lapsed lease no longer occupies a slot."""
+    """Operations whose reservation lease is live; a lapsed lease no longer occupies a slot.
+
+    ``exclude`` is the operation being decided, or a tuple of it and the member's own running turn that
+    started it (a step within that turn, which waits for the step: the two never run independently).
+    """
+    excluded = tuple(exclude) if isinstance(exclude, (tuple, list)) else (exclude,)
     running = session.execute(
         select(AIBillingOperation.execution_deadline_at, AIBillingOperation.lease_seconds).where(
             *filters, AIBillingOperation.state == "authorized",
-            AIBillingOperation.expires_at > at, AIBillingOperation.operation_id != exclude,
+            AIBillingOperation.expires_at > at, AIBillingOperation.operation_id.not_in(excluded),
         )
     ).all()
     if len(running) < maximum:
@@ -758,7 +763,8 @@ def _concurrency(session, filters, maximum, at, exclude):
     return {"running": count}, available_again_at
 
 
-def _evaluate_capacity(session, *, op, account, tier_rules, candidates, unavailable_providers, at):
+def _evaluate_capacity(session, *, op, account, tier_rules, candidates, unavailable_providers, at,
+                       within_operation_id=None):
     """Fair use (D22; founder decision 2026-11-16).
 
     Every member is held to their own allowance inside this organization,
@@ -767,6 +773,10 @@ def _evaluate_capacity(session, *, op, account, tier_rules, candidates, unavaila
     never credits, so a purchased balance never buys past an allowance.
     """
     evidence = {"tier_priority": tier_rules["priority"]}
+    if within_operation_id is not None:
+        # A step started by the member's own running turn is part of that turn: the turn does not occupy a
+        # second concurrency slot against it. Windows still count the step as an operation.
+        evidence["within_operation"] = within_operation_id
     if account.status != "active":
         return "account_restricted", None, evidence
     org_rules, member_rules = tier_rules["organization"], tier_rules["member"]
@@ -781,7 +791,8 @@ def _evaluate_capacity(session, *, op, account, tier_rules, candidates, unavaila
                                   ("member", member_rules, member_running)):
         if rules and rules["max_concurrent"] is not None:
             checks.append((f"{scope}_concurrency", None, lambda r=rules, f=filters: _concurrency(
-                session, f, r["max_concurrent"], at, op.operation_id)))
+                session, f, r["max_concurrent"], at,
+                (op.operation_id, within_operation_id) if within_operation_id else op.operation_id)))
     for reason, window_key, check in checks:
         found, available_again_at = check()
         evidence[f"{reason}:{window_key}" if window_key else reason] = found
@@ -929,13 +940,18 @@ def preflight_ai_operation(session, *, operation_id, actor_user_id, candidates, 
 
 def authorize_ai_operation(session, *, operation_id, actor_user_id, step_key, candidates, max_input_tokens,
                            max_output_tokens, root_operation_id=None, resumed_from_operation_id=None,
-                           unavailable_providers=None, reserve_for=None):
+                           unavailable_providers=None, reserve_for=None, within_operation_id=None):
     """Bind pricing and capacity, reserve credits, then authorize capacity (D06, D21, D22).
 
     ``reserve_for`` names the candidate the work is routed to: the first hold is
     priced at that model's bound rates. The other candidates stay authorized
     (fallbacks and tool calls), and settlement charges the actual usage of
     whichever model delivered. Without it, the costliest candidate is held.
+
+    ``within_operation_id`` names the member's own running operation (a conversation turn) that started this
+    one as a step and waits for it. That turn is not counted against this step's concurrency limits; it must
+    be live, authorized, the same member's, in the same organization and billing account, and not itself a
+    step of another turn. Everything else (credits, holds, windows, runaway bounds) is unchanged.
 
     The hold is a reservation lease: the running worker renews it with
     ``renew_ai_operation_reservation`` and no provider call may start after
@@ -961,6 +977,8 @@ def authorize_ai_operation(session, *, operation_id, actor_user_id, step_key, ca
     }
     if reserve_pair is not None:  # absent keeps earlier operations' fingerprints unchanged
         facts["reserve_for"] = list(reserve_pair)
+    if within_operation_id is not None:  # likewise
+        facts["within"] = within_operation_id
     fingerprint = _fingerprint(facts)
 
     op_row = session.get(AIOperation, operation_id)
@@ -995,6 +1013,9 @@ def authorize_ai_operation(session, *, operation_id, actor_user_id, step_key, ca
             raise StepAlreadySettledError("this step was already completed and settled; it is never repeated")
 
     at = _clock(session)
+    if within_operation_id is not None:
+        _require_running_turn(session, within_operation_id, operation_id=operation_id, actor_user_id=actor_user_id,
+                              organization_id=op_row.organization_id, account_id=account.id, at=at)
     pricing, per_usd = _effective_pricing(session, at)
     rates = {pair: _rate(session, pricing.id, *pair) for pair in pairs}
     capacity, rules = _effective_capacity(session, at)
@@ -1060,7 +1081,7 @@ def authorize_ai_operation(session, *, operation_id, actor_user_id, step_key, ca
     decided_at = _clock(session)
     reason, available_again_at, evidence = _evaluate_capacity(
         session, op=op, account=account, tier_rules=tier_rules, candidates=pairs,
-        unavailable_providers=unavailable_providers, at=decided_at,
+        unavailable_providers=unavailable_providers, at=decided_at, within_operation_id=within_operation_id,
     )
     session.add(AICapacityDecision(
         operation_id=operation_id, capacity_policy_version_id=capacity.id,
@@ -1082,6 +1103,22 @@ def authorize_ai_operation(session, *, operation_id, actor_user_id, step_key, ca
               result_id=operation_id)
     op._reservation_id = reservation.id
     return _authorization_result(op, replay=False, available=available)
+
+
+def _require_running_turn(session, turn_id, *, operation_id, actor_user_id, organization_id, account_id, at):
+    """The turn a step runs within: the same member's live, authorized operation, and not itself a step."""
+    turn = session.get(AIBillingOperation, turn_id)
+    if turn is None or turn_id == operation_id:
+        raise AIBillingStateError("the turn this step runs within does not exist")
+    if (turn.actor_user_id != actor_user_id or turn.organization_id != organization_id
+            or turn.billing_account_id != account_id):
+        raise AIBillingIsolationError("a step runs only within the same member's own turn")
+    if turn.state != "authorized" or _utc(turn.expires_at) <= at:
+        raise AIBillingStateError("the turn this step runs within is no longer running")
+    decision = session.execute(select(AICapacityDecision.evidence_json).where(
+        AICapacityDecision.operation_id == turn_id)).scalar_one_or_none()
+    if isinstance(decision, dict) and decision.get("within_operation"):
+        raise AIBillingStateError("a step cannot start further steps of its own")
 
 
 def _lease_limit(op):

@@ -5736,6 +5736,14 @@ def _execute_local_tool_inner(tool_name, tool_input, *, readiness, user, user_id
                 )
                 result = {**_scoring_tool_failure(payload["error"], code=payload["code"]),
                           "ends_turn": True, "insufficient_credits": payload}
+            elif isinstance(exc, ModernOperationRefused) and tool_name == "generate_scorecard":
+                # Billing refused to start this step (capacity, timing): nothing ran and nothing was charged.
+                # End the turn with the plain scoring answer; another AI round could not start it either.
+                current_app.logger.warning("%s refused before it ran: %s", tool_name, exc.code)
+                result = {**_scoring_tool_failure(
+                    "Jaspen couldn't complete scoring. Your request is saved. Try again.",
+                    code="scoring_refused", error_type=exc.code,
+                ), "ends_turn": True}
             elif tool_name != "generate_scorecard":
                 raise
             else:
