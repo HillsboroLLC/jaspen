@@ -99,10 +99,7 @@ def message_create(client, *, candidates, stream=False, **kwargs):
             last_error = exc
             continue
         if call is not None:
-            input_tokens, output_tokens, cache_write, cache_read = usage_breakdown(response)
-            call.report("succeeded", input_tokens=input_tokens, output_tokens=output_tokens,
-                        request_id=getattr(response, "id", None), cache_write_tokens=cache_write,
-                        cache_read_tokens=cache_read)
+            _report_success(call, response)
         return response, candidate
     if last_error:
         raise last_error
@@ -130,11 +127,7 @@ class _ObservedStreamManager:
     def __exit__(self, exc_type, exc, tb):
         if exc_type is None:
             try:
-                final = self._stream.get_final_message()
-                input_tokens, output_tokens, cache_write, cache_read = usage_breakdown(final)
-                self._call.report("succeeded", input_tokens=input_tokens, output_tokens=output_tokens,
-                                  request_id=getattr(final, "id", None), cache_write_tokens=cache_write,
-                                  cache_read_tokens=cache_read)
+                _report_success(self._call, self._stream.get_final_message())
             except Exception as error:  # usage unknown: reported, never guessed
                 self._call.report("abandoned", error=error)
         else:
@@ -260,6 +253,28 @@ def response_text(response):
 def stop_reason(message):
     """The message's stop reason, or None when it has none."""
     return str(getattr(message, "stop_reason", "") or "").strip() or None
+
+
+class TruncatedToolCall(Exception):
+    """A response cut off at its output limit while it was asking for a tool: the tool input is incomplete.
+
+    The call is recorded as failed (Jaspen's output limit cut it off, so it delivered nothing), which makes
+    the next request a new attempt and leaves this one Jaspen-absorbed under the existing settlement."""
+
+
+def tool_call_truncated(message):
+    """True when the message stopped at its output limit with a tool request in it."""
+    return (str(getattr(message, "stop_reason", "") or "").strip().lower() == "max_tokens"
+            and bool(tool_use_blocks(getattr(message, "content", None))))
+
+
+def _report_success(call, message):
+    input_tokens, output_tokens, cache_write, cache_read = usage_breakdown(message)
+    truncated = tool_call_truncated(message)
+    call.report("failed" if truncated else "succeeded", input_tokens=input_tokens, output_tokens=output_tokens,
+                request_id=getattr(message, "id", None), cache_write_tokens=cache_write,
+                cache_read_tokens=cache_read,
+                error=TruncatedToolCall("tool input cut off at the output limit") if truncated else None)
 
 
 def is_refusal(message):

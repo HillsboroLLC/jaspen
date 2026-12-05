@@ -281,3 +281,84 @@ def test_approving_the_rubric_does_not_score(client, app, db, team, no_ai):
     stored = _stored(thread_id).payload
     assert not (stored.get("result") or {}).get("scorecard_snapshots")
     assert not stored.get("scoring_intent")
+
+
+# ── Revising an approved rubric (Dec 5 2026 Free comparison: revisions were a dead end) ──
+
+def _finish_turn(team, thread_id, result):
+    """What the turn does with the tool's result: apply it to the session and show its card."""
+    from app.routes import ai_agent
+    from app.routes.sessions import save_user_sessions
+    payload = json.loads(json.dumps(_stored(thread_id).payload))
+    ai_agent._apply_rubric_action_to_session(payload, [{"tool": "set_scoring_rubric", "result": result}])
+    payload["chat_history"].append({"role": "assistant", "content": "",
+                                    "artifact": ai_agent._rubric_card(payload["scoring_rubric"])})
+    assert save_user_sessions(team["owner"].id, {thread_id: payload})
+
+
+def _revise(team, thread_id, *, quote=None, source="jaspen"):
+    from app.routes import ai_agent
+    return ai_agent._execute_mutation_tool(
+        "set_scoring_rubric",
+        {"criteria": [{"label": "Value", "weight": 50}, {"label": "Risk", "weight": 30},
+                      {"label": "Staffing risk", "weight": 20, "is_risk": True}],
+         "criteria_source": source, **({"user_request_quote": quote} if quote else {})},
+        user=team["owner"], user_id=team["owner"].id, thread_id=thread_id,
+        user_message="Add a criterion for staffing risk at about 20% of the weight.",
+    )
+
+
+@pytest.mark.parametrize("quote,source", [
+    (None, "jaspen"),
+    # The AI meant the user's instruction but abbreviated the quote: the revision still reaches the user.
+    ("add a criterion for staffing risk ... 20%", "user"),
+])
+def test_a_revised_approved_rubric_is_shown_approved_and_scored(client, app, db, team, no_ai, quote, source):
+    approved = {**json.loads(json.dumps(RUBRIC)), "approval_status": "approved", "source": "user"}
+    thread_id = _seed(team, rubric=approved)
+    approved_version = _version(thread_id)
+
+    result = _revise(team, thread_id, quote=quote, source=source)
+
+    assert result["ok"] and result["artifact"]["data"]["status"] != "approved"
+    stored = _stored(thread_id).payload
+    revision = stored["scoring_rubric"]
+    assert revision["approval_status"] == "proposed"
+    assert [c["label"] for c in revision["criteria"]] == ["Value", "Risk", "Staffing risk"]
+    assert revision["revision_of"] == approved_version
+    assert [r["approval_status"] for r in stored["rubric_history"]] == ["approved"]
+    assert "rubric_proposal" not in stored
+    # Not scored on the revision before the user approves it.
+    assert _guard({"scoring_rubric": json.loads(json.dumps(revision))}, turn=3)["code"] == "rubric_approval_required"
+
+    _finish_turn(team, thread_id, result)
+    stored = _stored(thread_id).payload
+    assert [r["approval_status"] for r in stored["rubric_history"]] == ["approved"]  # recorded once
+    response = client.post(_approve_url(thread_id), headers=_headers(app, team["owner"]),
+                           json={"version": _version(thread_id)})
+
+    assert response.status_code == 200, response.get_json()
+    now = _stored(thread_id).payload["scoring_rubric"]
+    assert now["approval_status"] == "approved"
+    assert [c["label"] for c in now["criteria"]] == ["Value", "Risk", "Staffing risk"]
+    assert _guard({"scoring_rubric": now}, turn=3) is None  # proceeds to scoring
+
+
+def test_going_back_to_the_approved_rubric_restores_its_approval(app, db, team):
+    approved = {**json.loads(json.dumps(RUBRIC)), "approval_status": "approved", "source": "user"}
+    thread_id = _seed(team, rubric=approved)
+    from app.routes import ai_agent
+
+    def set_rubric(message, **extra):
+        return ai_agent._execute_mutation_tool(
+            "set_scoring_rubric",
+            {"criteria": [{"label": "Value", "weight": 60}, {"label": "Risk", "weight": 40}], **extra},
+            user=team["owner"], user_id=team["owner"].id, thread_id=thread_id, user_message=message)
+
+    # The user's own Value 60 / Risk 40, approved, then a revision, then back to their version.
+    assert set_rubric("Use Value 60 and Risk 40.", criteria_source="user",
+                      user_request_quote="Value 60 and Risk 40")["rubric"]["approval_status"] == "approved"
+    _revise(team, thread_id)
+    back = set_rubric("Actually, go back to what I had.", criteria_source="jaspen")
+    assert back["ok"]
+    assert _stored(thread_id).payload["scoring_rubric"]["approval_status"] == "approved"

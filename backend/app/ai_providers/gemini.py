@@ -99,7 +99,8 @@ def messages_from_history(messages, *, message_text, user_content):
     return output
 
 
-def chat_completion(*, model_name, system_prompt, messages, tools, max_tokens, temperature, api_key, stream=False):
+def chat_completion(*, model_name, system_prompt, messages, tools, max_tokens, temperature, api_key, stream=False,
+                    tool_choice="auto"):
     """POST one chat completion. ``messages`` are already in chat format.
 
     Returns the ``requests`` response; raises on an HTTP error status.
@@ -115,7 +116,7 @@ def chat_completion(*, model_name, system_prompt, messages, tools, max_tokens, t
     }
     if tools:
         payload["tools"] = tools
-        payload["tool_choice"] = "auto"
+        payload["tool_choice"] = tool_choice
     if stream:
         payload["stream"] = True
         payload["stream_options"] = {"include_usage": True}
@@ -146,13 +147,16 @@ def chat_completion(*, model_name, system_prompt, messages, tools, max_tokens, t
         if stream:
             response._jaspen_observed_call = call  # reported when iter_stream_payloads ends
         else:
-            usage = {}
+            usage, truncated = {}, False
             try:
-                usage = (response.json() or {}).get("usage") or {}
+                body = response.json() or {}
+                usage = body.get("usage") or {}
+                truncated = tool_call_truncated(first_choice(body)[0])
             except Exception:  # an unreadable body: usage unknown
                 usage = {}
-            call.report("succeeded", input_tokens=usage.get("prompt_tokens"),
-                        output_tokens=usage.get("completion_tokens"), status_code=response.status_code)
+            call.report("failed" if truncated else "succeeded", input_tokens=usage.get("prompt_tokens"),
+                        output_tokens=usage.get("completion_tokens"), status_code=response.status_code,
+                        error=TruncatedToolCall("tool input cut off at the output limit") if truncated else None)
     return response
 
 
@@ -166,6 +170,17 @@ def first_choice(payload):
     message = choice.get("message") if isinstance(choice, dict) else {}
     message = message if isinstance(message, dict) else {}
     return choice, message
+
+
+class TruncatedToolCall(Exception):
+    """A completion cut off at its output limit while it was asking for a tool (see the Anthropic adapter)."""
+
+
+def tool_call_truncated(choice, message=None):
+    """True when the choice stopped at its output limit with a tool request in it."""
+    message = message if isinstance(message, dict) else ((choice or {}).get("message") or {})
+    return (str((choice or {}).get("finish_reason") or "").strip().lower() in {"length", "max_tokens"}
+            and bool(message_tool_calls(message)))
 
 
 def finish_reason(choice):
@@ -249,7 +264,7 @@ def iter_stream_payloads(response):
     succeeded with the last usage chunk, or abandoned or failed when it stops early.
     """
     call = getattr(response, "_jaspen_observed_call", None)
-    usage = {}
+    usage, asked_tool, stopped = {}, False, ""
     try:
         for raw_line in response.iter_lines(decode_unicode=True):
             line = str(raw_line or "").strip()
@@ -261,6 +276,11 @@ def iter_stream_payloads(response):
             payload = json.loads(data_text)
             if isinstance(payload, dict) and isinstance(payload.get("usage"), dict):
                 usage = payload["usage"]
+            for choice in (payload.get("choices") or []) if isinstance(payload, dict) else []:
+                if isinstance(choice, dict):
+                    delta = choice.get("delta") if isinstance(choice.get("delta"), dict) else {}
+                    asked_tool = asked_tool or bool(delta.get("tool_calls"))
+                    stopped = str(choice.get("finish_reason") or "").strip().lower() or stopped
             yield payload
     except GeneratorExit:
         if call is not None:
@@ -273,8 +293,10 @@ def iter_stream_payloads(response):
                         output_tokens=usage.get("completion_tokens"), error=exc)
         raise
     if call is not None:
-        call.report("succeeded", input_tokens=usage.get("prompt_tokens"),
-                    output_tokens=usage.get("completion_tokens"), status_code=getattr(response, "status_code", None))
+        truncated = asked_tool and stopped in {"length", "max_tokens"}
+        call.report("failed" if truncated else "succeeded", input_tokens=usage.get("prompt_tokens"),
+                    output_tokens=usage.get("completion_tokens"), status_code=getattr(response, "status_code", None),
+                    error=TruncatedToolCall("tool input cut off at the output limit") if truncated else None)
 
 
 def stream_chunk(payload):
@@ -292,6 +314,14 @@ def stream_chunk(payload):
     if not isinstance(delta, dict):
         return usage, None
     return usage, delta
+
+
+def chunk_finish_reason(payload):
+    """The first choice's finish reason in a streamed chunk, or None."""
+    choices = payload.get("choices") if isinstance(payload, dict) else None
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        return None
+    return str(choices[0].get("finish_reason") or "").strip().lower() or None
 
 
 def delta_text(delta):

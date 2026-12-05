@@ -189,12 +189,15 @@ from app.intake_readiness import (
 )
 
 # ── Per-plan rate limits for AI session routes ────────────────────────────────
-# Each function returns a flask-limiter limit string based on the calling
-# user's subscription plan. These stack with the per-route burst limits (C).
-# Tiers: free ≤ starter ≤ essential ≤ team ≤ enterprise.
+# Each function returns a flask-limiter limit string for the plan of the
+# organization the user's AI work is billed to (billed_plan_key). These stack
+# with the per-route burst limits (C). Free's monthly credits are its budget;
+# its request limit only stops abuse, and fits a complete decision session
+# (chat, rubric, scoring and follow-ups share one counter). Starter/Essential
+# floors are a separate, pending decision (Dec 5 2026).
 
 _PLAN_HOURLY_LIMITS = {
-    'free':       '5 per hour',
+    'free':       '20 per hour',
     'starter':    '10 per hour',
     'essential':  '20 per hour',
     'team':       '60 per hour',
@@ -202,12 +205,20 @@ _PLAN_HOURLY_LIMITS = {
 }
 
 _PLAN_DAILY_LIMITS = {
-    'free':       '10 per day',
+    'free':       '40 per day',
     'starter':    '25 per day',
     'essential':  '50 per day',
     'team':       '150 per day',
     'business': '500 per day',
 }
+
+def _request_limit_plan(user):
+    """The public plan whose request limits apply: the billed organization's entitlement."""
+    if not user:
+        return 'free'
+    from app.billing_runtime_readers import billed_plan_key
+    return to_public_plan(billed_plan_key(user))
+
 
 def _plan_hourly_limit():
     """Dynamic rate-limit string based on the current user's plan."""
@@ -218,7 +229,7 @@ def _plan_hourly_limit():
             from app.founder_entitlements import founder_limits_active, FOUNDER_HOURLY_REQUEST_LIMIT
             if founder_limits_active(user):
                 return f'{FOUNDER_HOURLY_REQUEST_LIMIT} per hour'
-        plan = to_public_plan(user.subscription_plan) if user else 'free'
+        plan = _request_limit_plan(user)
         return _PLAN_HOURLY_LIMITS.get(plan, _PLAN_HOURLY_LIMITS['free'])
     except Exception:
         return _PLAN_HOURLY_LIMITS['free']
@@ -232,7 +243,7 @@ def _plan_daily_limit():
             from app.founder_entitlements import founder_limits_active, FOUNDER_DAILY_REQUEST_LIMIT
             if founder_limits_active(user):
                 return f'{FOUNDER_DAILY_REQUEST_LIMIT} per day'
-        plan = to_public_plan(user.subscription_plan) if user else 'free'
+        plan = _request_limit_plan(user)
         return _PLAN_DAILY_LIMITS.get(plan, _PLAN_DAILY_LIMITS['free'])
     except Exception:
         return _PLAN_DAILY_LIMITS['free']
@@ -511,7 +522,7 @@ def ai_usage_daily_status():
     if not user:
         return jsonify({"error": "User not found"}), 404
 
-    plan_key = to_public_plan(effective_plan_key(user))
+    plan_key = _request_limit_plan(user)
     daily_limit = _limit_count(_plan_daily_limit(), default=_limit_count(_PLAN_DAILY_LIMITS['free']))
     hourly_limit = _limit_count(_plan_hourly_limit(), default=_limit_count(_PLAN_HOURLY_LIMITS['free']))
     rate_key = f"user:{user_id}"
@@ -5659,7 +5670,8 @@ _anthropic_request_timeout_seconds = anthropic_provider.request_timeout_seconds
 _gemini_request_timeouts = gemini_provider.request_timeouts
 
 
-def _gemini_openai_request(*, model_name, system_prompt, messages, tools, max_tokens, temperature, stream=False):
+def _gemini_openai_request(*, model_name, system_prompt, messages, tools, max_tokens, temperature, stream=False,
+                           tool_choice="auto"):
     return gemini_provider.chat_completion(
         model_name=model_name,
         system_prompt=system_prompt,
@@ -5669,7 +5681,60 @@ def _gemini_openai_request(*, model_name, system_prompt, messages, tools, max_to
         temperature=temperature,
         stream=stream,
         api_key=_gemini_api_key(),
+        tool_choice=tool_choice,
     )
+
+
+def _tool_round_max_output_tokens(plan_cap):
+    """The output allowance for the call after a cut-off tool request: room for a complete request, bounded."""
+    raw = current_app.config.get("AI_AGENT_TOOL_ROUND_MAX_OUTPUT_TOKENS") or os.getenv(
+        "AI_AGENT_TOOL_ROUND_MAX_OUTPUT_TOKENS")
+    try:
+        allowance = int(raw) if raw is not None else 4096
+    except (TypeError, ValueError):
+        allowance = 4096
+    return max(int(plan_cap or 0), allowance)
+
+
+class _CutOffToolRequests:
+    """Shared by the four tool loops: a tool request cut off at the output limit is never run.
+
+    Its input is incomplete, so running it would save partial facts or fail on missing fields. The model is
+    told in the tool result that nothing was saved and gets one more call with room for a complete request
+    (``max_tokens``). If that is cut off too, the next call may only answer in words (``words_only``), so the
+    turn always ends with a delivered reply. The provider adapters record a cut-off call as failed, so the
+    existing settlement leaves it Jaspen-absorbed.
+    """
+
+    RESULT = {
+        "ok": False,
+        "code": "tool_input_cut_off",
+        "error": ("Not run: this request reached the output limit before its input was complete, so nothing "
+                  "was saved. Send a complete request; split a long one into smaller calls."),
+    }
+
+    def __init__(self, plan_cap):
+        self.plan_cap = int(plan_cap or 0)
+        self.count = 0
+        self.owes_call = False
+
+    def cut_off(self):
+        """Record one cut-off response; the payload to return for each of its tool requests (``None`` once
+        recovery is spent: stop the loop)."""
+        if self.count >= 2:
+            return None
+        self.count += 1
+        self.owes_call = True
+        return dict(self.RESULT)
+
+    def next_call(self):
+        """Consume the owed call (if any) and return ``max_tokens`` for the next request."""
+        self.owes_call = False
+        return _tool_round_max_output_tokens(self.plan_cap) if self.count == 1 else self.plan_cap
+
+    @property
+    def words_only(self):
+        return self.count >= 2
 
 
 _parse_openai_tool_call_arguments = gemini_provider.parse_tool_call_arguments
@@ -10017,29 +10082,31 @@ def _execute_mutation_tool(tool_name, tool_input, *, user, user_id, thread_id, v
             isinstance(existing_rubric, dict)
             and rubric_identity(existing_rubric)["criteria"] == rubric_identity({"criteria": criteria})["criteria"]
         )
+        previous_approved = None
         if rubric_is_approved(existing_rubric) and not user_approved:
-            proposal = {
-                "criteria": criteria,
-                "source": "jaspen_proposed",
-                "created_at": _iso_now(),
-                "approval_status": "proposed",
-            }
-            if isinstance(_sess, dict) and not same_as_existing:
-                _sess["rubric_proposal"] = proposal
-                sessions[_key or thread_id] = _sess
-                save_one_project(user_id, sessions, _key or thread_id)
-            return {
-                "ok": True,
-                "tool": tool_name,
-                "rubric": existing_rubric,
-                "proposed_rubric": None if same_as_existing else proposal,
-                "approved_rubric_preserved": True,
-                "confirmation": (
-                    "The approved scoring rubric remains unchanged."
-                    if same_as_existing
-                    else "I saved the suggested rubric separately. The approved scoring rubric remains unchanged until you explicitly replace it."
-                ),
-            }
+            if same_as_existing:
+                return {
+                    "ok": True,
+                    "tool": tool_name,
+                    "rubric": existing_rubric,
+                    "approved_rubric_preserved": True,
+                    "confirmation": "The approved scoring rubric remains unchanged.",
+                }
+        if rubric_is_approved(existing_rubric) and not same_as_existing:
+            # A revision of an approved rubric becomes the rubric the user sees and approves (a user-directed
+            # one is approved already); the approved version stays in the history as lineage, and a proposed
+            # revision is not scored on until the user approves it or asks to score.
+            previous_approved = existing_rubric
+        history = list(_sess.get("rubric_history") or []) if isinstance(_sess, dict) else []
+        if previous_approved is not None and (
+                not history or rubric_version(history[-1]) != rubric_version(previous_approved)):
+            history = [*history, copy.deepcopy(previous_approved)][-10:]
+        restored = next(
+            (item for item in reversed(history) if not user_approved and isinstance(item, dict)
+             and rubric_is_approved(item)
+             and rubric_identity(item)["criteria"] == rubric_identity({"criteria": criteria})["criteria"]),
+            None,
+        )
         rubric_obj = {
             "criteria": criteria,
             "source": "user" if user_approved else "jaspen_proposed",
@@ -10048,6 +10115,11 @@ def _execute_mutation_tool(tool_name, tool_input, *, user, user_id, thread_id, v
         }
         if user_approved:
             rubric_obj["approved_by_user_at"] = _iso_now()
+        if restored is not None:
+            # Going back to a version the user already approved restores that approval.
+            rubric_obj = copy.deepcopy(restored)
+        if previous_approved is not None:
+            rubric_obj["revision_of"] = rubric_version(previous_approved)
         weighted_criteria = [item for item in criteria if not item.get("gate")]
         if len(weighted_criteria) == 1 and not user_approved:
             label = weighted_criteria[0].get("label") or weighted_criteria[0].get("key") or "this criterion"
@@ -10065,6 +10137,10 @@ def _execute_mutation_tool(tool_name, tool_input, *, user, user_id, thread_id, v
         try:
             if isinstance(_sess, dict):
                 _sess["scoring_rubric"] = rubric_obj
+                if previous_approved is not None:
+                    _sess["rubric_history"] = history
+                    _sess.pop("rubric_proposal", None)
+                    _sess.pop("scoring_with_proposed_rubric", None)
                 sessions[_key or thread_id] = _sess
                 save_one_project(user_id, sessions, _key or thread_id)
         except Exception:
@@ -10082,6 +10158,7 @@ def _execute_mutation_tool(tool_name, tool_input, *, user, user_id, thread_id, v
             "ok": True,
             "tool": tool_name,
             "rubric": rubric_obj,
+            **({"previous_approved_rubric": previous_approved} if previous_approved is not None else {}),
             "confirmation": (
                 f"User-approved scoring rubric saved: {summary}."
                 if user_approved
@@ -12380,14 +12457,30 @@ def _generate_assistant_reply_anthropic(
         ))
 
         # Tool loop: allow Claude to call local readiness/data-contract tools.
-        for _ in range(3):
+        cut_offs = _CutOffToolRequests(max_tokens)
+        rounds = 0
+        while True:
             tool_blocks = anthropic_provider.tool_use_blocks(response.content)
             if not tool_blocks:
                 break
-
-            tool_results = []
-            round_start = len(executed_actions)
-            for block in tool_blocks:
+            if anthropic_provider.tool_call_truncated(response):
+                cut_off = cut_offs.cut_off()
+                if cut_off is None:
+                    break
+                tool_results = [
+                    anthropic_provider.tool_result_block(anthropic_provider.tool_use_call(block)[1], cut_off)
+                    for block in tool_blocks
+                ]
+                round_start = len(executed_actions)
+                tool_blocks_to_run = []
+            else:
+                if rounds >= 3:
+                    break
+                rounds += 1
+                tool_results = []
+                round_start = len(executed_actions)
+                tool_blocks_to_run = tool_blocks
+            for block in tool_blocks_to_run:
                 tool_name, tool_use_id, tool_input = anthropic_provider.tool_use_call(block)
 
                 is_mutation = _is_mutation_tool(tool_name)
@@ -12430,7 +12523,7 @@ def _generate_assistant_reply_anthropic(
                     })
                 tool_results.append(anthropic_provider.tool_result_block(tool_use_id, _model_tool_result(result_payload)))
 
-            if _round_ends_turn(executed_actions[round_start:], len(tool_blocks)):
+            if tool_blocks_to_run and _round_ends_turn(executed_actions[round_start:], len(tool_blocks)):
                 break  # the saved card ends the turn: no second provider call
             messages.extend(anthropic_provider.tool_round_messages(response.content, tool_results))
             budget_result = plan_context_request(
@@ -12447,11 +12540,12 @@ def _generate_assistant_reply_anthropic(
             response, resolved_model_name = _anthropic_message_create(
                 client,
                 model_name=model_name,
-                max_tokens=max_tokens,
+                max_tokens=cut_offs.next_call(),
                 temperature=temperature,
                 system=system_prompt,
                 tools=tools,
                 messages=messages,
+                **({"tool_choice": {"type": "none"}} if cut_offs.words_only else {}),
             )
             response_input_tokens, response_output_tokens = anthropic_provider.usage_counts(response)
             last_request_input_tokens = response_input_tokens
@@ -12651,17 +12745,22 @@ def _stream_assistant_reply_events_anthropic(
     try:
         total_input_tokens += int(summary_usage.get("input_tokens", 0) or 0)
         total_output_tokens += int(summary_usage.get("output_tokens", 0) or 0)
-        for _ in range(3):
+        cut_offs = _CutOffToolRequests(max_tokens)
+        rounds = 0
+        while rounds < 3 or cut_offs.owes_call:
+            words_only = cut_offs.words_only
             manager, resolved_model_name = _anthropic_message_create(
                 client,
                 model_name=model_name,
                 stream=True,
-                max_tokens=max_tokens,
+                max_tokens=cut_offs.next_call(),
                 temperature=temperature,
                 system=system_prompt,
                 tools=tools,
                 messages=messages,
+                **({"tool_choice": {"type": "none"}} if words_only else {}),
             )
+            round_text_start = len(streamed_reply_parts)
             with manager as stream:
                 for text in anthropic_provider.iter_text_deltas(stream):
                     if _scoring_outcome_card_action(executed_actions):
@@ -12717,7 +12816,21 @@ def _stream_assistant_reply_events_anthropic(
 
             tool_results = []
             round_start = len(executed_actions)
-            for block in tool_blocks:
+            tool_blocks_to_run = tool_blocks
+            if anthropic_provider.tool_call_truncated(final_message):
+                cut_off = cut_offs.cut_off()
+                if cut_off is None:
+                    break
+                # The cut-off request is not run; its words are replaced by the next call's.
+                del streamed_reply_parts[round_text_start:]
+                tool_results = [
+                    anthropic_provider.tool_result_block(anthropic_provider.tool_use_call(block)[1], cut_off)
+                    for block in tool_blocks
+                ]
+                tool_blocks_to_run = []
+            else:
+                rounds += 1
+            for block in tool_blocks_to_run:
                 tool_name, tool_use_id, tool_input = anthropic_provider.tool_use_call(block)
 
                 yield {"type": "tool_use", "tool": tool_name, "input": tool_input}
@@ -12762,7 +12875,7 @@ def _stream_assistant_reply_events_anthropic(
                 yield {"type": "tool_result", "tool": tool_name, "result": result_payload}
                 tool_results.append(anthropic_provider.tool_result_block(tool_use_id, _model_tool_result(result_payload)))
 
-            if _round_ends_turn(executed_actions[round_start:], len(tool_blocks)):
+            if tool_blocks_to_run and _round_ends_turn(executed_actions[round_start:], len(tool_blocks)):
                 break  # the saved card ends the turn: no second provider call
             messages.extend(anthropic_provider.tool_round_messages(getattr(final_message, "content", None), tool_results))
             budget_result = plan_context_request(
@@ -12969,7 +13082,11 @@ def _generate_assistant_reply_gemini(
     last_request_input_tokens = 0
     completed_provider_rounds = []
     try:
-        for _ in range(3):
+        cut_offs = _CutOffToolRequests(max_tokens)
+        rounds = 0
+        while rounds < 3 or cut_offs.owes_call:
+            words_only = cut_offs.words_only
+            call_max_tokens = cut_offs.next_call()
             budget_result = plan_context_request(
                 system_prompt=system_prompt,
                 messages=openai_messages,
@@ -12984,9 +13101,10 @@ def _generate_assistant_reply_gemini(
                 system_prompt=budget_result.system_prompt,
                 messages=budget_result.messages,
                 tools=tools,
-                max_tokens=max_tokens,
+                max_tokens=call_max_tokens,
                 temperature=temperature,
                 stream=False,
+                **({"tool_choice": "none"} if words_only else {}),
             )
             payload = response.json()
             round_usage = _openai_usage_to_internal(
@@ -13025,7 +13143,17 @@ def _generate_assistant_reply_gemini(
             openai_messages.append(gemini_provider.assistant_tool_call_message(message.get("content"), tool_calls))
 
             round_start = len(executed_actions)
-            for tool_call in tool_calls:
+            tool_calls_to_run = tool_calls
+            if gemini_provider.tool_call_truncated(choice, message):
+                cut_off = cut_offs.cut_off()
+                if cut_off is None:
+                    openai_messages.pop()
+                    break
+                for tool_call in tool_calls:
+                    openai_messages.append(gemini_provider.tool_result_message(tool_call, cut_off))
+                continue
+            rounds += 1
+            for tool_call in tool_calls_to_run:
                 tool_name, tool_input = gemini_provider.tool_call_request(tool_call)
                 undo_snapshot = _maybe_capture_turn_undo_snapshot(
                     undo_snapshot,
@@ -13224,10 +13352,15 @@ def _stream_assistant_reply_events_gemini(
     last_request_input_tokens = 0
     completed_provider_rounds = []
     try:
-        for _ in range(3):
+        cut_offs = _CutOffToolRequests(max_tokens)
+        rounds = 0
+        while rounds < 3 or cut_offs.owes_call:
+            words_only = cut_offs.words_only
+            call_max_tokens = cut_offs.next_call()
             streamed_parts = []
             tool_calls_by_index = {}
             usage_payload = {}
+            stopped = None
             budget_result = plan_context_request(
                 system_prompt=system_prompt,
                 messages=openai_messages,
@@ -13242,11 +13375,13 @@ def _stream_assistant_reply_events_gemini(
                 system_prompt=budget_result.system_prompt,
                 messages=budget_result.messages,
                 tools=tools,
-                max_tokens=max_tokens,
+                max_tokens=call_max_tokens,
                 temperature=temperature,
                 stream=True,
+                **({"tool_choice": "none"} if words_only else {}),
             )
             for payload in gemini_provider.iter_stream_payloads(response):
+                stopped = gemini_provider.chunk_finish_reason(payload) or stopped
                 chunk_usage, delta = gemini_provider.stream_chunk(payload)
                 if chunk_usage is not None:
                     usage_payload = chunk_usage
@@ -13304,6 +13439,15 @@ def _stream_assistant_reply_events_gemini(
 
             openai_messages.append(gemini_provider.assistant_tool_call_message("".join(streamed_parts) or None, tool_calls))
             round_start = len(executed_actions)
+            if stopped in {"length", "max_tokens"}:
+                cut_off = cut_offs.cut_off()
+                if cut_off is None:
+                    openai_messages.pop()
+                    break
+                for tool_call in tool_calls:
+                    openai_messages.append(gemini_provider.tool_result_message(tool_call, cut_off))
+                continue
+            rounds += 1
             for tool_call in tool_calls:
                 tool_name, tool_input = gemini_provider.tool_call_request(tool_call)
                 yield {"type": "tool_use", "tool": tool_name, "input": tool_input}
@@ -15034,10 +15178,16 @@ def _apply_rubric_action_to_session(session, actions):
             if isinstance(rubric, dict) and isinstance(rubric.get("criteria"), list):
                 from ..decision_state import rubric_is_approved
                 existing = session.get("scoring_rubric") if isinstance(session.get("scoring_rubric"), dict) else None
-                if rubric_is_approved(existing) and not rubric_is_approved(rubric):
-                    proposal = result.get("proposed_rubric")
-                    if isinstance(proposal, dict):
-                        session["rubric_proposal"] = proposal
+                previous = result.get("previous_approved_rubric")
+                if isinstance(previous, dict) and rubric_is_approved(existing):
+                    # A revision of the approved rubric: keep the approved one as lineage.
+                    history = list(session.get("rubric_history") or [])
+                    if not history or rubric_version(history[-1]) != rubric_version(previous):
+                        history = [*history, previous][-10:]
+                    session["rubric_history"] = history
+                    session.pop("rubric_proposal", None)
+                    session.pop("scoring_with_proposed_rubric", None)
+                elif rubric_is_approved(existing) and not rubric_is_approved(rubric):
                     continue
                 durable_rubric = dict(rubric)
                 if durable_rubric.get("approval_status") == "proposed":

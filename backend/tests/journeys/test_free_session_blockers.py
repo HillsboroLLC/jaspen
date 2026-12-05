@@ -1,0 +1,341 @@
+"""The three blockers that stopped a Free decision session (Dec 5 2026 staging comparison).
+
+1. Rubric revisions after approval: covered in ``test_rubric_direct_actions.py`` (revise → approve → score).
+2. A tool request cut off at the output limit is never run, in all four tool loops; the model gets one
+   call with room for a complete request, then may only answer in words. The cut-off call is recorded as
+   failed, so the existing settlement leaves it Jaspen-absorbed (the next call opens a new attempt).
+3. Request limits follow the billed organization's plan, and Free's limits fit a full decision session.
+"""
+
+import json
+import types
+
+import pytest
+
+from app.ai_providers import anthropic as anthropic_provider
+from app.ai_providers import gemini as gemini_provider
+from app.ai_providers import observer
+from tests.journeys import test_turn_project_tools as tools
+from tests.journeys.test_turn_project_tools import (  # noqa: F401  (fixtures)
+    _disable_rate_limiting_for_this_file, _headers, _seed_project, team,
+)
+
+CONTINUE_URL = "/api/v1/ai-agent/conversation/continue"
+PARTIAL = {"option": "Bid on the contract"}  # what a cut-off request carried in the staging run
+COMPLETE = {"option": "Bid on the contract",
+            "fields": [{"key": "staff_needed", "value": 2, "source": "user", "evidence": "two technicians"}]}
+
+
+# ── Anthropic: scripted responses with a stop reason ─────────────────────────
+
+class _CutOffModel:
+    """Each step is ``(stop_reason, tool_input or None)``; afterwards the model answers in words."""
+
+    def __init__(self, steps):
+        self.steps, self.calls = list(steps), []
+
+    def create(self, client, *, model_name, stream=False, strict_model=False, **kwargs):
+        assert not stream
+        if "decision recorder" in str(kwargs.get("system") or ""):
+            return tools._response([tools._text_block("")]), model_name
+        self.calls.append(kwargs)
+        if self.steps:
+            stop, tool_input = self.steps.pop(0)
+            blocks = [tools._text_block("Saving those facts.")]
+            if tool_input is not None:
+                blocks.append(tools._tool_block("set_option_attributes", tool_input, f"toolu_{len(self.calls)}"))
+            return tools._response(blocks, stop), model_name
+        return tools._response([tools._text_block("Done.")]), model_name
+
+
+def _results(call):
+    return [item for message in call["messages"] if isinstance(message.get("content"), list)
+            for item in message["content"] if isinstance(item, dict) and item.get("type") == "tool_result"]
+
+
+@pytest.fixture
+def ran(monkeypatch):
+    from app.routes import ai_agent
+    calls = []
+    real = ai_agent._execute_local_tool
+
+    def spy(tool_name, tool_input, **kwargs):
+        calls.append((tool_name, tool_input))
+        return real(tool_name, tool_input, **kwargs)
+
+    monkeypatch.setattr(ai_agent, "_execute_local_tool", spy)
+    return calls
+
+
+def _turn(client, app, team, monkeypatch, steps):
+    thread_id = "t-cutoff-" + json.dumps(len(steps))
+    _seed_project(team["owner"], team["org"], thread_id)
+    tools._install_scripted_model(monkeypatch, [])
+    model = _CutOffModel(steps)
+    from app.routes import ai_agent
+    monkeypatch.setattr(ai_agent, "_anthropic_message_create", model.create)
+    response = client.post(CONTINUE_URL, headers=_headers(app, team["owner"]),
+                           json={"thread_id": thread_id, "message": "We need two certified technicians."})
+    assert response.status_code == 200, response.get_json()
+    return model, response.get_json()
+
+
+def test_a_cut_off_tool_request_is_not_run_and_is_retried_with_room(client, app, db, team, monkeypatch, ran):
+    model, payload = _turn(client, app, team, monkeypatch, [("max_tokens", PARTIAL), ("tool_use", COMPLETE)])
+
+    assert ran == [("set_option_attributes", COMPLETE)]  # the partial input never reached the tool
+    assert [c["max_tokens"] for c in model.calls] == [1500, 4096, 4096]
+    cut_off = json.loads(_results(model.calls[1])[0]["content"])  # the first tool result of the turn
+    assert cut_off["code"] == "tool_input_cut_off" and cut_off["ok"] is False
+    assert payload["reply"].endswith("Done.")
+
+
+def test_a_second_cut_off_leaves_only_a_reply_in_words(client, app, db, team, monkeypatch, ran):
+    model, payload = _turn(client, app, team, monkeypatch, [("max_tokens", PARTIAL), ("max_tokens", PARTIAL)])
+
+    assert ran == []
+    assert len(model.calls) == 3
+    assert model.calls[2].get("tool_choice") == {"type": "none"}
+    assert "tool_choice" not in model.calls[1]
+    assert payload["reply"].endswith("Done.")
+
+
+def test_a_complete_tool_request_runs_as_before(client, app, db, team, monkeypatch, ran):
+    model, _payload = _turn(client, app, team, monkeypatch, [("tool_use", COMPLETE)])
+    assert ran == [("set_option_attributes", COMPLETE)]
+    assert [c["max_tokens"] for c in model.calls] == [1500, 1500]
+
+
+# ── The streaming Anthropic loop and both Gemini loops share the same rule ──
+
+def _loop_kwargs(team, thread_id):
+    return dict(session={"session_id": thread_id, "chat_history": []}, user=team["owner"],
+                user_id=team["owner"].id, thread_id=thread_id)
+
+
+class _FakeStream:
+    def __init__(self, message):
+        self.message = message
+
+    def __iter__(self):
+        return iter([])
+
+    def get_final_message(self):
+        return self.message
+
+
+class _FakeManager:
+    def __init__(self, message):
+        self.stream = _FakeStream(message)
+
+    def __enter__(self):
+        return self.stream
+
+    def __exit__(self, *_exc):
+        return False
+
+
+def test_the_streaming_loop_never_runs_a_cut_off_request(app, db, team, monkeypatch, ran):
+    thread_id = "t-cutoff-stream"
+    _seed_project(team["owner"], team["org"], thread_id)
+    tools._install_scripted_model(monkeypatch, [])
+    from app.routes import ai_agent
+    sent = []
+    script = [tools._response([tools._tool_block("set_option_attributes", PARTIAL, "toolu_1")], "max_tokens"),
+              tools._response([tools._tool_block("set_option_attributes", PARTIAL, "toolu_2")], "max_tokens"),
+              tools._response([tools._text_block("Nothing was saved yet.")])]
+
+    def create(client, *, model_name, stream=False, **kwargs):
+        sent.append(kwargs)
+        return _FakeManager(script.pop(0)), model_name
+
+    monkeypatch.setattr(ai_agent, "_anthropic_message_create", create)
+    state = {}
+    with app.test_request_context():
+        list(ai_agent._stream_assistant_reply_events_anthropic(
+            "We need two technicians.", [], {}, {"model_type": "pluto"}, state=state,
+            **_loop_kwargs(team, thread_id)))
+
+    assert ran == []
+    assert [k["max_tokens"] for k in sent] == [1500, 4096, 1500]
+    assert sent[2].get("tool_choice") == {"type": "none"}
+    assert state["reply"] == "Nothing was saved yet."
+
+
+class _GeminiResponse:
+    def __init__(self, payload):
+        self.payload, self.status_code = payload, 200
+
+    def json(self):
+        return self.payload
+
+    def iter_lines(self, decode_unicode=True):
+        message = self.payload["choices"][0]["message"]
+        delta = {"content": message.get("content")}
+        if message.get("tool_calls"):
+            delta["tool_calls"] = [{**call, "index": i} for i, call in enumerate(message["tool_calls"])]
+        chunk = {"choices": [{"delta": delta, "finish_reason": self.payload["choices"][0]["finish_reason"]}],
+                 "usage": {"prompt_tokens": 10, "completion_tokens": 5}}
+        return iter([f"data: {json.dumps(chunk)}", "data: [DONE]"])
+
+
+def _gemini(finish, arguments=None, text=None):
+    message = {"role": "assistant", "content": text}
+    if arguments is not None:
+        message["tool_calls"] = [{"id": "call_1", "type": "function",
+                                  "function": {"name": "set_option_attributes", "arguments": arguments}}]
+    return {"choices": [{"finish_reason": finish, "message": message}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5}}
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["sync", "stream"])
+def test_both_gemini_loops_never_run_a_cut_off_request(app, db, team, monkeypatch, ran, stream):
+    thread_id = f"t-cutoff-gemini-{stream}"
+    _seed_project(team["owner"], team["org"], thread_id)
+    tools._install_scripted_model(monkeypatch, [])
+    from app.routes import ai_agent
+    monkeypatch.setattr(ai_agent, "_gemini_api_key", lambda: "test-key-not-real")
+    sent = []
+    script = [_gemini("length", '{"option": "Bid on the con'), _gemini("length", '{"option": "Bid'),
+              _gemini("stop", text="Nothing was saved yet.")]
+
+    def request(**kwargs):
+        sent.append(kwargs)
+        return _GeminiResponse(script.pop(0))
+
+    monkeypatch.setattr(ai_agent, "_gemini_openai_request", request)
+    selection = {"model_type": "pluto", "llm_model": "gemini-test"}
+    with app.test_request_context():
+        if stream:
+            state = {}
+            list(ai_agent._stream_assistant_reply_events_gemini(
+                "We need two technicians.", [], {}, selection, state=state, **_loop_kwargs(team, thread_id)))
+            reply = state["reply"]
+        else:
+            reply = ai_agent._generate_assistant_reply_gemini(
+                "We need two technicians.", [], {}, selection, **_loop_kwargs(team, thread_id))[0]
+
+    assert ran == []
+    assert [k["max_tokens"] for k in sent] == [1500, 4096, 1500]
+    assert sent[2].get("tool_choice") == "none" and "tool_choice" not in sent[1]
+    assert reply == "Nothing was saved yet."
+
+
+# ── Billing: a cut-off call is recorded as failed, so it is not part of the charged attempt ──
+
+class _Recorder:
+    def __init__(self):
+        self.calls = []
+
+    def before_call(self, provider, model, request):
+        self.calls.append({"model": model})
+        return len(self.calls) - 1
+
+    def after_call(self, handle, outcome, *, input_tokens, output_tokens, error=None, **_kwargs):
+        self.calls[handle].update(outcome=outcome, output_tokens=output_tokens,
+                                  error=type(error).__name__ if error else None)
+
+
+def _message(stop, tool=True):
+    content = [types.SimpleNamespace(type="tool_use", id="t", name="x", input={})] if tool else []
+    return types.SimpleNamespace(id="msg", content=content, stop_reason=stop,
+                                 usage=types.SimpleNamespace(input_tokens=10, output_tokens=1500))
+
+
+class _Client:
+    def __init__(self, message):
+        self.message, self.messages = message, self
+
+    def create(self, *, model, **_kwargs):
+        return self.message
+
+    def stream(self, *, model, **_kwargs):
+        return _FakeManager(self.message)
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["sync", "stream"])
+@pytest.mark.parametrize("stop,tool,outcome", [
+    ("max_tokens", True, "failed"), ("tool_use", True, "succeeded"), ("max_tokens", False, "succeeded"),
+], ids=["cut-off-tool-request", "complete-tool-request", "cut-off-prose"])
+def test_the_adapter_records_a_cut_off_tool_request_as_failed(stream, stop, tool, outcome):
+    recorder = _Recorder()
+    kwargs = dict(max_tokens=1500, system="s", messages=[{"role": "user", "content": "hi"}])
+    with observer.observing(recorder):
+        result, _model = anthropic_provider.message_create(_Client(_message(stop, tool)), candidates=["m"],
+                                                          stream=stream, **kwargs)
+        if stream:
+            with result:
+                pass
+    assert recorder.calls[0]["outcome"] == outcome
+    assert recorder.calls[0]["output_tokens"] == 1500  # usage is still recorded
+    assert (recorder.calls[0]["error"] == "TruncatedToolCall") is (outcome == "failed")
+
+
+def test_gemini_cut_off_tool_requests_are_recorded_as_failed(monkeypatch):
+    recorder = _Recorder()
+    responses = [_GeminiResponse(_gemini("length", '{"opt')), _GeminiResponse(_gemini("stop", text="ok"))]
+    import requests
+    monkeypatch.setattr(requests, "post", lambda *a, **k: responses.pop(0))
+    for response in responses:
+        response.raise_for_status = lambda: None
+    with observer.observing(recorder):
+        for _ in range(2):
+            gemini_provider.chat_completion(model_name="g", system_prompt="s", messages=[], tools=[],
+                                            max_tokens=10, temperature=0, api_key="k")
+    assert [c["outcome"] for c in recorder.calls] == ["failed", "succeeded"]
+
+
+def test_the_call_after_a_cut_off_opens_a_new_attempt_so_the_cut_off_is_absorbed():
+    """The existing Phase 12 rule: only the delivering attempt is charged; earlier attempts are absorbed."""
+    from app.billing_runtime_ai import Phase12CallRecorder
+
+    class Ctx:
+        def __init__(self):
+            self.attempts, self.recorded = 0, []
+
+        def begin_attempt(self):
+            self.attempts += 1
+            return self.attempts
+
+        def check_call(self, **_kwargs):
+            return {}
+
+        def record_call(self, **kwargs):
+            self.recorded.append(kwargs)
+
+        def now(self):
+            return None
+
+    ctx = Ctx()
+    recorder = Phase12CallRecorder(ctx)
+    for outcome, error in (("succeeded", None), ("failed", anthropic_provider.TruncatedToolCall("cut off")),
+                           ("succeeded", None)):
+        handle = recorder.before_call("anthropic", "m", {"max_output_tokens": 1500, "input_characters": 10})
+        recorder.after_call(handle, outcome, input_tokens=10, output_tokens=1500, error=error)
+
+    assert [(c["attempt_number"], c["outcome"], c["error_category"]) for c in ctx.recorded] == [
+        (1, "succeeded", None), (1, "failed", "TruncatedToolCall"), (2, "succeeded", None)]
+    assert recorder.delivered_attempt == 2  # the cut-off call's attempt is not charged
+
+
+# ── Request limits ──
+
+def test_free_request_limits_fit_a_full_decision_session(app):
+    from app.routes import ai_agent
+    # ~7 chat turns, a rubric revision, one score request per option and follow-ups, with retries.
+    assert ai_agent._limit_count(ai_agent._PLAN_HOURLY_LIMITS["free"]) >= 20
+    assert ai_agent._limit_count(ai_agent._PLAN_DAILY_LIMITS["free"]) >= 40
+
+
+def test_request_limits_follow_the_billed_organizations_plan(app, db, team, monkeypatch):
+    from app.routes import ai_agent
+    member = team["owner"]
+    monkeypatch.setattr("app.billing_runtime_readers.billed_plan_key", lambda user, **_k: "team")
+    with app.test_request_context():
+        monkeypatch.setattr(ai_agent, "get_jwt_identity", lambda: member.id)
+        assert ai_agent._request_limit_plan(member) == "team"
+        assert ai_agent._plan_hourly_limit() == ai_agent._PLAN_HOURLY_LIMITS["team"]
+        assert ai_agent._plan_daily_limit() == ai_agent._PLAN_DAILY_LIMITS["team"]
+    monkeypatch.setattr("app.billing_runtime_readers.billed_plan_key", lambda user, **_k: "free")
+    with app.test_request_context():
+        assert ai_agent._plan_hourly_limit() == "20 per hour"

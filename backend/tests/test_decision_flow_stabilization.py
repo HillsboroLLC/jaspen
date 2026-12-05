@@ -1214,11 +1214,14 @@ def test_approved_rubric_cannot_be_downgraded_or_replaced_by_agent(app, db, test
         user_message='Help me continue this analysis.',
     )
 
-    assert result['ok'] and result['approved_rubric_preserved'] is True
+    # The approved rubric is never silently replaced: the agent's change is a revision the user must
+    # approve before anything is scored on it, and the approved version is kept as lineage.
+    assert result['ok'] and result['previous_approved_rubric'] == before
     session = agent.load_user_sessions(test_user.id)[tid]
-    assert session['scoring_rubric'] == before
-    assert session['rubric_proposal']['approval_status'] == 'proposed'
-    assert session['rubric_proposal']['criteria'] != before['criteria']
+    assert session['scoring_rubric']['approval_status'] == 'proposed'
+    assert session['scoring_rubric']['criteria'] != before['criteria']
+    assert session['rubric_history'][-1] == before
+    assert 'rubric_proposal' not in session
 
 
 def test_material_fact_update_uses_option_key_history_and_forces_holistic_rescore(app, db, test_user, monkeypatch):
