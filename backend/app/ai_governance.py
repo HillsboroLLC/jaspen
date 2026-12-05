@@ -14,6 +14,7 @@ import math
 import os
 import re
 from copy import deepcopy
+from dataclasses import dataclass
 from decimal import Decimal, ROUND_CEILING
 
 
@@ -120,6 +121,68 @@ def credit_policy_mode(config=None):
     return _mode(config.get(CREDIT_POLICY_MODE_ENV) or os.getenv(CREDIT_POLICY_MODE_ENV), "shadow")
 
 
+# Free model policy (staging comparison, Dec 2026). The default, ``current``, leaves Free on the same
+# routing as every other plan, as AI_ROUTING_AND_CREDIT_POLICY_V1 states. The other two values exist so
+# staging can measure Free on Haiku; they apply to Free accounts only and never to a paid plan. Turning
+# either on outside a test is a policy change that needs the founder's approval.
+FREE_MODEL_POLICY_ENV = "JASPEN_FREE_MODEL_POLICY"
+FREE_MODEL_POLICY_CURRENT = "current"
+FREE_MODEL_POLICY_HAIKU = "haiku"
+FREE_MODEL_POLICY_HAIKU_SONNET_SCORING = "haiku_sonnet_scoring"
+FREE_MODEL_POLICIES = frozenset({
+    FREE_MODEL_POLICY_CURRENT,
+    FREE_MODEL_POLICY_HAIKU,
+    FREE_MODEL_POLICY_HAIKU_SONNET_SCORING,
+})
+# The calls that judge an option and write its scorecard.
+SCORING_OPERATIONS = frozenset({"scorecard_generation", "score_next", "score_batch"})
+
+
+@dataclass(frozen=True)
+class RouteInputs:
+    """What an operation routes on, as known before its call: its credit hold is priced from these.
+
+    ``messages=None`` means the prompt is not built yet (the hold is placed before the generator runs).
+    """
+    model_selection: dict | None = None
+    strategy_objective: str = "balanced"
+    system_prompt: str | None = None
+    messages: list | None = None
+    routing_signals: dict | None = None
+
+
+def free_model_policy(config=None):
+    """The configured Free model policy; anything unset or unknown is ``current`` (no change)."""
+    config = config if isinstance(config, dict) else {}
+    value = str(config.get(FREE_MODEL_POLICY_ENV) or os.getenv(FREE_MODEL_POLICY_ENV) or "").strip().lower()
+    return value if value in FREE_MODEL_POLICIES else FREE_MODEL_POLICY_CURRENT
+
+
+def free_policy_routes(policy, *, operation_type, provider_models=None):
+    """The routes a Free account's call uses under ``policy``, or None when its normal routing stands.
+
+    ``haiku``: every call on Haiku (Gemini Flash only as the outage fallback).
+    ``haiku_sonnet_scoring``: the same, except the scoring call, which runs on Sonnet.
+    """
+    if policy not in {FREE_MODEL_POLICY_HAIKU, FREE_MODEL_POLICY_HAIKU_SONNET_SCORING}:
+        return None
+    models = provider_models if isinstance(provider_models, dict) else {}
+    operation = str(operation_type or "").strip().lower()
+    if policy == FREE_MODEL_POLICY_HAIKU_SONNET_SCORING and operation in SCORING_OPERATIONS:
+        return [
+            {"provider": "anthropic", "model_key": "claude_sonnet",
+             "model": _configured_model(models, "claude_sonnet", CANONICAL_ANTHROPIC_MODELS["claude_sonnet"])},
+            {"provider": "gemini", "model_key": "gemini_pro",
+             "model": _configured_model(models, "gemini_pro", "gemini-3.8-flash")},
+        ]
+    return [
+        {"provider": "anthropic", "model_key": "claude_haiku",
+         "model": _configured_model(models, "claude_haiku", CANONICAL_ANTHROPIC_MODELS["claude_haiku"])},
+        {"provider": "gemini", "model_key": "gemini_flash",
+         "model": _configured_model(models, "gemini_flash", "gemini-2.5-flash")},
+    ]
+
+
 def credits_for_provider_cost(provider_cost_usd, *, internal=True):
     """Return a conservative (ceiling) charge for one successful result.
 
@@ -174,8 +237,13 @@ def classify_request(
     alternatives_count=0,
     structured_output=False,
     validation_failures=0,
+    text_known=True,
 ):
-    """Classify by work shape and consequence, never by customer plan."""
+    """Classify by work shape and consequence, never by customer plan.
+
+    ``text_known=False`` (a credit hold placed before the prompt exists) never reads the missing text as a
+    short routine turn: the work keeps its operation's class.
+    """
     operation = str(operation_type or "conversation").strip().lower()
     normalized = _normalized_text(text)
     reasons = [f"operation:{operation}"]
@@ -188,7 +256,7 @@ def classify_request(
     if operation in _STRUCTURED_OPERATIONS or structured_output:
         route_class = ROUTE_STRUCTURED
         reasons.append("structured_or_consequential_output")
-    elif (
+    elif text_known and (
         normalized in _ROUTINE_PHRASES
         or (
             len(normalized) <= 80
@@ -246,6 +314,7 @@ def routing_decision(
     alternatives_count=0,
     structured_output=False,
     validation_failures=0,
+    text_known=True,
 ):
     route_class, reasons = classify_request(
         operation_type=operation_type,
@@ -255,6 +324,7 @@ def routing_decision(
         alternatives_count=alternatives_count,
         structured_output=structured_output,
         validation_failures=validation_failures,
+        text_known=text_known,
     )
     models = provider_models if isinstance(provider_models, dict) else {}
     haiku = _configured_model(models, "claude_haiku", CANONICAL_ANTHROPIC_MODELS["claude_haiku"])

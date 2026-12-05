@@ -169,11 +169,16 @@ def test_a_route_names_its_priced_candidate(provider, model, expected):
 ])
 @pytest.mark.parametrize("api_key", [None, "test-key-not-real"])
 def test_a_governed_operation_reserves_at_its_model_type(app, monkeypatch, model_type, model, api_key):
-    from app.routes.ai_agent import _model_type_reservation_route
+    """Under legacy (shadow) routing an operation runs its model type's model, and its hold is priced there. The
+    hold comes from the call's own governed route plan, so with no usable provider key there is no route to
+    price: the hold falls back to the costliest configured model (fail safe), as it does for any unknown."""
+    from app.routes.ai_agent import _operation_reservation_route
 
+    monkeypatch.setitem(app.config, "JASPEN_AI_ROUTER_MODE", "shadow")
     monkeypatch.setitem(app.config, "ANTHROPIC_API_KEY", api_key)
     with app.test_request_context():
-        assert _model_type_reservation_route(model_type) == ("anthropic", model)
+        expected = ("anthropic", model) if api_key else None
+        assert _operation_reservation_route(model_type, "score_next") == expected
 
 
 def test_a_conversation_reserves_at_the_route_its_reply_uses(app, monkeypatch):

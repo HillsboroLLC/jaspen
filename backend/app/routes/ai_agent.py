@@ -56,6 +56,10 @@ from app.ai_governance import (
     CANONICAL_ANTHROPIC_MODELS,
     credit_policy_mode,
     credits_for_provider_cost,
+    FREE_MODEL_POLICY_CURRENT,
+    RouteInputs,
+    free_model_policy,
+    free_policy_routes,
     resolve_anthropic_model,
     router_mode,
     routing_decision,
@@ -5207,24 +5211,39 @@ def _anthropic_model_candidates(preferred_model=None):
 
 
 # The customer an AI call is made for, when no signed-in request carries it
-# (background plan builds and their worker threads).
+# (background plan builds and their worker threads), and, when the caller knows
+# it, the organization the operation is billed to. Model policy and the Gemini
+# privacy check read the plan of that organization (billed_plan_key).
 _AI_CUSTOMER_USER_ID = contextvars.ContextVar("ai_customer_user_id", default=None)
 GEMINI_RESTRICTED_PLAN_KEYS = frozenset({"business", "enterprise_custom"})
 
 
 @contextmanager
-def ai_customer_scope(user_id):
-    token = _AI_CUSTOMER_USER_ID.set(str(user_id) if user_id else None)
+def ai_customer_scope(user_id, organization_id=None):
+    """Name the customer (and, when known, the billed organization) of the AI calls made inside."""
+    scoped = (str(user_id), str(organization_id) if organization_id else None) if user_id else None
+    token = _AI_CUSTOMER_USER_ID.set(scoped)
     try:
         yield
     finally:
         _AI_CUSTOMER_USER_ID.reset(token)
 
 
+def _ai_customer_organization_id():
+    """The billed organization the current AI operation named, or None (then billing's own rule decides)."""
+    scoped = _AI_CUSTOMER_USER_ID.get()
+    return scoped[1] if scoped else None
+
+
+def _ai_customer_user():
+    user_id = _ai_customer_user_id()
+    return db.session.get(User, str(user_id)) if user_id else None
+
+
 def _ai_customer_user_id():
     scoped = _AI_CUSTOMER_USER_ID.get()
     if scoped:
-        return scoped
+        return scoped[0]
     if has_request_context():
         try:
             return get_jwt_identity()
@@ -5239,14 +5258,28 @@ def gemini_permitted_for_customer():
     Google products). Upgrading is configuration only: GEMINI_API_TIER=paid."""
     if str(current_app.config.get("GEMINI_API_TIER") or "free").lower() == "paid":
         return True
-    user_id = _ai_customer_user_id()
-    if not user_id:
+    user = _ai_customer_user()
+    if user is None:
         return True
+    from app.billing_runtime_readers import billed_organization_id, billed_plan_key
     from app.models import Organization
-    user = db.session.get(User, str(user_id))
-    org_id = getattr(user, "active_organization_id", None) if user else None
-    org = db.session.get(Organization, str(org_id)) if org_id else None
-    return str(getattr(org, "plan_key", "") or "") not in GEMINI_RESTRICTED_PLAN_KEYS
+
+    # Restricted when any record says this content is a Business/Enterprise customer's: the billed
+    # organization's authoritative entitlement or its stored plan, or (the check before the billed
+    # organization was known) the member's active organization's stored plan. A stale record can only add
+    # protection; a failed lookup keeps the stored-plan checks.
+    billed_org_id = _ai_customer_organization_id()
+    plans = set()
+    try:
+        billed_org_id = billed_organization_id(user, billed_org_id)
+        plans.add(billed_plan_key(user, organization_id=billed_org_id, app_config=current_app.config))
+    except Exception:
+        current_app.logger.warning("gemini privacy check: billed plan lookup failed; using stored plans",
+                                   exc_info=True)
+    for org_id in {billed_org_id, getattr(user, "active_organization_id", None)} - {None}:
+        org = db.session.get(Organization, str(org_id))
+        plans.add(getattr(org, "plan_key", None))
+    return not any(normalize_plan_key(plan) in GEMINI_RESTRICTED_PLAN_KEYS for plan in plans if plan)
 
 
 def _gemini_api_key():
@@ -5310,6 +5343,41 @@ def _resolve_generation_routes(model_selection, strategy_objective="balanced", i
     }]
 
 
+def _customer_is_free():
+    """True when the AI call's billed organization holds an authoritative Free entitlement.
+
+    Read only when a Free model policy other than ``current`` is configured. The policy follows the
+    entitlement billing charges against (``billed_entitlement_plan``), never a stored plan row: legacy
+    billing, no customer, a lookup failure or a member outside the organization all mean "not Free", so a
+    paid customer can never be moved onto the Free policy.
+    """
+    try:
+        user = _ai_customer_user()
+        if user is None:
+            return False
+        from app.billing_runtime_readers import billed_entitlement_plan
+
+        plan = billed_entitlement_plan(user, organization_id=_ai_customer_organization_id(),
+                                       app_config=current_app.config)
+        return plan is not None and normalize_plan_key(plan) == "free"
+    except Exception:
+        current_app.logger.warning("free model policy: billed plan lookup failed; using current routing",
+                                   exc_info=True)
+        return False
+
+
+def _free_model_policy_routes(operation_type):
+    """(routes, policy) for a Free account under the configured Free model policy, else (None, policy)."""
+    policy = free_model_policy(current_app.config)
+    if policy == FREE_MODEL_POLICY_CURRENT or not _customer_is_free():
+        return None, policy
+    return free_policy_routes(
+        policy,
+        operation_type=operation_type,
+        provider_models=current_app.config.get("LLM_PROVIDER_MODELS") or {},
+    ), policy
+
+
 def _resolve_governed_routes(
     legacy_routes,
     *,
@@ -5320,6 +5388,7 @@ def _resolve_governed_routes(
     alternatives_count=0,
     structured_output=False,
     validation_failures=0,
+    text_known=True,
 ):
     """Apply the centralized router only when explicitly active.
 
@@ -5335,12 +5404,21 @@ def _resolve_governed_routes(
         alternatives_count=alternatives_count,
         structured_output=structured_output,
         validation_failures=validation_failures,
+        text_known=text_known,
     )
     decision["shadow_comparison"] = shadow_comparison(
         legacy_routes=legacy_routes,
         proposed_decision=decision,
     )
     candidate_routes = decision.get("routes") if router_mode(current_app.config) == "active" else legacy_routes
+    free_routes, free_policy = _free_model_policy_routes(operation_type)
+    if free_routes is not None:
+        candidate_routes = free_routes
+        decision["free_model_policy"] = {
+            "policy": free_policy,
+            "operation_type": operation_type,
+            "model": free_routes[0]["model"],
+        }
     routes = []
     for route in candidate_routes or []:
         provider = route.get("provider") if isinstance(route, dict) else None
@@ -5364,6 +5442,60 @@ def _resolve_governed_routes(
     return routes, decision
 
 
+# Operations whose result is structured output: the router treats them as consequential work.
+_STRUCTURED_ROUTE_OPERATIONS = frozenset({
+    "scorecard_generation", "score_next", "score_batch", "batch_ranking",
+    "batch_clarification", "scenario_generation", "execution_plan",
+    "execution_plan_refinement", "report_generation", "decision_kit_classification",
+})
+
+
+def _sanitized_chat_messages(messages):
+    sanitized = []
+    for item in messages or []:
+        if not isinstance(item, dict):
+            continue
+        role = str(item.get("role") or "").strip().lower()
+        if role not in {"user", "assistant"}:
+            continue
+        content = str(item.get("content") or "").strip()
+        if not content:
+            continue
+        sanitized.append({"role": role, "content": content})
+    return sanitized
+
+
+def _operation_route_plan(model_selection, *, operation_type, strategy_objective="balanced",
+                          system_prompt=None, messages=None, routing_signals=None):
+    """The one governed route plan for a non-conversation operation.
+
+    Its generation (``_generate_routed_chat_reply``) and its credit hold (``_operation_reservation_route``)
+    both come from here, so the hold is priced at the model the call routes to. ``messages=None`` means the
+    prompt is not known yet (a hold placed before a generator builds it): the router then does not treat the
+    work as a short routine turn. Pure: reads configuration and the given inputs, writes nothing.
+    """
+    sanitized = _sanitized_chat_messages(messages) if messages is not None else None
+    objective = normalize_strategy_objective(strategy_objective, default="balanced")
+    legacy_routes = _resolve_generation_routes(model_selection, objective)
+    signals = dict(routing_signals or {})
+    user_text = "\n".join(item["content"] for item in sanitized or [] if item.get("role") == "user")
+    estimated_context_tokens = _rough_token_count_from_text(system_prompt) if system_prompt else 0
+    estimated_context_tokens += sum(_rough_token_count_from_text(item.get("content")) for item in sanitized or [])
+    routes, decision = _resolve_governed_routes(
+        legacy_routes,
+        operation_type=operation_type,
+        text=user_text,
+        attachment_count=int(signals.get("attachment_count") or 0),
+        context_tokens=max(int(signals.get("context_tokens") or 0), estimated_context_tokens),
+        alternatives_count=int(signals.get("alternatives_count") or 0),
+        structured_output=operation_type in _STRUCTURED_ROUTE_OPERATIONS,
+        validation_failures=int(signals.get("validation_failures") or 0),
+        text_known=sanitized is not None,
+    )
+    return {"routes": routes, "decision": decision, "legacy_routes": legacy_routes, "messages": sanitized,
+            "estimated_context_tokens": estimated_context_tokens}
+
+
 def _generate_routed_chat_reply(
     messages,
     model_selection,
@@ -5375,45 +5507,16 @@ def _generate_routed_chat_reply(
     temperature=0.2,
     routing_signals=None,
 ):
-    sanitized_messages = []
-    for item in messages or []:
-        if not isinstance(item, dict):
-            continue
-        role = str(item.get("role") or "").strip().lower()
-        if role not in {"user", "assistant"}:
-            continue
-        content = str(item.get("content") or "").strip()
-        if not content:
-            continue
-        sanitized_messages.append({"role": role, "content": content})
-
+    sanitized_messages = _sanitized_chat_messages(messages)
     if not sanitized_messages:
         raise ValueError("At least one chat message is required.")
 
-    objective = normalize_strategy_objective(strategy_objective, default="balanced")
-    legacy_routes = _resolve_generation_routes(model_selection, objective)
-    user_text = "\n".join(
-        item["content"] for item in sanitized_messages if item.get("role") == "user"
+    plan = _operation_route_plan(
+        model_selection, operation_type=operation_type, strategy_objective=strategy_objective,
+        system_prompt=system_prompt, messages=sanitized_messages, routing_signals=routing_signals,
     )
-    signals = dict(routing_signals or {})
-    estimated_context_tokens = _rough_token_count_from_text(system_prompt)
-    estimated_context_tokens += sum(
-        _rough_token_count_from_text(item.get("content")) for item in sanitized_messages
-    )
-    routes, governance_decision = _resolve_governed_routes(
-        legacy_routes,
-        operation_type=operation_type,
-        text=user_text,
-        attachment_count=int(signals.get("attachment_count") or 0),
-        context_tokens=max(int(signals.get("context_tokens") or 0), estimated_context_tokens),
-        alternatives_count=int(signals.get("alternatives_count") or 0),
-        structured_output=operation_type in {
-            "scorecard_generation", "score_next", "score_batch", "batch_ranking",
-            "batch_clarification", "scenario_generation", "execution_plan",
-            "execution_plan_refinement", "report_generation", "decision_kit_classification",
-        },
-        validation_failures=int(signals.get("validation_failures") or 0),
-    )
+    routes, governance_decision, legacy_routes = plan["routes"], plan["decision"], plan["legacy_routes"]
+    estimated_context_tokens = plan["estimated_context_tokens"]
     last_error = None
     failover_log = []
 
@@ -9687,12 +9790,9 @@ def _execute_mutation_tool(tool_name, tool_input, *, user, user_id, thread_id, v
     if tool_name in SCORING_ENTRY_TOOLS:
         seal_baseline_on_analysis_start(user, str(thread_id))
 
-    from app.billing_runtime_readers import modern_entitlement_plan_for
+    from app.billing_runtime_readers import billed_plan
 
-    modern_plan = modern_entitlement_plan_for(
-        user, organization_id=project.organization_id, app_config=current_app.config,
-    )
-    plan_key = modern_plan or effective_plan_key(user, current_app.config)
+    plan_key, modern_plan = billed_plan(user, organization_id=project.organization_id, app_config=current_app.config)
     tool_input = tool_input if isinstance(tool_input, dict) else {}
 
     # The open idea's scorecard id, straight from the view the user is on. This
@@ -10728,6 +10828,7 @@ def _execute_mutation_tool(tool_name, tool_input, *, user, user_id, thread_id, v
                 model_type=model_selection["model_type"],
                 max_tokens=4000,
                 thread_id=thread_id,
+                route_inputs=RouteInputs(model_selection=model_selection, strategy_objective=strategy_objective),
                 )
             except AIOperationPaymentRequired as payment_error:
                 return _tool_error(
@@ -13435,11 +13536,27 @@ def _conversation_reservation_model(user_message, chat_history, model_selection,
     return routes[0].get("provider"), routes[0].get("model")
 
 
-def _model_type_reservation_route(model_type):
-    """The (provider, model) a governed operation for ``model_type`` routes to first, or None."""
-    normalized = normalize_model_type(model_type) or "orbit"
-    backing = (get_model_catalog(current_app.config, include_backing_ids=True).get(normalized) or {})
-    routes = _resolve_generation_routes({"model_type": normalized, "llm_model": backing.get("llm_model")})
+def _operation_reservation_route(model_type, operation_type, *, route_inputs=None):
+    """The (provider, model) an operation's governed route plan sends it to first: its credit hold is priced there.
+
+    Built by ``_operation_route_plan``, the plan its generation uses, from what the caller knows before the
+    call (``route_inputs``; without them, the operation's model type alone). None when it cannot be told:
+    the hold then covers the costliest configured model (fail safe). Never fails the operation.
+    """
+    inputs = route_inputs if isinstance(route_inputs, RouteInputs) else RouteInputs()
+    selection = inputs.model_selection
+    if not isinstance(selection, dict):
+        normalized = normalize_model_type(model_type) or "orbit"
+        backing = get_model_catalog(current_app.config, include_backing_ids=True).get(normalized) or {}
+        selection = {"model_type": normalized, "llm_model": backing.get("llm_model")}
+    try:
+        routes = _operation_route_plan(
+            selection, operation_type=operation_type, strategy_objective=inputs.strategy_objective or "balanced",
+            system_prompt=inputs.system_prompt, messages=inputs.messages, routing_signals=inputs.routing_signals,
+        )["routes"]
+    except Exception:
+        current_app.logger.exception("operation reservation route could not be resolved")
+        return None
     if not routes:
         return None
     return routes[0].get("provider"), routes[0].get("model")
@@ -15615,6 +15732,8 @@ def _promote_batch_idea_to_thread(user, batch, idea, model_selection):
             model_type=model_selection.get('model_type') or 'orbit',
             max_tokens=8000,
             thread_id=thread_id,
+            route_inputs=RouteInputs(model_selection=model_selection, strategy_objective=objective,
+                                     routing_signals=routing_signals),
         )
     except AIOperationPaymentRequired as payment_error:
         return None, payment_error.payload or _insufficient_credits_payload(user, 0), 402
@@ -17155,12 +17274,11 @@ def conversation_start():
             "retryable": True,
             "action": {"type": "retry", "label": "Retry"},
         }), 500
-    from app.billing_runtime_readers import modern_entitlement_plan_for
+    from app.billing_runtime_readers import billed_plan_key
 
-    reader_plan = modern_entitlement_plan_for(
+    context_budget = get_context_budget(billed_plan_key(
         user, organization_id=getattr(turn_project, "organization_id", None), app_config=current_app.config,
-    )
-    context_budget = get_context_budget(reader_plan or effective_plan_key(user, current_app.config))
+    ))
     refusal = turn.reserve(token_hint=_preflight_token_hint_for_conversation(
         user_message,
         chat_history=chat_history,
@@ -17392,12 +17510,11 @@ def conversation_continue():
             "retryable": True,
             "action": {"type": "retry", "label": "Retry"},
         }), 500
-    from app.billing_runtime_readers import modern_entitlement_plan_for
+    from app.billing_runtime_readers import billed_plan_key
 
-    reader_plan = modern_entitlement_plan_for(
+    context_budget = get_context_budget(billed_plan_key(
         user, organization_id=getattr(turn_project, "organization_id", None), app_config=current_app.config,
-    )
-    context_budget = get_context_budget(reader_plan or effective_plan_key(user, current_app.config))
+    ))
     refusal = turn.reserve(token_hint=_preflight_token_hint_for_conversation(
         user_message,
         chat_history=chat_history,
@@ -19086,12 +19203,11 @@ def conversation_regenerate():
         previous_readiness,
         _compute_readiness(regen_history, session.get("strategy_objective")),
     )
-    from app.billing_runtime_readers import modern_entitlement_plan_for
+    from app.billing_runtime_readers import billed_plan_key
 
-    reader_plan = modern_entitlement_plan_for(
+    context_budget = get_context_budget(billed_plan_key(
         user, organization_id=getattr(turn_project, "organization_id", None), app_config=current_app.config,
-    )
-    context_budget = get_context_budget(reader_plan or effective_plan_key(user, current_app.config))
+    ))
     old_response = {
         "content": str(last_msg.get("content") or ""),
         "timestamp": last_msg.get("timestamp"),

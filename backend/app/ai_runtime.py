@@ -18,7 +18,7 @@ from .ai_audit import (
     subsidy_classification,
     usage_is_billable_success,
 )
-from .ai_governance import CREDIT_POLICY_VERSION, ROUTER_VERSION, credit_policy_mode, router_mode
+from .ai_governance import CREDIT_POLICY_VERSION, ROUTER_VERSION, RouteInputs, credit_policy_mode, router_mode
 from .models import AIOperation
 from .prompt_version import PROMPT_VERSION_KEY, prompt_version, restamp_prompt_version
 from .context_budget import plan_context_request, with_provider_reported_tokens
@@ -145,7 +145,37 @@ def execute_customer_operation(user, *, generate, operation_type, request_payloa
                                model_type='orbit', max_tokens=900, thread_id=None,
                                customer_visible=True, subsidy_reason=None,
                                idempotency_key=None, validate=None, prompt_family=None,
-                               prepare_modern_response=None):
+                               prepare_modern_response=None, route_inputs=None):
+    """Execute an AI generator for the organization it is billed to (see ``_execute_customer_operation``).
+
+    The billed organization is resolved once, as billing resolves it, and named in the AI customer scope, so
+    the model the operation routes to, its credit hold and the Gemini privacy check all read the plan of the
+    organization that pays. ``route_inputs`` (``RouteInputs``) are what the generator routes on, when the caller knows them.
+    """
+    from .billing_runtime_ai import operation_organization_id
+    from .routes.ai_agent import ai_customer_scope
+
+    organization_id = None
+    if user is not None:
+        try:
+            organization_id = operation_organization_id(db.session, user, thread_id)
+        except Exception:  # an unreadable thread: billing and routing then use the member's context organization
+            organization_id = None
+    with ai_customer_scope(getattr(user, 'id', None), organization_id):
+        return _execute_customer_operation(
+            user, generate=generate, operation_type=operation_type, request_payload=request_payload,
+            model_type=model_type, max_tokens=max_tokens, thread_id=thread_id,
+            customer_visible=customer_visible, subsidy_reason=subsidy_reason,
+            idempotency_key=idempotency_key, validate=validate, prompt_family=prompt_family,
+            prepare_modern_response=prepare_modern_response, route_inputs=route_inputs,
+            organization_id=organization_id,
+        )
+
+
+def _execute_customer_operation(user, *, generate, operation_type, request_payload,
+                                model_type, max_tokens, thread_id, customer_visible, subsidy_reason,
+                                idempotency_key, validate, prompt_family, prepare_modern_response,
+                                route_inputs, organization_id):
     """Execute an arbitrary AI generator and settle its visible result once.
 
     ``prompt_family`` names the prompt the generator uses (P5b evidence only;
@@ -163,9 +193,9 @@ def execute_customer_operation(user, *, generate, operation_type, request_payloa
         # runs through Phase 12 and the reliable-delivery worker; a legacy one keeps the path below unchanged.
         from .billing_cutover import modern_context
         from .billing_runtime_ai import execute_modern_operation, modern_idempotency_key, operation_organization_id
-        from .routes.ai_agent import _model_type_reservation_route
+        from .routes.ai_agent import _operation_reservation_route
         context = modern_context(db.session, family='ai_reservation',
-                                 organization_id=operation_organization_id(db.session, user, thread_id))
+                                 organization_id=organization_id or operation_organization_id(db.session, user, thread_id))
         if context is not None:
             raw = _request_idempotency_key(idempotency_key)
             return execute_modern_operation(
@@ -175,7 +205,7 @@ def execute_customer_operation(user, *, generate, operation_type, request_payloa
                                                  request_payload=request_payload),
                 max_tokens=max_tokens, thread_id=thread_id, validate=validate, prompt_family=prompt_family,
                 prepare=prepare_modern_response,
-                reservation_model=_model_type_reservation_route(model_type),
+                reservation_model=_operation_reservation_route(model_type, operation_type, route_inputs=route_inputs),
             )
 
     raw_key = _request_idempotency_key(idempotency_key)
@@ -539,6 +569,10 @@ def execute_customer_text_operation(user, *, messages, system_prompt, operation_
         idempotency_key=idempotency_key,
         validate=validate,
         prompt_family=prompt_family,
+        route_inputs=RouteInputs(
+            model_selection=selection, strategy_objective=strategy_objective,
+            system_prompt=system_prompt, messages=messages, routing_signals=signals,
+        ),
     )
 
 

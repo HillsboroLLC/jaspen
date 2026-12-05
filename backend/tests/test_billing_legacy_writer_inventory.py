@@ -398,11 +398,11 @@ LEGACY_FIELD_WRITERS = (
 LEGACY_MUTATOR_REFERENCES = (
     ("app/billing_runtime_ai.py", "submit_modern_operation", "claim_modern_operation", "both"),  # I4: Phase 12 operation row
     ("app/ai_runtime.py", "_claim_operation", "_claim_operation", "both"),
-    ("app/ai_runtime.py", "execute_customer_operation", "_claim_operation", "both"),
-    ("app/ai_runtime.py", "execute_customer_operation", "_release_reserved_credits", "both"),
-    ("app/ai_runtime.py", "execute_customer_operation", "_reserve_preflight_credits", "both"),
-    ("app/ai_runtime.py", "execute_customer_operation", "_settle_reserved_credits", "both"),
-    ("app/ai_runtime.py", "execute_customer_operation", "persist_operation", "both"),
+    ("app/ai_runtime.py", "_execute_customer_operation", "_claim_operation", "both"),
+    ("app/ai_runtime.py", "_execute_customer_operation", "_release_reserved_credits", "both"),
+    ("app/ai_runtime.py", "_execute_customer_operation", "_reserve_preflight_credits", "both"),
+    ("app/ai_runtime.py", "_execute_customer_operation", "_settle_reserved_credits", "both"),
+    ("app/ai_runtime.py", "_execute_customer_operation", "persist_operation", "both"),
     ("app/ai_runtime.py", "finalize_batch_charge_allocation", "_release_reserved_credits", "both"),
     ("app/ai_runtime.py", "reverse_customer_operation_charge", "_release_reserved_credits", "both"),
     ("app/billing_config.py", "add_credits", "_resolve_org_pool", "both"),

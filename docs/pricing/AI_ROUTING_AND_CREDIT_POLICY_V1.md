@@ -15,7 +15,9 @@ the approved AI usage integration phase.
 ## Policy
 
 - Claude is primary. Gemini is the only core failover provider.
-- Customer plan does not determine model capability.
+- Customer plan does not determine model capability, with one approved,
+  Free-only exception (see "Free model policy" below). No paid plan's routing
+  depends on its plan.
 - Jaspen selects a route from the operation type, requested work, consequence,
   ambiguity, context size, attachments, alternatives, and validation failures.
 - Public credits map at 3,600 credits per provider dollar. The existing ledger
@@ -42,6 +44,56 @@ the approved AI usage integration phase.
 | Exceptional depth | Claude Opus | Claude Sonnet, then Gemini Pro |
 
 Opus is reserved for multiple depth signals; prompt length alone is not enough.
+
+A call and its credit hold use one governed route plan. The hold is priced at
+the first route that plan gives the call (`_operation_route_plan` for
+operations, `_conversation_route_plan` for chat turns), from what is known
+before the call. When the prompt is not built yet, the work keeps its
+operation's class and is never treated as a short routine turn. When no route
+can be told, the hold covers the costliest configured model (fail safe). Holds
+never change a charge: the delivered call's actual usage is charged.
+
+## Free model policy (Free-only exception)
+
+Approved 2026-12-05 by the founder for a staging-only, three-arm comparison.
+It applies to Free accounts only; every paid plan keeps the automatic routes
+above. Production runs `current`; any other value outside staging needs the
+founder's approval.
+
+`JASPEN_FREE_MODEL_POLICY`:
+
+| Value | Free routing |
+| --- | --- |
+| `current` (default; also any unset or unknown value) | The automatic routes above, unchanged |
+| `haiku` | Every call on Claude Haiku (Gemini Flash only as the outage fallback) |
+| `haiku_sonnet_scoring` | Haiku, except the scoring call (`scorecard_generation`, `score_next`, `score_batch`) on Claude Sonnet |
+
+"Free" means the billed organization holds an authoritative (modern) Free
+entitlement. A legacy-billed account, an account with no known customer, a
+member who is not active in the billed organization, or a failed plan lookup
+is never moved by the policy. Each affected call records `free_model_policy`
+(policy, operation, model) in its routing decision, and its credit hold is
+priced at the policy's model.
+
+## Billed organization and plan
+
+Model policy, the Gemini privacy check, tool gates and context budgets read one
+plan answer: `billed_plan` (`app/billing_runtime_readers.py`). The billed
+organization is the one billing charges (`operation_organization_id`): the
+thread's project organization, else the member's context organization, which
+inside an AI turn or the billing worker is the organization that turn
+authorized. A plan lookup never reads a project itself: callers pass the
+organization of the project they have already authorized, and without one
+`billed_organization_id` uses the context organization. The plan is that organization's modern entitlement; on legacy
+billing, the member's own effective plan. The shared AI operation boundary
+(`execute_customer_operation`) and the billing worker name the billed
+organization in the AI customer scope, so a call's routing, its hold and its
+charge all refer to the same organization.
+
+Gemini privacy (the key's free tier) withholds Gemini when any record marks the
+work as a Business or Enterprise customer's: the billed organization's
+entitlement or stored plan, or the member's active organization's stored plan.
+A stale record can only add protection.
 
 ## Audit boundary
 
@@ -89,6 +141,13 @@ result cache.
 
 - `JASPEN_AI_ROUTER_MODE=shadow|active|off`
 - `JASPEN_CREDIT_POLICY_MODE=shadow|active|off`
+- `JASPEN_FREE_MODEL_POLICY=current|haiku|haiku_sonnet_scoring` (Free only;
+  see above)
+
+The served application (`wsgi.py`) sets the router to `active` when the
+variable is unset; the application factory alone defaults to `shadow`.
+Operations settled by the modern billing ledger record the router mode that
+chose their models and `policy_mode=phase12`.
 
 Default is `shadow`. In shadow mode, the legacy route and legacy charge remain
 customer-visible while the proposed route and 3,600-credit charge are recorded.

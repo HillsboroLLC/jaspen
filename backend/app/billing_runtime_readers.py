@@ -402,3 +402,57 @@ def modern_entitlement_plan_for(user, *, organization_id=None, app_config=None):
             raise SessionNotFound(denied=True)
         gates = modern_org_gates(session, context=context, app_config=app_config)
         return (gates["plan_key"] or "free") if gates["billing_current"] else "free"
+
+
+def billed_entitlement_plan(user, *, organization_id=None, app_config=None):
+    """The authoritative (modern) entitlement plan of the organization this work is billed to.
+
+    ``organization_id`` is the operation's organization: the caller passes the organization of the project it
+    has already authorized (the access seam), as billing charges it (``operation_organization_id``). Without
+    one, the member's context organization decides, which inside an AI turn or billing worker is the
+    organization that turn authorized (``pin_active_organization`` / ``worker_organization_scope``). A plan
+    lookup never reads a project itself, so it can never run ahead of the access seam. None when that
+    organization is on legacy billing. Raises ``SessionNotFound`` when the member is not active there
+    (tenant isolation, as ``modern_entitlement_plan_for``).
+    """
+    from flask import has_app_context
+
+    from .models import User
+
+    if not isinstance(user, User) or not has_app_context():
+        return None
+    return modern_entitlement_plan_for(user, organization_id=billed_organization_id(user, organization_id),
+                                       app_config=app_config)
+
+
+def billed_organization_id(user, organization_id=None):
+    """The organization an operation is billed to: ``organization_id`` (the authorized project's organization)
+    when given, else the member's context organization (``context_organization_id``, which honors the turn and
+    worker pins). Reads no project."""
+    from . import db
+    from .billing_cutover import context_organization_id
+    from .session_access import active_org_id_for_user
+
+    if organization_id:
+        return organization_id
+    with db.session.no_autoflush:
+        return context_organization_id(db.session, getattr(user, "id", None),
+                                       preferred_organization_id=active_org_id_for_user(user))
+
+
+def billed_plan(user, *, organization_id=None, app_config=None):
+    """The one plan answer for a member's AI routing, tool gates and context budget, as ``(plan_key, entitlement)``.
+
+    ``entitlement`` is the billed organization's modern entitlement plan (``billed_entitlement_plan``), None on
+    legacy billing; ``plan_key`` is that entitlement, else the member's own effective plan, as every caller of
+    this rule used before it was shared.
+    """
+    from .billing_config import effective_plan_key
+
+    entitlement = billed_entitlement_plan(user, organization_id=organization_id, app_config=app_config)
+    return entitlement or effective_plan_key(user, app_config), entitlement
+
+
+def billed_plan_key(user, *, organization_id=None, app_config=None):
+    """``billed_plan``'s plan key."""
+    return billed_plan(user, organization_id=organization_id, app_config=app_config)[0]

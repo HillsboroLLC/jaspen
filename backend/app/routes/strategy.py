@@ -27,6 +27,7 @@ from app.decision_facts import (
 from app.evidence_references import attach_evidence_references, reference_supports_decision
 from app.models import Scorecard, UsageEvent, User
 from app.ai_audit import persist_operation
+from app.ai_governance import RouteInputs
 from app.ai_context import build_shared_assistant_context
 from app.ai_runtime import (
     AIOperationPaymentRequired,
@@ -2517,12 +2518,9 @@ def _resolve_strategy_thread_state(sessions, all_data, thread_id):
 
 
 def _resolve_user_model_selection(user, requested_model_type=None, *, organization_id=None):
-    from ..billing_runtime_readers import modern_entitlement_plan_for
+    from ..billing_runtime_readers import billed_plan
 
-    modern_plan = modern_entitlement_plan_for(
-        user, organization_id=organization_id, app_config=current_app.config,
-    )
-    plan_key = modern_plan or effective_plan_key(user, current_app.config)
+    plan_key, modern_plan = billed_plan(user, organization_id=organization_id, app_config=current_app.config)
     allowed_model_types = get_allowed_model_types(plan_key, current_app.config)
     default_model_type = get_default_model_type(plan_key, current_app.config)
     selected_model_type = normalize_model_type(requested_model_type or default_model_type)
@@ -2565,7 +2563,7 @@ def _require_tool_access(user_id, tool_id, access='read', *, thread_id=None):
     if not user:
         return None, None, (jsonify({'error': 'User not found'}), 404)
 
-    from ..billing_runtime_readers import modern_entitlement_plan_for
+    from ..billing_runtime_readers import billed_plan_key
 
     # The project's organization decides the plan (a team project uses the
     # team's plan), but only for a project this member may read: the access
@@ -2577,11 +2575,10 @@ def _require_tool_access(user_id, tool_id, access='read', *, thread_id=None):
             project, _membership = resolve_session_for_actor(user, thread_id)
         except SessionAccessError:
             project = None
-    plan_key = modern_entitlement_plan_for(
+    plan_key = billed_plan_key(
         user, organization_id=project.organization_id if project is not None else None,
         app_config=current_app.config,
     )
-    plan_key = plan_key or effective_plan_key(user, current_app.config)
     if not is_tool_allowed(plan_key, tool_id, access):
         return user, plan_key, _tool_access_error_response(plan_key, tool_id, access=access)
 
@@ -4403,6 +4400,8 @@ def analyze_project():
                 model_type=model_selection['model_type'],
                 max_tokens=8000,
                 thread_id=thread_id,
+                route_inputs=RouteInputs(model_selection=model_selection, strategy_objective=strategy_objective,
+                                         routing_signals=routing_signals),
                 prepare_modern_response=prepare_modern_analysis,
                 )
             except AIOperationPaymentRequired as payment_error:

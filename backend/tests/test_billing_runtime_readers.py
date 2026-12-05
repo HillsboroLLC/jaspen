@@ -87,9 +87,16 @@ def _assign(session, ns):
     session.flush()
 
 
-def modern_org(session, *, plan="team", members=1, credits=500, included_seats=None, poison=True):
-    """A funded modern organization on ``plan`` (the definition key), with pricing and capacity for AI use."""
+def modern_org(session, *, plan="team", members=1, credits=500, included_seats=None, poison=True, row_plan=None):
+    """A funded modern organization on ``plan`` (the definition key), with pricing and capacity for AI use.
+
+    ``row_plan`` sets the organization's stored (legacy) plan column before it goes modern, as a real
+    organization carries one; a modern organization refuses later writes to it.
+    """
     ns = funded_account(session, members=members, credits=credits)
+    if row_plan is not None:
+        session.get(Organization, ns.org).plan_key = row_plan
+        session.flush()
     definition = session.get(EntitlementDefinition, ns.sub.instance.entitlement_definition_id)
     # The canonical keys: plan.free, plan.<plan>.monthly|annual (this fixture's subscription is monthly).
     key = plan if plan.startswith("pro-") else ("plan.free" if plan == "free" else f"plan.{plan}.monthly")

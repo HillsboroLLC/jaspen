@@ -82,6 +82,14 @@ def input_token_bound(input_characters):
     return max(1, math.ceil(int(input_characters or 0) / CHARS_PER_TOKEN_BOUND))
 
 
+def _router_mode():
+    from flask import current_app, has_app_context
+
+    from .ai_governance import router_mode
+
+    return router_mode(current_app.config if has_app_context() else None)
+
+
 def claim_modern_operation(session, *, user_id, organization_id, operation_type, thread_id=None, route=None,
                            streaming=None, idempotency_key=None, request_fingerprint=None, prompt_family=None):
     """The durable ``AIOperation`` a modern operation is authorized and delivered under. The caller commits."""
@@ -93,6 +101,9 @@ def claim_modern_operation(session, *, user_id, organization_id, operation_type,
         id=str(uuid.uuid4()), user_id=str(user_id), organization_id=str(organization_id),
         operation_type=str(operation_type), status="started", thread_id=thread_id,
         router_version=ROUTER_VERSION, policy_version=POLICY_VERSION,
+        # The router mode that chose this operation's models, and the billing policy that settles it (Phase 12),
+        # recorded as they are rather than as the columns' legacy "shadow" defaults.
+        router_mode=_router_mode(), policy_mode=POLICY_VERSION,
         idempotency_key=idempotency_key, request_fingerprint=request_fingerprint,
         metadata_json={"turn_lifecycle": lifecycle},
     )
@@ -275,7 +286,7 @@ def _run_registered(ctx):
         with (
             worker_organization_scope(ctx.actor_user_id, ctx.organization_id),
             provider_observer.observing(recorder),
-            ai_customer_scope(ctx.actor_user_id),
+            ai_customer_scope(ctx.actor_user_id, ctx.organization_id),
         ):
             value, usage = pending.generate(emit=emit, should_stop=ctx.should_stop)
     except Exception as exc:  # the generation's own failure: no usable response
