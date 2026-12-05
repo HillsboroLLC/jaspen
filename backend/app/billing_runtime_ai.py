@@ -53,19 +53,28 @@ class ModernOperationRefused(RuntimeError):
         self.available_credits = available_credits
 
 
-def is_credit_stop(exc):
-    """Whether ``exc`` (or what it was raised from) is a stop because the account could not pay for the call."""
+def credit_stop_of(exc):
+    """The stop in ``exc`` (or what it was raised from) because the account could not pay for the call, or None.
+
+    Its ``required_credits`` and ``available_credits`` (ledger units, either may be None) are the facts for
+    the customer's out-of-credits answer.
+    """
     from .billing_ai_operations import OperationCreditLimitError
 
     seen = exc
     for _depth in range(5):
         if seen is None:
-            return False
+            return None
         if isinstance(seen, OperationCreditLimitError) or (
                 isinstance(seen, ModernOperationRefused) and seen.code == "credit_exhausted"):
-            return True
+            return seen
         seen = seen.__cause__ or seen.__context__
-    return False
+    return None
+
+
+def is_credit_stop(exc):
+    """Whether ``exc`` (or what it was raised from) is a stop because the account could not pay for the call."""
+    return credit_stop_of(exc) is not None
 
 
 def input_token_bound(input_characters):

@@ -247,6 +247,31 @@ def test_f3_a_dropped_modern_stream_is_saved_and_settled_once(client, db, modern
     assert REPLY in _history(db.session, modern["thread"])
 
 
+def test_a_modern_turn_stopped_for_credits_answers_with_the_credit_message(client, db, modern, monkeypatch):
+    """Dec 4 2026: the operation budget stopped a turn mid-way; the member saw "analysis unavailable"."""
+    import json
+    from app.billing_ai_operations import OperationCreditLimitError
+    stop = OperationCreditLimitError("the operation's recorded cost reaches what the account can pay",
+                                     required_credits=195_441, available_credits=139_876)
+    _script(monkeypatch, fail_with=stop)
+    before, _held = _spendable(db.session, modern["account"])
+    response = client.post(f"{CONTINUE_URL}?stream=1", headers=modern["headers"],
+                           json={"thread_id": modern["thread"], "message": "Here is more context."})
+    events = [json.loads(line[6:]) for line in response.get_data(as_text=True).splitlines()
+              if line.startswith("data: ")]
+    [failure] = [e for e in events if e.get("type") == "error"]
+    assert failure["code"] == "insufficient_credits", failure
+    assert failure["error"].startswith("This request needs at least 195.4 credits of thinking power, "
+                                       "and you have 139.9 left.")
+    assert "retryable" not in failure and "action" not in failure
+    _wait_idle(db.session)
+    after, held = _spendable(db.session, modern["account"])
+    assert (after, held) == (before, 0)  # nothing charged; the provider usage is Jaspen-absorbed
+    [operation] = _operations(db.session, modern["org"])
+    assert (operation.state, operation.delivery_status) == ("finalized", "undelivered")
+    assert "Here is more context." in _history(db.session, modern["thread"])
+
+
 def test_a_modern_stream_delivers_the_text_and_the_final_payload(client, db, modern, monkeypatch):
     import json
     _script(monkeypatch)

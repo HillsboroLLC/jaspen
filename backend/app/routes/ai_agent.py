@@ -13445,6 +13445,20 @@ def _model_type_reservation_route(model_type):
     return routes[0].get("provider"), routes[0].get("model")
 
 
+def _raise_credit_stop_without_failover(exc, failover_log):
+    """A turn stopped because the account cannot pay for its next AI call ends here, on every route.
+
+    Another route could not be paid for either, so the turn does not fail over and is not reported as a
+    provider outage: its failure path answers with the out-of-credits message (``_conversation_turn_failed``).
+    """
+    from app.billing_runtime_ai import is_credit_stop
+
+    if is_credit_stop(exc):
+        exc.jaspen_usage = _attach_failover_usage(
+            dict(getattr(exc, "jaspen_usage", {}) or {}), attempted_providers=failover_log)
+        raise exc
+
+
 def _conversation_provider_unavailable_error(*, failover_log, governance_decision, legacy_routes):
     error = ConversationProviderUnavailable(ANALYSIS_UNAVAILABLE_MESSAGE)
     usage = _attach_failover_usage(
@@ -13961,6 +13975,7 @@ def _generate_assistant_reply_core(
             raise
         except Exception as exc:
             last_error = exc
+            _raise_credit_stop_without_failover(exc, failover_log)
             elapsed_ms = int((time.monotonic() - started_at) * 1000)
             classification = _classify_provider_error(exc)
             failover_log.append({
@@ -14165,6 +14180,7 @@ def _stream_assistant_reply_events_core(
             raise
         except Exception as exc:
                 last_error = exc
+                _raise_credit_stop_without_failover(exc, failover_log)
                 if yielded_any:
                     current_app.logger.error(
                         "ai_agent stream failed after partial content | provider=%s model=%s",
@@ -14553,6 +14569,23 @@ def _persist_failed_conversation_turn(
         session["model_type"] = model_type
     _record_failed_chat_usage(session, error, attachments=attachments, turn=turn)
     return turn.save()
+
+
+def _credit_stop_failure_payload(user, error, thread_id, *, billing_context=None):
+    """The answer to a turn stopped because the account could not pay for its next AI call.
+
+    The same out-of-credits answer as a request refused before it starts, with what the turn needed and
+    what the member could spend; the member's message is saved. No Retry: it would stop the same way.
+    """
+    from app.billing_runtime_ai import credit_stop_of
+
+    stop = credit_stop_of(error)
+    payload = _insufficient_credits_payload(
+        user, getattr(stop, "required_credits", None) or 0,
+        billing_context=getattr(stop, "billing_context", None) or billing_context,
+        available_credits=getattr(stop, "available_credits", None),
+    )
+    return {**payload, "message_saved": True, "thread_id": thread_id, "session_id": thread_id}
 
 
 def _analysis_unavailable_stream_payload(user, thread_id):
@@ -16640,7 +16673,27 @@ def _conversation_turn_failed(turn, req, error):
     ``(body, http_status)`` when the failure was turned into a customer
     response, or ``None`` when the caller should surface the error itself.
     """
+    from app.billing_runtime_ai import is_credit_stop
+
     turn.release_unsettled()
+    if is_credit_stop(error):
+        # The account could not pay for the turn's next AI call. The message is kept as after an outage,
+        # but the answer is the out-of-credits one, without Retry: a retry would stop the same way.
+        persisted = _persist_failed_conversation_turn(
+            turn=turn,
+            chat_history=req.chat_history,
+            readiness=req.readiness,
+            user_message=req.user_message,
+            error=error,
+            attachments=req.attachments,
+            name=req.name,
+            name_source=req.name_source,
+            model_type=req.model_selection["model_type"],
+        )
+        if persisted:
+            return _credit_stop_failure_payload(
+                turn.user, error, turn.thread_id, billing_context=getattr(turn, "modern", None)), 402
+        return {"error": "Failed to save your message", "retryable": True}, 500
     if isinstance(error, ConversationProviderUnavailable):
         persisted = _persist_failed_conversation_turn(
             turn=turn,

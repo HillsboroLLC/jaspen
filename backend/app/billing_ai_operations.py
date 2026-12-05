@@ -129,9 +129,16 @@ class OperationCreditLimitError(AIBillingError):
     """The operation's recorded cost already reaches what the account can pay; no further provider call starts.
 
     Not resumable: more credits are needed. Work already delivered settles as usual, capped at the balance.
+    ``required_credits`` and ``available_credits`` (ledger units) are what the operation needed and what the
+    account could pay, for the customer's out-of-credits answer; never provider costs.
     """
 
     limit = "operation_credits"
+
+    def __init__(self, message, *, required_credits=None, available_credits=None):
+        super().__init__(message)
+        self.required_credits = required_credits
+        self.available_credits = available_credits
 
 
 class CapacityPolicyRequiredError(AIBillingError):
@@ -1232,7 +1239,8 @@ def _require_affordable_next_call(session, op, at, *, provider=None, model=None,
     payable = held + available
     if spent >= payable:
         raise OperationCreditLimitError(
-            "the operation's recorded cost reaches what the account can pay; no further provider call starts")
+            "the operation's recorded cost reaches what the account can pay; no further provider call starts",
+            required_credits=spent, available_credits=payable)
     if provider is None:
         return
     estimate = _credits(_estimated_next_call_cost(
@@ -1242,7 +1250,7 @@ def _require_affordable_next_call(session, op, at, *, provider=None, model=None,
     if spent + estimate > payable + int(op.initial_hold_credits):
         raise OperationCreditLimitError(
             "the next provider call's estimated cost exceeds what the account can pay by more than one "
-            "ordinary call; it does not start")
+            "ordinary call; it does not start", required_credits=spent + estimate, available_credits=payable)
 
 
 def renew_ai_operation_reservation(session, *, operation_id):

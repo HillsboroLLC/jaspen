@@ -166,6 +166,18 @@ def test_no_further_call_starts_once_recorded_cost_reaches_what_the_account_can_
     refused(session, OperationCreditLimitError, "what the account can pay", _check, session, op_id, 2)
 
 
+def test_a_budget_stop_states_what_the_turn_needed_and_what_the_account_could_pay(db):
+    """The customer's out-of-credits answer quotes both amounts (ledger units), never provider costs."""
+    session = db.session
+    ns = world(session, credits=60)
+    op_id = authorize(session, ns).operation_id
+    call(session, op_id, 1, 0, tokens=(1000, 1000))  # 18
+    call(session, op_id, 1, 1, tokens=(10000, 2000), component="tool_iteration")  # +60 = 78
+    with pytest.raises(OperationCreditLimitError) as stop:
+        _check(session, op_id, 2)
+    assert (stop.value.required_credits, stop.value.available_credits) == (78, 60)
+
+
 def test_the_budget_counts_the_members_other_spendable_credits(db):
     session = db.session
     ns = world(session, credits=500)
@@ -470,6 +482,14 @@ def test_a_later_call_whose_estimate_exceeds_the_exposure_does_not_start(db):
     # Without the runtime's estimate the input bound is used: the same refusal.
     with pytest.raises(OperationCreditLimitError):
         _next(session, op_id, 1)
+
+
+def test_an_estimate_stop_states_the_recorded_cost_plus_the_next_call(db):
+    session = db.session
+    op_id = _spent_36(session)
+    with pytest.raises(OperationCreditLimitError, match="estimated cost") as stop:
+        _next(session, op_id, 1, expected=8000)
+    assert (stop.value.required_credits, stop.value.available_credits) == (36 + 54, 40)
 
 
 def test_the_repeated_prompt_is_estimated_at_the_cache_read_rate_when_the_operation_caches(db):
