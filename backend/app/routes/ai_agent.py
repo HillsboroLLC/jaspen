@@ -17919,6 +17919,12 @@ def readiness_audit():
     return jsonify(readiness), 200
 
 
+# Output room for the Insights extraction (Haiku). 800 cut off detailed first
+# messages mid-JSON (staging, Dec 5 2026), which left Insights empty for good.
+KNOWLEDGE_REFRESH_MAX_TOKENS = 2000
+KNOWLEDGE_REFRESH_RETRY_MAX_TOKENS = 4000
+
+
 @ai_agent_bp.route("/threads/<thread_id>/knowledge/refresh", methods=["POST"])
 @jwt_required()
 def refresh_knowledge_signals(thread_id):
@@ -18034,40 +18040,64 @@ Return a JSON object with this exact structure:
 
 Rules:
 - Use 4 to 8 signals for a new decision. For an existing decision, review every open gap against both user evidence sections. When evidence answers a gap, update that signal’s existing ID even if the user uses different language or answers several gaps in one message. Return only changed signals. Use a new ID only for an additional, distinct signal.
-- Only mark captured when the user stated a fact. Supply its exact evidence_quote. Hypotheticals and assumptions are not captured facts.
+- Only mark captured when the user stated a fact. Supply its exact evidence_quote: the shortest excerpt, copied character for character, that fully supports the fact (usually under 20 words). Keep value_summary brief. Hypotheticals and assumptions are not captured facts.
 - Assign scope=decision only to facts that genuinely apply across options, such as shared constraints or facts about the customer. Keep facts about a specific option scoped to that option.
 - Correct a saved fact using its existing ID and the new evidence_quote. If the user retracts it without a replacement, give captured=false, retracted=true and the exact evidence_quote of the retraction.
 - If the decision itself changed, return a new set with decision_change_quote at the top level, quoting the user.
 - A fact can be captured when it answers the gap with a negative statement (such as no history of an event). Never leave a gap open solely because it lacks a numerical answer. Use a specific actionable hint for an unanswered gap.{title_rule}
 - Return ONLY the JSON object, no markdown, no explanation"""
 
-    try:
-        with worker_organization_scope(user_id, canonical.organization_id):
-            raw, _usage, _settlement = execute_customer_text_operation(
-                knowledge_user,
-                messages=[{"role": "user", "content": extraction_prompt}],
-                system_prompt='Extract grounded knowledge signals. Return JSON only.',
-                operation_type='knowledge_refresh',
-                prompt_family='knowledge_refresh',
-                model_type='pluto',
-                legacy_model='claude-haiku-4-5',
-                max_tokens=800,
-                temperature=0.1,
-                thread_id=thread_id,
-                customer_visible=False,
-            )
+    def _parse_extraction(raw):
         raw = str(raw or '').strip()
         # Strip markdown code fences if present
         if raw.startswith("```"):
             raw = raw.split("```")[1]
             if raw.startswith("json"):
                 raw = raw[4:]
-        result = json.loads(raw)
-        if not isinstance(result, dict):
+        parsed = json.loads(raw)
+        if not isinstance(parsed, dict):
             raise ValueError("knowledge refresh returned a non-object")
-    except Exception as e:
-        current_app.logger.warning("knowledge/refresh extraction failed: %s", e)
-        # Keep what was saved; nothing changes until an extraction succeeds.
+        return parsed
+
+    # A detailed first message can need more room than a short one. A reply
+    # that is cut off or otherwise unreadable gets one retry with more room;
+    # provider, permission and credit failures are not retried.
+    request_key = str(request.headers.get('X-Jaspen-Idempotency-Key') or '').strip()
+    attempts = (
+        (KNOWLEDGE_REFRESH_MAX_TOKENS, None),
+        (KNOWLEDGE_REFRESH_RETRY_MAX_TOKENS, f"{request_key}:unreadable-retry" if request_key else False),
+    )
+    result = None
+    for attempt, (max_tokens, idempotency_key) in enumerate(attempts):
+        try:
+            with worker_organization_scope(user_id, canonical.organization_id):
+                raw, _usage, _settlement = execute_customer_text_operation(
+                    knowledge_user,
+                    messages=[{"role": "user", "content": extraction_prompt}],
+                    system_prompt='Extract grounded knowledge signals. Return JSON only.',
+                    operation_type='knowledge_refresh',
+                    prompt_family='knowledge_refresh',
+                    model_type='pluto',
+                    legacy_model='claude-haiku-4-5',
+                    max_tokens=max_tokens,
+                    temperature=0.1,
+                    thread_id=thread_id,
+                    customer_visible=False,
+                    idempotency_key=idempotency_key,
+                )
+        except Exception as e:
+            current_app.logger.warning("knowledge/refresh extraction failed: %s", e)
+            # Keep what was saved; nothing changes until an extraction succeeds.
+            return _respond(saved)
+        try:
+            result = _parse_extraction(raw)
+            break
+        except ValueError as e:
+            current_app.logger.warning(
+                "knowledge/refresh reply unreadable (attempt %d of %d, max_tokens %d): %s",
+                attempt + 1, len(attempts), max_tokens, e,
+            )
+    if result is None:
         return _respond(saved)
 
     record = None
