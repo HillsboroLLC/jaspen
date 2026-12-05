@@ -2379,17 +2379,19 @@ const drainScoreQueue = async (tid, queuedItems = []) => {
     return;
   }
   scoreDrainingRef.current = true;
-  setBatchScoring({ count: items.length, completed: 0 });
   let scoredCount = 0;
   const failures = [];
   try {
-    for (const item of items) {
+    for (const [index, item] of items.entries()) {
+      setBatchScoring(`Scoring ${item.name} (${index + 1} of ${items.length})…`);
+      let scorecardSaved = false;
       try {
         const result = await Jaspen.scoreNext(tid, item.name);
         if (result?.ok === false) {
           failures.push({ name: item.name, message: result?.error || 'Scoring failed.' });
         } else if (result?.scorecard) {
           scoredCount += 1;
+          scorecardSaved = true;
         }
       } catch (error) {
         console.error('[scoreNext]', item.name, error);
@@ -2399,7 +2401,7 @@ const drainScoreQueue = async (tid, queuedItems = []) => {
           needsLocalFailureMessage: true,
         });
       }
-      setBatchScoring({ count: items.length, completed: scoredCount + failures.length });
+      setBatchScoring(scorecardSaved ? `Loading the scorecard for ${item.name}…` : 'Refreshing scoring results…');
       // Render each durable card (and any persisted failure state) immediately.
       await refreshBundle(tid);
     }
@@ -7626,11 +7628,11 @@ const renderStarterSelector = (className = '') => {
 };
 
 const renderStreamToolStatus = () => {
-  if (!busy || !streamToolStatus) return null;
+  if (!busy || (!streamToolStatus && !isStreamingReply)) return null;
   return (
-    <div className="jas-stream-status" aria-live="polite">
+    <div className="jas-stream-status" role="status">
       <FontAwesomeIcon icon={faSpinner} spin />
-      <span>{streamToolStatus}</span>
+      <span>{streamToolStatus || 'Thinking…'}</span>
     </div>
   );
 };
@@ -14183,6 +14185,7 @@ const handleSnapshotDelete = useCallback(async (snapshotId, label) => {
 
           {batchScoring ? (
             <div
+              role="status"
               style={{
                 display: 'flex', alignItems: 'center', gap: 8, justifyContent: 'center',
                 margin: '0 auto 10px', maxWidth: 720, padding: '10px 14px',
@@ -14192,7 +14195,7 @@ const handleSnapshotDelete = useCallback(async (snapshotId, label) => {
               }}
             >
               <span aria-hidden="true">⏳</span>
-              {`Scoring your ${batchScoring.count || ''} option${batchScoring.count === 1 ? '' : 's'} — this takes ~30–60s. The scorecards will appear above as soon as they're ready.`}
+              {batchScoring}
             </div>
           ) : null}
 
