@@ -93,6 +93,9 @@ def merge_signals(previous, extracted, *, evidence, new_evidence):
             if not supported:
                 continue
             signal["source"] = "user_stated"
+            if raw.get("scope") == "decision":
+                signal["scope"] = "decision"
+                signal["evidence_quote"] = str(raw["evidence_quote"]).strip()
         prior[key] = signal
     return list(prior.values())[:MAX_SIGNALS]
 
@@ -116,6 +119,10 @@ def normalize_signals(raw) -> list[dict]:
         if captured:
             if item.get("source") in ("user_stated", "verified"):
                 signal["source"] = item["source"]
+            quote = str(item.get("evidence_quote") or "").strip()
+            if quote and item.get("scope") == "decision" and signal.get("source") == "user_stated":
+                signal["scope"] = "decision"
+                signal["evidence_quote"] = quote
             summary = str(item.get("value_summary") or "").strip()
             if summary:
                 signal["value_summary"] = summary[:240]
@@ -170,7 +177,11 @@ def saved_record(session) -> dict | None:
 
 def public_payload(record) -> dict:
     record = record if isinstance(record, dict) else {}
+    signals = record.get("signals")
     return {
-        "signals": record.get("signals") if isinstance(record.get("signals"), list) else [],
+        "signals": [
+            {key: value for key, value in signal.items() if key not in {"scope", "evidence_quote"}}
+            for signal in (signals if isinstance(signals, list) else []) if isinstance(signal, dict)
+        ],
         "confidence": int(record.get("confidence") or 0),
     }

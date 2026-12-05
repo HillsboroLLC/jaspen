@@ -3421,11 +3421,12 @@ def _generate_jaspen_scorecard(
     # Once facts are canonical, the judge sees those facts and only their
     # verified provenance excerpts. Unnormalized conversation prose cannot
     # become a hidden scoring input or invalidate fingerprint reuse.
-    corpus_text = "\n".join(canonical_quotes) if (attributes or context_notes) else str(evidence_corpus or "").strip()
-    verification_text = (
-        _evidence_verification_text("", corpus_text)
-        if (attributes or context_notes)
-        else _evidence_verification_text(project_description, corpus_text)
+    option_has_canonical_facts = bool(attributes or any(note.get("scope") != "decision" for note in context_notes))
+    if not option_has_canonical_facts and evidence_corpus:
+        canonical_quotes.append(str(evidence_corpus).strip())
+    corpus_text = "\n".join(dict.fromkeys(canonical_quotes))
+    verification_text = _evidence_verification_text(
+        "" if option_has_canonical_facts else project_description, corpus_text,
     )
     # The judge sees one stable identity string in both single and batch mode.
     # Agent-authored summaries and queue descriptions are presentation fields;

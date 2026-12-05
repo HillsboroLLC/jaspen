@@ -4059,7 +4059,7 @@ const applyMutationRefreshes = async (payload, fallbackThreadId = null) => {
     const tool = String(mutation?.tool || '').trim();
     const success = mutation?.success !== false;
     if (!success) return;
-    if (tool === 'generate_scorecard' || tool === 'generate_tradeoff_comparison') {
+    if (tool === 'generate_scorecard' || tool === 'queue_scorecards' || tool === 'generate_tradeoff_comparison') {
       scenarioChanged = true;
     }
     if (planChangedByMutation(mutation)) {
@@ -4740,22 +4740,6 @@ useEffect(() => {
     return allowedModelTypes[0] || 'pluto';
   }, [billingStatus, allowedModelTypes]);
   const activeThreadId = currentSessionId || sessionId || null;
-
-  // When a chat turn finishes streaming, refresh the bundle once so any scorecards
-  // the agent just queued get scored + rendered immediately — without the user
-  // having to refresh the page or switch sessions. refreshBundle internally kicks
-  // off drainScoreQueue when it sees a pending queue.
-  const prevStreamingRef = useRef(false);
-  useEffect(() => {
-    const wasStreaming = prevStreamingRef.current;
-    prevStreamingRef.current = isStreamingReply;
-    if (wasStreaming && !isStreamingReply && activeThreadId) {
-      const t = setTimeout(() => { void refreshBundle(activeThreadId); }, 500);
-      return () => clearTimeout(t);
-    }
-    return undefined;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isStreamingReply, activeThreadId]);
 
   // Rehydrate the per-thread Session Uploads list from localStorage whenever the
   // active thread changes (e.g. on a hard refresh). Files that ARE stored as
@@ -8045,11 +8029,6 @@ useEffect(() => {
       // Kick off knowledge signal extraction in background
       void refreshKnowledgeSignals(sid);
 
-      // Auto-scoring is OFF. Scoring is a user-initiated action, never
-      // system-initiated. The Jaspen Insights panel surfaces a "Generate
-      // scorecard" CTA when confidence is high enough; the user clicks it
-      // when they're ready. The "+ New Version" button on existing
-      // scorecards covers re-scoring. Conversations stay conversational.
       return sid;
     } catch (e) {
       if (e?.status === 403 && e?.data?.code === 'model_type_not_allowed') {
@@ -8165,9 +8144,6 @@ async function continueConversation(userText, options = {}) {
 
     // Refresh knowledge signals in background after each turn
     void refreshKnowledgeSignals(sessionId);
-
-    // Auto-scoring is OFF. Scoring is a user-initiated action, never
-    // system-initiated. See the matching comment on the start path above.
 
     // Note: AI Agent backend handles persistence automatically
     // No need to call saveSessionToBackend - readiness is already saved by backend

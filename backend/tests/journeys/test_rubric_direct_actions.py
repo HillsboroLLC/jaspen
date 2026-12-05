@@ -498,3 +498,132 @@ def test_queued_option_does_not_score_after_approved_rubric_changes(client, app,
                            headers=_headers(app, owner), json={"name": "Option A"})
     assert response.status_code == 409
     assert response.get_json()["code"] == "rubric_changed"
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_free_decision_scores_from_conversational_evidence_after_approval(
+    client, app, db, team, monkeypatch, explicit,
+):
+    from app.routes import ai_agent, strategy
+
+    headers = _headers(app, team["owner"])
+    thread_id = f"t-free-health-{uuid.uuid4().hex[:8]}"
+    criteria = [
+        {"label": "Annual cost", "weight": 55, "description": "Compare premiums and payments."},
+        {"label": "Access to care", "weight": 45, "description": "Compare access and continuity."},
+    ]
+    model = tools._install_scripted_model(monkeypatch, [
+        ("set_scoring_rubric", {"criteria_source": "jaspen", "criteria": criteria}),
+    ])
+    start = client.post(tools.START_URL, headers=headers, json={
+        "thread_id": thread_id, "message": "Should I take employer insurance or pay directly from savings?",
+    })
+    assert start.status_code == 200, start.get_json()
+    version = _version(thread_id)
+    assert _stored(thread_id).payload["scoring_rubric"]["approval_status"] == "proposed"
+
+    dependent_history = "My dependent has no ongoing prescriptions and only has routine preventive care."
+    evidence_calls = []
+
+    def extract(*_args, **kwargs):
+        prompt = kwargs["messages"][0]["content"]
+        evidence_calls.append(prompt)
+        signals = [
+            {"id": "options", "label": "Decision alternatives", "captured": True,
+             "value_summary": "Employer coverage or direct pay", "evidence_quote": "employer insurance or pay directly"},
+            {"id": "care", "label": "Dependent care history", "captured": False},
+            {"id": "claims", "label": "Historical claims", "captured": False},
+            {"id": "prices", "label": "Direct-pay rates", "captured": False},
+        ]
+        if dependent_history in prompt:
+            signals = [{
+                "id": "care", "label": "Dependent care history", "captured": True, "scope": "decision",
+                "value_summary": "Routine preventive care only", "evidence_quote": dependent_history,
+            }]
+        return json.dumps({"signals": signals, "title": "Health coverage choice"}), {}, None
+
+    monkeypatch.setattr(ai_agent, "execute_customer_text_operation", extract)
+    refresh_url = f"/api/v1/ai-agent/threads/{thread_id}/knowledge/refresh"
+    assert client.post(refresh_url, headers=headers).get_json()["confidence"] == 25
+    for fact in ("The employer plan costs $140 per month.", dependent_history):
+        reply = client.post(CONTINUE_URL, headers=headers, json={"thread_id": thread_id, "message": fact})
+        assert reply.status_code == 200, reply.get_json()
+        insights = client.post(refresh_url, headers=headers).get_json()
+    assert insights["confidence"] == 50
+    assert next(signal for signal in insights["signals"] if signal["id"] == "care")["value_summary"] == "Routine preventive care only"
+
+    approve = client.post(_approve_url(thread_id), headers=headers, json={"version": version})
+    assert approve.status_code == 200 and approve.get_json()["approved"]
+    assert not _stored(thread_id).payload.get("scorecard_queue")
+
+    # Even if the model chooses an option write before reading the decision
+    # evidence, the conversational request supplies no option-specific fact.
+    model.steps = [
+        ("set_option_attributes", {"option": "Direct pay", "fields": [{
+            "key": "monthly_cost", "value": 140, "source": "user",
+            "evidence": "The employer plan costs $140 per month.",
+        }]}),
+        ("get_readiness_snapshot", {}),
+    ]
+    reconcile = client.post(CONTINUE_URL, headers=headers, json={
+        "thread_id": thread_id, "message": "Why is my shared evidence missing from Insights?",
+    })
+    assert reconcile.status_code == 200, reconcile.get_json()
+    action_results = tools._tool_results_by_name(reconcile.get_json())
+    assert not action_results["set_option_attributes"]["ok"]
+    assert action_results["get_readiness_snapshot"] == {key: insights[key] for key in ("signals", "confidence")}
+    assert not _stored(thread_id).payload.get("option_attributes_by_key")
+
+    options = [{"name": "Employer insurance"}, {"name": "Direct pay"}]
+    latest = "Score both with the available evidence." if explicit else "The decision horizon is the next enrollment year."
+    tool_input = {"ideas": options}
+    if explicit:
+        tool_input["user_request_quote"] = latest
+    model.steps = [("queue_scorecards", tool_input)]
+    queued = client.post(CONTINUE_URL, headers=headers, json={"thread_id": thread_id, "message": latest})
+    assert queued.status_code == 200, queued.get_json()
+    assert any(row["tool"] == "queue_scorecards" and row["success"] for row in queued.get_json()["mutations"])
+    assert {item["rubric_version"] for item in _stored(thread_id).payload["scorecard_queue"]} == {version}
+
+    judge_prompts = []
+
+    def judge(messages, **_kwargs):
+        prompt = json.dumps(messages)
+        judge_prompts.append(prompt)
+        assert dependent_history in prompt
+        access_score = 65 if "Option: Employer insurance" in prompt else 52
+        return json.dumps({"dimensions": {
+            "annual_cost": {"score": 45, "confidence": "assumed", "source": "assumed",
+                            "rationale": "Actual spending will vary.", "what_would_improve": "Actual costs."},
+            "access_to_care": {"score": access_score, "confidence": "medium", "source": "conversation",
+                               "rationale": "Routine visits are expected.", "evidence": [dependent_history]},
+        }}), {"provider": "scripted", "input_tokens": 20, "output_tokens": 10, "total_tokens": 30}
+
+    monkeypatch.setattr(strategy, "_strategy_generate_reply", judge)
+    for option in options:
+        response = client.post(f"/api/v1/strategy/threads/{thread_id}/score-next", headers=headers, json=option)
+        assert response.status_code == 200, response.get_json()
+        card = response.get_json()["scorecard"]
+        assert card["dimensions"]["annual_cost"]["confidence"] == "assumed"
+        assert ai_agent.rubric_version(card["scoring_rubric"]) == version
+
+    assert len(judge_prompts) == 2
+    bundle = client.get(f"/api/v1/strategy/threads/{thread_id}/bundle", headers=headers).get_json()
+    assert len(bundle["scorecard_snapshots"]) == 2
+    assert bundle["scorecard_queue"] == []
+    assert len({card["jaspen_score"] for card in bundle["scorecard_snapshots"]}) == 2
+
+    model.steps = [("generate_tradeoff_comparison", {})]
+    compared = client.post(CONTINUE_URL, headers=headers, json={
+        "thread_id": thread_id, "message": "Show me the trade-offs between the two scorecards.",
+    })
+    assert compared.status_code == 200, compared.get_json()
+    tradeoff = next(entry["artifact"]["data"] for entry in compared.get_json()["artifact_messages"]
+                    if entry["artifact"]["type"] == "tradeoff")
+    assert [card["project_name"] for card in tradeoff["snapshots"]] == [option["name"] for option in options]
+    assert _stored(thread_id).payload["knowledge_signals"]["confidence"] == 50
+    refreshed = client.post(refresh_url, headers=headers).get_json()
+    assert refreshed["confidence"] == 50
+    calls_after_refresh = len(evidence_calls)
+    assert client.post(refresh_url, headers=headers).get_json() == refreshed
+    assert len(evidence_calls) == calls_after_refresh

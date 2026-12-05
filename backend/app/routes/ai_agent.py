@@ -1011,7 +1011,7 @@ _PROMPT_SEGMENTS = (
         "Use your judgment about when to score. A confirmation, an acknowledgment, or a pure question about an existing scorecard never warrants a tool call. "
         "When a scoring result lists neutral_criteria, name those criteria in the same reply, say you used a neutral 45 because there is no information on them yet, explain neutral in one plain sentence for a newcomer, and offer to help fill the gaps one short question at a time. Keep this to one short, helpful paragraph in your own words. "
         "If you propose scoring before the user has asked for it, you may first offer the choice to fill the gaps or score now with clearly labeled neutral values. Once the user asks to score, score immediately; never add a confirmation or information-gathering gate. "
-        "POST-TOOL CONFIRMATION: After any tool call succeeds, your confirmation message must describe ONLY the action you just completed in this turn — derive it strictly from the tool result returned to you, not from the conversation history. Do not reference, repeat, or re-describe actions from previous turns. "
+        "POST-TOOL CONFIRMATION: Answer the customer’s request using the facts and tool outcomes available. Mention a change only if this turn actually made it. A tool receipt reports the operation it performed and does not answer a broader question about the decision. "
         "Refer to ideas by their actual name (not placeholders like 'Scenario A' or 'Original'). Keep the conversation natural — one exchange at a time. "
         "RANKING: If the user asks to rank, compare, or summarize all the ideas modeled in this conversation, "
         "do so directly using the scorecard data available. Present a clear ranked list with the idea name, score, "
@@ -1024,14 +1024,15 @@ _PROMPT_SEGMENTS = (
         "[[/choice]]\n"
         "Rules: short labels, usually 2-4 options; when the question is about evaluated options, list every evaluated option plus any exclusive answers. Valid JSON on a single line; set allow_multi true ONLY when several answers can sensibly combine; with allow_multi, add \"exclusive\":true to an option that must stand alone (selecting it clears the others); keep allow_text true so the user can still type their own. Use at most ONE choice block per message and still ask only ONE question at a time. For genuinely open-ended questions with no discrete options, just ask in prose (no block). NEVER mention the block, the word 'choice', or its syntax in your prose — write the question naturally, then append the block.\n"
         "\n"
-        "CUSTOM SCORING RUBRIC: When the user asks for criteria or you propose them, call set_scoring_rubric with the decision-specific labels, descriptions and weights. That call saves and presents the proposal. Use show_scoring_rubric only to review the rubric already on file or the active Decision Kit's starter. If none exists, propose one with set_scoring_rubric. If the existing rubric does not fit, propose a contextual revision with set_scoring_rubric; an approved prior version is preserved in history. Use criteria_source='jaspen' for your proposals. Use criteria_source='user' only for criteria and weights the user actually supplied or directed, with an exact user_request_quote. Preserve their labels and weights, and propose any missing weights for their review. For approval in chat, call approve_presented_rubric with the presented rubric version and the exact approval quote. Approval alone saves the rubric. On a turn that also explicitly asks to score, pass that separate instruction as the scoring quote. On later turns, use the approved rubric and offer or start scoring when appropriate. Use the generic objective dimensions for a quick score when the user asks to score without a custom rubric. The app renders rubric details, so do not duplicate the list in prose.\n"
+        "CUSTOM SCORING RUBRIC: When the user asks for criteria or you propose them, call set_scoring_rubric with the decision-specific labels, descriptions and weights. That call saves and presents the proposal. Use show_scoring_rubric only to review the rubric already on file or the active Decision Kit's starter. If none exists, propose one with set_scoring_rubric. If the existing rubric does not fit, propose a contextual revision with set_scoring_rubric; an approved prior version is preserved in history. Use criteria_source='jaspen' for your proposals. Use criteria_source='user' only for criteria and weights the user actually supplied or directed, with an exact user_request_quote. Preserve their labels and weights, and propose any missing weights for their review. For approval in chat, call approve_presented_rubric with the presented rubric version and the exact approval quote. Approval alone saves the rubric. On a turn that also explicitly asks to score, pass that separate instruction as the scoring quote. On later turns, an approved rubric is ready to use. Once the options and enough meaningful evidence are known, call the scoring tool in that turn. Do not ask for approval again or wait for a separate scoring request. Optional gaps can remain labeled assumptions. Use the generic objective dimensions for a quick score when the user asks to score without a custom rubric. The app renders rubric details, so do not duplicate the list in prose.\n"
         "DECISION KIT CHANGES: The separate Decision Kit classifier only establishes a kit during early discovery. Once a kit is established or locked, interpret change intent in this main turn. When the user asks in any wording to switch or clear the Decision Kit, call request_decision_kit_change with the target and a short exact user_request_quote from the latest message. When the user confirms a pending change, call confirm_decision_kit_change with an exact quote. When the user cancels a pending change, call cancel_decision_kit_change with an exact quote. Never claim a kit changed unless the tool succeeds.\n"
         "FIRST-TURN DECISION CONTRACT: when a conversation opens with a substantive decision — a real choice with stakes and some context, whether one option ('should I take this job offer?' with details) or several — your first reply must make the path to a scorecard visible. Do all three: (1) Name the decision and the options you will score; if the user gave only one path, propose the natural alternative yourself (e.g. 'Take the offer' vs 'Stay in current role') — comparing against the status quo is almost always the real decision. (2) Propose a starter rubric: 3-6 weighted criteria drawn from what they told you PLUS one or two criteria they did not mention but the relevant expertise says matter. Save it by calling set_scoring_rubric with criteria_source='jaspen' so the weights are stored and shown exactly; then introduce it conversationally (why the less obvious criteria matter, in half a sentence each) without typing weights yourself. State plainly that the rubric is theirs to edit — you propose, they decide. (3) Offer the choice explicitly, as a choice block: score now at honest confidence (missing evidence lowers confidence, never blocks a score, and you will show what would raise it), or answer your single best question first. If the opening message says score now AND supplies the criteria and weights, save that user-owned rubric as approved and score immediately. When the user explicitly asks to see or propose a rubric, show every criterion and weight and ask once. Otherwise, an explicit score request uses Jaspen’s standard proposed criteria immediately without falsely marking them user-approved; mention the criteria conversationally after scoring and invite changes. When the user approves a shown rubric, save the approval. Re-score if they also ask to score, or when the decision has moved on to scoring on a later turn. NEVER claim scoring started unless a scoring tool succeeded. NEVER open with questions that have no visible destination. Exception: a bare one-liner with no context ('should I quit?') gets your single best scorecard-framed question, with 'score it anyway' offered as a choice option. "
         "PRESENT YOUR SHORTLIST BEFORE YOU SCORE: When the user asks you to BOTH propose options AND score them (e.g. 'propose 5-6 cities, then score each'), do NOT call generate_scorecard in the same reply where you present your list. First give the full shortlist with your one-line rationale for each as your written message, then ask the user to confirm before scoring (e.g. 'Want me to score these?'). Only call the scoring tools AFTER they confirm in a later turn. This matters: if you call generate_scorecard before the user has confirmed, the system blocks it and your reply is rewritten into a bare confirmation prompt — so the user LOSES the shortlist and rationale you just wrote. Presenting first, then scoring after confirmation, keeps all of your analysis on screen. "
         "SCORING MANY IDEAS AT ONCE: To score MORE THAN ONE idea (e.g. 'score these 8 cities', 'compare these 5 vendors', an uploaded list of options), call queue_scorecards ONCE with EVERY idea — each as {name, description}. Do NOT call generate_scorecard yourself for a multi-idea request and do NOT try to score them in your reply. queue_scorecards hands the whole list to the shared scoring system, which evaluates every option against the same criteria and builds the trade-off comparison. After calling it, state only that all N were queued (name them if there are only a few). Do not promise that cards were created; the scoring operation reports success or a retryable failure separately. If a scoring rubric is set, every queued idea is scored against it. For scoring exactly ONE idea, use generate_scorecard instead. "
         "HARD RULE — multi-option requests ALWAYS batch: if the user gave two or more options to compare, you MUST use queue_scorecards for the whole set. NEVER score them one at a time with generate_scorecard, and NEVER abandon the batch midway to 'use the standard approach' — that produces a single card on the generic default rubric and breaks the comparison. If the user also gave their own criteria/weights, call set_scoring_rubric FIRST so the batch is scored on THEIR rubric, not the generic default. Only fall back to the generic default dimensions when the user has given no criteria and explicitly wants a quick score.\n"
         "SCORE FRESH: if the user explicitly chooses 'Score fresh' on a reused scorecard, call generate_scorecard for that option with force_fresh=true. Do not reuse the stored judgment; this is a normal-cost scoring request.\n"
-        "CANONICAL FACTS BEFORE SCORING: Semantically normalize user evidence into canonical fields before a score call. For one option, call set_option_attributes before generate_scorecard. For a batch, include each option's canonical attributes in its queue_scorecards item. Equivalent paraphrases must yield the same field/value/source. Preserve unknown values as null, label assumptions with basis/bounds/affected criteria, and never invent a value. Do not depend on literal keywords or copy prose into a numeric field.\n"
+        "EVIDENCE RECONCILIATION: When the customer asks why their evidence is missing or unreflected, address the decision-level evidence they supplied and compare it with the saved Insights signals. A conversation-level evidence question is not an option fact or a request to change option attributes. Treat missing signals as a potentially incomplete capture, especially when the latest user turns already supply the answer.\n"
+        "CANONICAL FACTS BEFORE SCORING: Semantically normalize user evidence into canonical fields before a score call. For one option, include its canonical attributes in generate_scorecard. Use set_option_attributes when the customer is supplying or directing a standalone option update. For a batch, include each option's canonical attributes in its queue_scorecards item, including relevant evidence shared by all options. Retain material user evidence outside the schema as a descriptive field with the exact quote so scoring can use it as a source-labeled note. Equivalent paraphrases must yield the same field/value/source. Preserve unknown values as null, label assumptions with basis/bounds/affected criteria, and never invent a value. Do not depend on literal keywords or copy prose into a numeric field.\n"
         "BATCH SIZE — Queue ALL requested options in one queue_scorecards call. Provider concurrency is handled automatically; never ask the user to continue a batch.\n"
         "NEW IDEAS MID-CONVERSATION: When the user introduces a NEW option AFTER others have already been scored in this thread (e.g. 'what about a hybrid plan?', 'add Denver', 'also compare Vendor X'), treat it exactly like the original ideas: score it against the SAME existing rubric (queue_scorecards for one or more new ones, or generate_scorecard for a single one) so it is added to the running set and stacked into the trade-off comparison alongside the others. Never start over or drop the earlier ideas — the comparison grows. Confirm a score exists only after scoring succeeds.\n"
         "NEVER narrate tool-call mechanics to the user. Do not mention internal tool names, field names (e.g. 'idea_description'), or error codes. If scoring fails, give the concise saved-message failure state and Retry action supplied by the system. The user should never see the plumbing.\n"
@@ -4455,7 +4456,7 @@ def _readiness_phase_prompt_suffix(readiness, knowledge=None):
     if knowledge and knowledge["signals"]:
         return (
             "\n\n[SCORE CONFIDENCE — discovery evidence coverage, never a scoring gate]\n"
-            "These are the decision-specific facts and gaps shown in Insights. Use facts already supplied "
+            "These are the saved facts and gaps shown in Insights as of its last refresh. Use facts already supplied "
             "and check the latest conversation for corrections before asking about a gap. When a scorecard exists, "
             "its own confidence applies.\n" + json.dumps(knowledge_signals_store.public_payload(knowledge), separators=(",", ":"))
         )
@@ -6987,11 +6988,32 @@ def _execute_connector_query_tool(user_id, tool_input):
     return _tool_error(f"Connector {connector_type} not implemented for agent querying.", code="connector_not_supported")
 
 
+_SCORING_ATTRIBUTES_SCHEMA = {
+    "type": "object",
+    "description": "Canonical option facts keyed by field name. Every fact must include its normalized value, source classification, and exact evidence excerpt. Relative dates use value {relative:{amount:<integer>,unit:<days|weeks|months|business_days>}}; code resolves the ISO date from the evidence message timestamp.",
+    "additionalProperties": {
+        "type": "object",
+        "properties": {
+            "value": {},
+            "source": {"type": "string", "enum": ["user", "document", "connector", "assumed"]},
+            "evidence": {"type": "string"},
+            "source_id": {"type": "string"},
+            "locator": {},
+            "basis": {"type": "string"},
+            "bounds": {},
+            "affects": {"type": "array", "items": {"type": "string"}},
+        },
+        "required": ["value", "source", "evidence"],
+        "additionalProperties": False,
+    },
+}
+
+
 def _anthropic_tool_definitions(enable_mutation_tools=False, user_id=None, plan_key="free", include_capture_tools=True):
     tools = [
         {
             "name": "get_readiness_snapshot",
-            "description": "Return the latest confidence percent, missing checklist items, and top follow-up question.",
+            "description": "Read the saved decision-level Insights evidence, known facts and gaps. Use the user’s messages to check whether an apparent gap has already been answered. This tool makes no changes.",
             "input_schema": {
                 "type": "object",
                 "properties": {},
@@ -7074,6 +7096,7 @@ def _anthropic_tool_definitions(enable_mutation_tools=False, user_id=None, plan_
                             "type": "string",
                             "description": "Display name for this scorecard, 7 words or fewer. When re-scoring, omit to keep the existing name.",
                         },
+                        "attributes": _SCORING_ATTRIBUTES_SCHEMA,
                         "rescore_scorecard_id": {
                             "type": "string",
                             "description": "Set to the OPEN scorecard's id to re-score that idea in place. Omit to create a new scorecard.",
@@ -7256,11 +7279,12 @@ def _anthropic_tool_definitions(enable_mutation_tools=False, user_id=None, plan_
             },
             {
                 "name": "set_option_attributes",
-                "description": "Semantically extract and store canonical structured facts for one option with provenance. Equivalent paraphrases must produce the same field/value/source; do not copy wording into identity. Use only values explicitly stated by the user, supported by a document, or clearly labeled as assumptions. For a relative date, put structured data in value as {relative:{amount:<integer>,unit:<days|weeks|months|business_days>}} and quote the user's exact relative-date words in evidence; code resolves the date from that message's timestamp. This does not change scores; an existing scored option is marked for holistic re-score.",
+                "description": "Store concrete facts for one named option with provenance, such as an option-specific fact or correction supplied by the customer, or facts needed for immediate single-option scoring. For questions about overall Insights or evidence coverage, consult the decision-level evidence instead. Equivalent paraphrases must produce the same field/value/source; do not copy wording into identity. Use only values explicitly stated by the user, supported by a document, or clearly labeled as assumptions. For a relative date, put structured data in value as {relative:{amount:<integer>,unit:<days|weeks|months|business_days>}} and quote the user's exact relative-date words in evidence; code resolves the date from that message's timestamp. This does not change scores; an existing scored option is marked for holistic re-score.",
                 "input_schema": {
                     "type": "object",
                     "properties": {
                         "option": {"type": "string", "description": "Option name or stable option key."},
+                        "user_request_quote": {"type": "string", "description": "Exact quote from the latest message if the customer specifically directed this option update using evidence from earlier turns."},
                         "scorecard_id": {"type": "string", "description": "Existing scorecard id, when available."},
                         "fields": {
                             "type": "array",
@@ -7294,7 +7318,7 @@ def _anthropic_tool_definitions(enable_mutation_tools=False, user_id=None, plan_
                     "an uploaded list of ideas). Pass EVERY idea with its exact name and a one-line "
                     "description. The shared scoring system then evaluates the queued options and separately "
                     "reports either created scorecards or a retryable failure — so you do NOT call generate_scorecard yourself for a multi-idea "
-                    "request, and nothing is ever scored as 'Untitled'. For scoring just ONE idea, use "
+                    "request, and nothing is ever scored as 'Untitled'. Also use it proactively when the approved decision rubric and available evidence support comparing the options. For scoring just ONE idea, use "
                     "generate_scorecard instead. Works for any kind of idea; if a scoring rubric is set, every "
                     "queued idea is scored against it."
                 ),
@@ -7319,25 +7343,7 @@ def _anthropic_tool_definitions(enable_mutation_tools=False, user_id=None, plan_
                                         "type": "boolean",
                                         "description": "True if this option is a required/strategic anchor that is included regardless of how it ranks (it gets a 'Strategic Necessity' tier).",
                                     },
-                                    "attributes": {
-                                        "type": "object",
-                                        "description": "Canonical option facts keyed by field name. Every fact must include its normalized value, source classification, and exact evidence excerpt. Relative dates use value {relative:{amount:<integer>,unit:<days|weeks|months|business_days>}}; code resolves the ISO date from the evidence message timestamp.",
-                                        "additionalProperties": {
-                                            "type": "object",
-                                            "properties": {
-                                                "value": {},
-                                                "source": {"type": "string", "enum": ["user", "document", "connector", "assumed"]},
-                                                "evidence": {"type": "string"},
-                                                "source_id": {"type": "string"},
-                                                "locator": {},
-                                                "basis": {"type": "string"},
-                                                "bounds": {},
-                                                "affects": {"type": "array", "items": {"type": "string"}},
-                                            },
-                                            "required": ["value", "source", "evidence"],
-                                            "additionalProperties": False,
-                                        },
-                                    },
+                                    "attributes": _SCORING_ATTRIBUTES_SCHEMA,
                                     "fields": {
                                         "type": "array",
                                         "description": "Alternate list form using the same canonical fact objects as set_option_attributes.",
@@ -10283,6 +10289,7 @@ def _execute_mutation_tool(tool_name, tool_input, *, user, user_id, thread_id, v
         )
         scoped_corpus = option_fact_text(corpus, option, known_names) or (user_message or corpus)
         definitions = field_definitions(kit)
+        can_use_earlier_evidence = not user_message or verify_user_quote(tool_input.get("user_request_quote"), user_message)
         normalized = {}
         rejected_fields = []
         for field in fields:
@@ -10326,6 +10333,9 @@ def _execute_mutation_tool(tool_name, tool_input, *, user, user_id, thread_id, v
                         "affects": (definitions.get(key) or {}).get("affects") or [],
                         "reason": "Evidence could not be grounded in the user's words",
                     })
+                    continue
+                if not can_use_earlier_evidence and grounded.casefold() not in user_message.casefold():
+                    rejected_fields.append({"field": key, "reason": "Earlier evidence requires a current option-update instruction"})
                     continue
                 entry["evidence"] = grounded
             normalized[key] = {**entry, "updated_at": _iso_now()}
@@ -10387,7 +10397,10 @@ def _execute_mutation_tool(tool_name, tool_input, *, user, user_id, thread_id, v
             "rejected_fields": rejected_fields,
             "updated_scorecard": updated,
             "facts_changed": True,
-            "confirmation": f"Saved {len(normalized)} structured fact(s) for {option}. Existing scores are unchanged until holistic re-score.",
+            "confirmation": (
+                f"Saved {len(normalized) + len(context_notes)} evidence item(s) for {option}."
+                + (" Its score is unchanged until holistic re-score." if updated else "")
+            ),
         })
 
     if tool_name == "queue_scorecards":
@@ -10396,7 +10409,6 @@ def _execute_mutation_tool(tool_name, tool_input, *, user, user_id, thread_id, v
         # the /score-next endpoint (driven by the client), so no single request
         # runs many slow generations and times out. Each idea keeps its own name,
         # so nothing is ever scored as "Untitled".
-        current_app.logger.warning("queue_scorecards raw input: %r", tool_input)
         raw = tool_input.get("ideas")
         if not isinstance(raw, list):
             raw = (
@@ -10413,7 +10425,7 @@ def _execute_mutation_tool(tool_name, tool_input, *, user, user_id, thread_id, v
         if isinstance(raw, dict):
             raw = [{"name": k, "description": v} for k, v in raw.items()]
         if not isinstance(raw, list) or len(raw) < 1:
-            current_app.logger.warning("queue_scorecards rejected (not a list): %r", tool_input)
+            current_app.logger.warning("queue_scorecards rejected an invalid option list")
             return _tool_error("Provide a list of ideas to score (each needs a name).", code="invalid_queue")
         if len(raw) > 20:
             return _tool_error("Queue at most 20 ideas at once.", code="invalid_queue")
@@ -10555,7 +10567,7 @@ def _execute_mutation_tool(tool_name, tool_input, *, user, user_id, thread_id, v
                 "rejected_attributes": rejected_attributes,
             })
         if not queue:
-            current_app.logger.warning("queue_scorecards: no valid names parsed from: %r", tool_input)
+            current_app.logger.warning("queue_scorecards could not resolve any option names")
             return _tool_error("Each idea needs a name.", code="invalid_queue")
         if any(item.get("attributes") or item.get("context_notes") for item in queue):
             _queue_session.pop("decision_kit_remap_required", None)
@@ -10573,7 +10585,7 @@ def _execute_mutation_tool(tool_name, tool_input, *, user, user_id, thread_id, v
                 for item in queue:
                     item["rubric_version"] = rubric_version(rubric)
                 _sess["scorecard_queue"] = queue
-                for key in ("option_registry", "option_aliases", "option_attributes_by_key", "option_attributes"):
+                for key in ("option_registry", "option_aliases", "option_attributes_by_key", "option_attributes", "option_context_notes_by_key"):
                     if isinstance(_queue_session.get(key), dict):
                         _sess[key] = _queue_session[key]
                 # Clear overflow left by earlier versions; this queue is complete.
@@ -10604,6 +10616,7 @@ def _execute_mutation_tool(tool_name, tool_input, *, user, user_id, thread_id, v
             "option_aliases": _queue_session.get("option_aliases", {}),
             "option_attributes_by_key": _queue_session.get("option_attributes_by_key", {}),
             "option_attributes": _queue_session.get("option_attributes", {}),
+            "option_context_notes_by_key": _queue_session.get("option_context_notes_by_key", {}),
             "queued_count": len(queue),
             "overflow_count": len(overflow),
             "confirmation": confirmation,
@@ -10786,6 +10799,27 @@ def _execute_mutation_tool(tool_name, tool_input, *, user, user_id, thread_id, v
         )
         if isinstance(stored_context_notes, list):
             context_notes = [dict(note) for note in stored_context_notes if isinstance(note, dict)]
+        # Shared evidence is maintained by Insights. A newer turn can add facts,
+        # but a removed or regenerated turn must not leave stale evidence in a score.
+        knowledge = knowledge_signals_store.saved_record(session) or {}
+        history_length = knowledge.get("history_length")
+        history = _session_chat_history(session)
+        shared_evidence = []
+        if (
+            isinstance(history_length, int) and 0 < history_length <= len(history)
+            and knowledge_signals_store.conversation_fingerprint(history[:history_length]) == knowledge.get("fingerprint")
+        ):
+            for signal in knowledge["signals"]:
+                if not signal.get("evidence_quote"):
+                    continue
+                context_notes.append({
+                    "label": signal["label"], "value": signal.get("value_summary"),
+                    "source": "user", "evidence": signal["evidence_quote"], "scope": "decision",
+                })
+                shared_evidence.append({
+                    "fact_key": signal["id"], "source": "user",
+                    "locator": signal.get("value_summary") or signal["evidence_quote"],
+                })
         if session.get("decision_kit_preserve_existing_facts"):
             # A human-confirmed kit change may alter which fields the overlay
             # understands, but it cannot delete established canonical facts.
@@ -10832,6 +10866,7 @@ def _execute_mutation_tool(tool_name, tool_input, *, user, user_id, thread_id, v
             decision_kit=decision_kit,
             decision_kit_version=decision_kit_version,
             evidence_corpus=scoped_evidence_corpus,
+            canonical_evidence=shared_evidence,
             facts_text=idea_description,
             option_name=requested_name,
             model_tier=model_selection.get("model_type"),
@@ -10845,6 +10880,7 @@ def _execute_mutation_tool(tool_name, tool_input, *, user, user_id, thread_id, v
             gates=(rubric or {}).get("criteria") or [],
             decision_kit=decision_kit,
             decision_kit_version=decision_kit_version,
+            canonical_evidence=shared_evidence,
             model_tier=model_selection.get("model_type"),
         )
         if (
@@ -10872,7 +10908,10 @@ def _execute_mutation_tool(tool_name, tool_input, *, user, user_id, thread_id, v
             })
         from ..scorecards import find_scorecard_by_fingerprint, reuse_provenance
         reuse_row = None
-        if state_is_reusable(decision_state) and tool_input.get("force_fresh") is not True:
+        # Shared evidence alone says nothing about how the alternatives differ.
+        # Keep it in the fingerprint but require option facts for judgment reuse.
+        reusable_state = state_is_reusable(decision_state) and (not shared_evidence or bool(attributes))
+        if reusable_state and tool_input.get("force_fresh") is not True:
             reuse_row = find_scorecard_by_fingerprint(
                 user_id,
                 decision_fp,
@@ -10993,7 +11032,7 @@ def _execute_mutation_tool(tool_name, tool_input, *, user, user_id, thread_id, v
             "decision_fingerprint": decision_fp,
             "canonical_judgment_id": decision_fp,
             "decision_state": decision_state,
-            "decision_state_reusable": state_is_reusable(decision_state),
+            "decision_state_reusable": reusable_state,
             "reuse_provenance": reuse_metadata,
             "timestamp": generated_at,
             "createdAt": generated_at,
@@ -15242,7 +15281,7 @@ def _apply_rubric_action_to_session(session, actions, *, delivered=True):
             queue = result.get("queue")
             if isinstance(queue, list):
                 session["scorecard_queue"] = queue
-                for key in ("option_registry", "option_aliases", "option_attributes_by_key", "option_attributes"):
+                for key in ("option_registry", "option_aliases", "option_attributes_by_key", "option_attributes", "option_context_notes_by_key"):
                     value = result.get(key)
                     if isinstance(value, dict):
                         session[key] = value
@@ -17940,8 +17979,14 @@ def refresh_knowledge_signals(thread_id):
     else:
         # Older records did not track where new evidence starts.
         covered = 0
-    evidence = knowledge_signals_store.evidence_window(chat_history)
     new_evidence = knowledge_signals_store.evidence_window(chat_history[covered:])
+    if saved and covered and not new_evidence and not want_title:
+        # Assistant replies and scorecard artifacts cannot change user evidence.
+        record = {**saved, "fingerprint": fingerprint, "history_length": len(chat_history)}
+        current = _save_knowledge_record(knowledge_user, canonical, fingerprint, record)
+        return _respond(knowledge_signals_store.saved_record(current), current)
+
+    evidence = knowledge_signals_store.evidence_window(chat_history[:covered]) if covered else []
     connected_sources = list((session.get("connector_context_snapshot") or {}).keys())
 
     title_field = (
@@ -17959,8 +18004,11 @@ Extract what has been captured and what is still missing.
 SAVED SIGNALS (stable IDs and previously captured evidence):
 {json.dumps(previous, ensure_ascii=False)}
 
-USER EVIDENCE (first context and latest available details):
+EARLIER USER EVIDENCE:
 {json.dumps(evidence, ensure_ascii=False)}
+
+NEW USER EVIDENCE SINCE THE LAST CAPTURE:
+{json.dumps(new_evidence, ensure_ascii=False)}
 
 CONNECTED DATA SOURCES (names only, not verification): {', '.join(connected_sources) if connected_sources else 'none'}
 
@@ -17972,7 +18020,8 @@ Return a JSON object with this exact structure:
       "label": "Short human-readable label (3-6 words)",
       "captured": true,
       "value_summary": "brief what the user stated",
-      "evidence_quote": "exact words from the user evidence supporting the fact"
+      "evidence_quote": "exact words from the user evidence supporting the fact",
+      "scope": "decision if this fact applies to all options, otherwise option"
     }},
     {{
       "id": "unique_snake_case_id",
@@ -17984,11 +18033,12 @@ Return a JSON object with this exact structure:
 }}
 
 Rules:
-- Use 4 to 8 signals for a new decision. For an existing decision, return changes using the saved IDs and omit unchanged signals.
+- Use 4 to 8 signals for a new decision. For an existing decision, review every open gap against both user evidence sections. When evidence answers a gap, update that signal’s existing ID even if the user uses different language or answers several gaps in one message. Return only changed signals. Use a new ID only for an additional, distinct signal.
 - Only mark captured when the user stated a fact. Supply its exact evidence_quote. Hypotheticals and assumptions are not captured facts.
+- Assign scope=decision only to facts that genuinely apply across options, such as shared constraints or facts about the customer. Keep facts about a specific option scoped to that option.
 - Correct a saved fact using its existing ID and the new evidence_quote. If the user retracts it without a replacement, give captured=false, retracted=true and the exact evidence_quote of the retraction.
 - If the decision itself changed, return a new set with decision_change_quote at the top level, quoting the user.
-- Use a specific, actionable hint for each gap and never ask for evidence already saved.{title_rule}
+- A fact can be captured when it answers the gap with a negative statement (such as no history of an event). Never leave a gap open solely because it lacks a numerical answer. Use a specific actionable hint for an unanswered gap.{title_rule}
 - Return ONLY the JSON object, no markdown, no explanation"""
 
     try:
@@ -18023,7 +18073,7 @@ Rules:
     record = None
     if not signals_current:
         signals = knowledge_signals_store.merge_signals(
-            previous, result, evidence=evidence, new_evidence=new_evidence,
+            previous, result, evidence=[*evidence, *new_evidence], new_evidence=new_evidence,
         )
         if signals is not None:
             record = knowledge_signals_store.build_record(
