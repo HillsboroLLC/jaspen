@@ -167,6 +167,31 @@ def test_the_chat_tool_accepts_an_already_approved_rubric_without_saving_again(a
     assert int(_stored(thread_id).revision or 1) == revision
 
 
+def test_repeating_button_approval_in_chat_keeps_one_approved_card(client, app, db, team, monkeypatch):
+    thread_id = _seed(team)
+    headers = _headers(app, team["owner"])
+    version = _version(thread_id)
+    assert client.post(_approve_url(thread_id), headers=headers, json={"version": version}).status_code == 200
+
+    tools._install_scripted_model(monkeypatch, [
+        ("approve_presented_rubric", {"user_request_quote": "yes, approved", "version": version}),
+    ])
+    response = client.post(CONTINUE_URL, headers=headers, json={
+        "thread_id": thread_id,
+        "message": "yes, approved",
+    })
+    assert response.status_code == 200, response.get_json()
+    payload = response.get_json()
+    assert payload["actions"][0]["result"]["already_approved"] is True
+    assert not payload.get("artifact_messages")
+
+    session = _stored(thread_id).payload
+    rubric_cards = [message["artifact"]["data"] for message in session["chat_history"]
+                    if (message.get("artifact") or {}).get("type") == "rubric"]
+    assert [(card["version"], card["status"]) for card in rubric_cards] == [(version, "approved")]
+    assert not session.get("scorecard_queue")
+
+
 def test_the_ai_sees_a_direct_approval_in_its_state(client, app, db, team, no_ai):
     from app.routes import ai_agent
     thread_id = _seed(team)

@@ -9951,8 +9951,7 @@ def _execute_mutation_tool(tool_name, tool_input, *, user, user_id, thread_id, v
                 "ok": True,
                 "tool": tool_name,
                 "rubric": approved,
-                "artifact": _rubric_card(approved),
-                "confirmation": "The presented scoring rubric was already approved exactly as shown.",
+                "already_approved": True,
             }
         if outcome != "approved":
             return _tool_error(
