@@ -14310,7 +14310,7 @@ const handleSnapshotDelete = useCallback(async (snapshotId, label) => {
             }}
           >
             <span style={{ color: 'var(--color-brand-magenta, #a0036c)', fontWeight: 700 }}>*</span>
-            {" Confidence doesn’t mean correctness. AI can make mistakes. Please review your data for accuracy."}
+            {" Evidence coverage doesn’t guarantee accuracy. Confidence doesn’t mean correctness. AI can make mistakes. Please review your information and results for accuracy."}
           </div>
 
           {renderObjectiveTags('jas-chat-objective-tags')}
