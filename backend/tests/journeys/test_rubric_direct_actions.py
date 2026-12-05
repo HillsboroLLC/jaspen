@@ -156,12 +156,12 @@ def test_the_chat_tool_accepts_an_already_approved_rubric_without_saving_again(a
     thread_id = _seed(team)
     owner = team["owner"]
     first = ai_agent._execute_mutation_tool(
-        "approve_presented_rubric", {"user_request_quote": "Approve"}, user=owner, user_id=owner.id,
+        "approve_presented_rubric", {"user_request_quote": "Approve", "version": _version(thread_id)}, user=owner, user_id=owner.id,
         thread_id=thread_id, user_message="Approve this rubric")
     assert first["ok"] is True
     revision = int(_stored(thread_id).revision or 1)
     again = ai_agent._execute_mutation_tool(
-        "approve_presented_rubric", {"user_request_quote": "Approve"}, user=owner, user_id=owner.id,
+        "approve_presented_rubric", {"user_request_quote": "Approve", "version": _version(thread_id)}, user=owner, user_id=owner.id,
         thread_id=thread_id, user_message="Approve this rubric")
     assert again["ok"] is True and again["rubric"]["approval_status"] == "approved"
     assert int(_stored(thread_id).revision or 1) == revision
@@ -362,3 +362,139 @@ def test_going_back_to_the_approved_rubric_restores_its_approval(app, db, team):
     back = set_rubric("Actually, go back to what I had.", criteria_source="jaspen")
     assert back["ok"]
     assert _stored(thread_id).payload["scoring_rubric"]["approval_status"] == "approved"
+
+
+@pytest.mark.parametrize("existing", [False, True], ids=["fresh", "approved-generic"])
+def test_contextual_rubric_is_persisted_approved_then_used_for_both_options(
+    client, app, db, team, monkeypatch, existing,
+):
+    from app.routes import ai_agent, strategy
+
+    owner = team["owner"]
+    headers = _headers(app, owner)
+    old_version = None
+    if existing:
+        generic = {
+            "criteria": strategy.default_objective_rubric(),
+            "source": "user",
+            "approval_status": "approved",
+            "presented_at": "2026-12-03T18:00:00Z",
+        }
+        thread_id = _seed(team, rubric=generic)
+        old_version = _version(thread_id)
+        url = CONTINUE_URL
+    else:
+        thread_id = f"t-contextual-{uuid.uuid4().hex[:8]}"
+        url = tools.START_URL
+
+    criteria = [
+        {"label": "Annual cost", "weight": 60, "description": "Compare premiums and expected payments."},
+        {"label": "Catastrophic exposure", "weight": 40, "description": "Compare potential financial loss."},
+    ]
+    steps = [("set_scoring_rubric", {"criteria_source": "jaspen", "criteria": criteria})]
+    if not existing:
+        steps.insert(0, ("show_scoring_rubric", {}))
+    model = tools._install_scripted_model(monkeypatch, steps)
+    response = client.post(url, headers=headers, json={
+        "thread_id": thread_id,
+        "message": "Propose criteria for choosing between employer health insurance and paying directly.",
+    })
+    assert response.status_code == 200, response.get_json()
+    if not existing:
+        assert response.get_json()["actions"][0]["result"]["code"] == "rubric_unavailable"
+    card = next(item["artifact"]["data"] for item in response.get_json()["artifact_messages"]
+                if item["artifact"]["type"] == "rubric")
+    assert card["status"] == "proposed"
+    assert [row["description"] for row in card["criteria"]] == [row["description"] for row in criteria]
+    assert card["version"] == _version(thread_id)
+    if existing:
+        history = _stored(thread_id).payload["rubric_history"]
+        assert [ai_agent.rubric_version(item) for item in history] == [old_version]
+        assert history[0]["approval_status"] == "approved"
+        model.steps = [("approve_presented_rubric", {"user_request_quote": "Looks good", "version": old_version})]
+        stale = client.post(CONTINUE_URL, headers=headers, json={"thread_id": thread_id, "message": "Looks good."})
+        assert stale.get_json()["actions"][0]["result"]["code"] == "rubric_changed"
+        assert _stored(thread_id).payload["scoring_rubric"]["approval_status"] == "proposed"
+
+    options = [{"name": "Employer coverage"}, {"name": "Self pay"}]
+    model.steps = [
+        ("approve_presented_rubric", {"user_request_quote": "I approve this rubric", "version": card["version"]}),
+        ("queue_scorecards", {"ideas": options}),
+    ]
+    approved = client.post(CONTINUE_URL, headers=headers, json={
+        "thread_id": thread_id, "message": "I approve this rubric.",
+    })
+    assert approved.status_code == 200, approved.get_json()
+    assert approved.get_json()["actions"][1]["result"]["code"] == "rubric_approval_only"
+    session = _stored(thread_id).payload
+    assert session["scoring_rubric"]["approval_status"] == "approved"
+    assert not session.get("scorecard_queue")
+
+    model.steps = [("queue_scorecards", {"ideas": options, "user_request_quote": "Score both options"})]
+    queued = client.post(CONTINUE_URL, headers=headers, json={
+        "thread_id": thread_id, "message": "Score both options.",
+    })
+    assert queued.status_code == 200, queued.get_json()
+    queue = _stored(thread_id).payload["scorecard_queue"]
+    assert {item["rubric_version"] for item in queue} == {card["version"]}
+
+    def score_response(_messages, **_kwargs):
+        return json.dumps({"dimensions": {
+            "annual_cost": {"score": 60, "confidence": "low", "rationale": "Costs vary."},
+            "catastrophic_exposure": {"score": 70, "confidence": "low", "rationale": "Exposure varies."},
+        }}), {"provider": "scripted", "input_tokens": 20, "output_tokens": 10, "total_tokens": 30}
+
+    monkeypatch.setattr(strategy, "_strategy_generate_reply", score_response)
+    scored = []
+    for option in options:
+        result = client.post(f"/api/v1/strategy/threads/{thread_id}/score-next", headers=headers, json=option)
+        assert result.status_code == 200 and result.get_json().get("scorecard"), result.get_json()
+        scorecard = result.get_json()["scorecard"]
+        assert set(scorecard["dimensions"]) == {"annual_cost", "catastrophic_exposure"}
+        scored.append(scorecard["id"])
+
+    bundle = client.get(f"/api/v1/strategy/threads/{thread_id}/bundle", headers=headers)
+    assert bundle.status_code == 200
+    durable = _stored(thread_id).payload
+    assert not durable["scorecard_queue"]
+    assert len(set(scored)) == 2 and all(card_id in json.dumps(bundle.get_json()) for card_id in scored)
+    assert durable["scoring_rubric"]["approval_status"] == "approved"
+
+
+def test_failed_rubric_save_does_not_report_a_proposal(app, db, team, monkeypatch):
+    from app.routes import ai_agent
+
+    thread_id = _seed(team)
+    owner = team["owner"]
+    original = _version(thread_id)
+    monkeypatch.setattr(ai_agent, "save_one_project", lambda *_args, **_kwargs: False)
+
+    result = ai_agent._execute_mutation_tool(
+        "set_scoring_rubric", {"criteria_source": "jaspen", "criteria": tools.NEW_CRITERIA},
+        user=owner, user_id=owner.id, thread_id=thread_id,
+    )
+    assert result["code"] == "rubric_save_failed"
+    assert "artifact" not in result
+    assert _version(thread_id) == original
+
+
+def test_queued_option_does_not_score_after_approved_rubric_changes(client, app, db, team, no_ai):
+    from app.routes import ai_agent
+    from app.routes.sessions import save_project_session
+
+    approved = {**RUBRIC, "approval_status": "approved"}
+    thread_id = _seed(team, rubric=approved)
+    owner = team["owner"]
+    old_version = _version(thread_id)
+    session = _stored(thread_id).payload
+    assert save_project_session(owner.id, thread_id, {
+        **session,
+        "scorecard_queue": [{"name": "Option A", "rubric_version": old_version}],
+        "scoring_rubric": {**approved, "criteria": [{**approved["criteria"][0], "weight": 1.0}]},
+    })
+    assert ai_agent.rubric_version(_stored(thread_id).payload["scoring_rubric"]) != old_version
+
+    response = client.post(f"/api/v1/strategy/threads/{thread_id}/score-next",
+                           headers=_headers(app, owner), json={"name": "Option A"})
+    assert response.status_code == 409
+    assert response.get_json()["code"] == "rubric_changed"

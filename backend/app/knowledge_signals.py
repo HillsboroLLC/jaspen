@@ -19,6 +19,8 @@ import re
 
 CONFIDENCE_FORMULA_VERSION = 1
 MAX_SIGNALS = 8
+EARLY_CONTEXT_CHARS = 800
+RECENT_CONTEXT_CHARS = 4400
 
 _ID_SAFE = re.compile(r"[^a-z0-9_]+")
 
@@ -40,6 +42,61 @@ def conversation_fingerprint(chat_history) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+def evidence_window(chat_history):
+    """Keep the initial decision and the latest user evidence within a fixed budget."""
+    user_turns = [
+        str(message.get("content") or message.get("text") or "").strip()
+        for message in chat_history
+        if isinstance(message, dict) and message.get("role") == "user"
+    ]
+    user_turns = [text for text in user_turns if text]
+    if sum(len(text) + 1 for text in user_turns) <= EARLY_CONTEXT_CHARS + RECENT_CONTEXT_CHARS:
+        return user_turns
+    recent = []
+    remaining = RECENT_CONTEXT_CHARS
+    for text in reversed(user_turns):
+        if remaining <= 0:
+            break
+        recent.append(text[-remaining:])
+        remaining -= len(text) + 1
+    return [user_turns[0][:EARLY_CONTEXT_CHARS], *reversed(recent)]
+
+
+def _supported_quote(quote, evidence):
+    quote = str(quote or "").strip().casefold()
+    return len(quote) >= 4 and any(quote in text.casefold() for text in evidence)
+
+
+def merge_signals(previous, extracted, *, evidence, new_evidence):
+    """Apply evidence-backed changes while retaining stable signal identities."""
+    prior = {signal["id"]: signal for signal in normalize_signals(previous)}
+    updates = extracted.get("signals")
+    if not isinstance(updates, list) or (updates and not normalize_signals(updates)):
+        return None
+    if _supported_quote(extracted.get("decision_change_quote"), new_evidence):
+        prior.clear()
+    for raw in updates[:MAX_SIGNALS]:
+        normalized = normalize_signals([raw])
+        if not normalized:
+            continue
+        signal = normalized[0]
+        key = signal["id"]
+        existing = prior.get(key)
+        supported = _supported_quote(raw.get("evidence_quote"), evidence)
+        if existing and existing["captured"]:
+            # Omission, rewording and unsupported claims cannot erase saved evidence.
+            if not _supported_quote(raw.get("evidence_quote"), new_evidence):
+                continue
+            if not signal["captured"] and raw.get("retracted") is not True:
+                continue
+        if signal["captured"]:
+            if not supported:
+                continue
+            signal["source"] = "user_stated"
+        prior[key] = signal
+    return list(prior.values())[:MAX_SIGNALS]
+
+
 def normalize_signals(raw) -> list[dict]:
     """Keep well-formed signals only, with unique ids, capped at MAX_SIGNALS."""
     signals: list[dict] = []
@@ -57,6 +114,8 @@ def normalize_signals(raw) -> list[dict]:
         captured = item.get("captured") is True
         signal = {"id": signal_id, "label": label[:80], "captured": captured}
         if captured:
+            if item.get("source") in ("user_stated", "verified"):
+                signal["source"] = item["source"]
             summary = str(item.get("value_summary") or "").strip()
             if summary:
                 signal["value_summary"] = summary[:240]
@@ -79,7 +138,7 @@ def signals_confidence(signals) -> int:
     return int(round(100 * captured / len(items)))
 
 
-def build_record(signals, fingerprint: str, updated_at: str) -> dict:
+def build_record(signals, fingerprint: str, updated_at: str, *, history_length=None) -> dict:
     normalized = normalize_signals(signals)
     return {
         "signals": normalized,
@@ -87,6 +146,7 @@ def build_record(signals, fingerprint: str, updated_at: str) -> dict:
         "confidence_version": CONFIDENCE_FORMULA_VERSION,
         "fingerprint": fingerprint,
         "updated_at": updated_at,
+        "history_length": history_length,
     }
 
 

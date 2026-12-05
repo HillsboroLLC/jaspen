@@ -229,6 +229,7 @@ _NOT_PROMPT_MATERIAL = {
         "app.decision_state:stable_option_identity",
         "app.decision_state:state_is_reusable",
         "app.feedback_digest:summarize_feedback_items",
+        "app.session_access:worker_organization_scope",
         "app.intake_readiness:normalize_strategy_objective",
         "app.jira_portfolio:refresh_portfolio",
         "app.memory_context:assemble_memory_context",
@@ -274,7 +275,6 @@ _NOT_PROMPT_MATERIAL = {
         "app.decision_processing:apply_decision_kit",
     },
     "after generation: parses, validates or normalizes the model's output": {
-        "app.conversation_title:apply_ai_title",
         "app.knowledge_signals:*",
         "app.decision_facts:apply_assumption_confidence_caps",
         "app.decision_lineage:assign_team_owners",

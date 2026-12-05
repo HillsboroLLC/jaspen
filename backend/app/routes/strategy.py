@@ -7699,6 +7699,7 @@ def score_next_queued(thread_id):
             _artifact_chat_entry,
             _resolve_user_session,
             _turn_project,
+            rubric_version,
         )
 
         # Scoring writes the project, so it needs an editing role, checked
@@ -7793,6 +7794,20 @@ def score_next_queued(thread_id):
                 'retryable': False,
             }), 409
         item = item or queue[0]
+        rubric = session.get('scoring_rubric')
+        from ..decision_state import rubric_is_scoring_authorized
+        version = rubric_version(rubric)
+        if item.get('rubric_version', version) != version:
+            return jsonify({
+                'ok': False, 'code': 'rubric_changed', 'error': 'The rubric changed after scoring was queued.',
+                'failure_state': True, 'retryable': False,
+            }), 409
+        if isinstance(rubric, dict) and rubric.get('criteria') and not rubric_is_scoring_authorized(rubric):
+            return jsonify({
+                'ok': False, 'code': 'rubric_approval_required',
+                'error': 'The proposed scoring rubric needs human approval before scoring.',
+                'failure_state': True, 'retryable': False,
+            }), 409
         name = str(item.get('name') or '').strip()
         description = str(item.get('description') or '').strip() or name
 
@@ -7803,6 +7818,7 @@ def score_next_queued(thread_id):
             user_id=user_id,
             thread_id=thread_id,
             project=turn_project,
+            score_rubric_version=version,
         )
 
         # Reload AFTER generate_scorecard's own persist so we don't clobber it,
@@ -7959,6 +7975,15 @@ def score_batch_queued(thread_id):
                 'ok': False,
                 'code': 'rubric_approval_required',
                 'error': 'The proposed scoring rubric needs human approval before scoring.',
+            }), 409
+        from .ai_agent import rubric_version
+        version = rubric_version(rubric)
+        pending_queue = session.get('scorecard_queue') or []
+        if any(item.get('rubric_version', version) != version for item in pending_queue if isinstance(item, dict)):
+            return jsonify({
+                'ok': False,
+                'code': 'rubric_changed',
+                'error': 'The rubric changed after scoring was queued.',
             }), 409
         decision_kit = session.get('decision_kit')
         decision_kit_version = session.get('decision_kit_version')

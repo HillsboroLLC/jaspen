@@ -24,12 +24,13 @@ def _agent():
 
 
 HISTORY = [
-    {'role': 'user', 'content': "I'm questioning whether employer-sponsored health insurance is worth it versus paying cash."},
+    {'role': 'user', 'content': "I'm questioning whether employer-sponsored health insurance is worth it versus paying cash. I weigh costs and risk equally."},
     {'role': 'assistant', 'content': 'Let us look at your premiums, expected care and risk tolerance.'},
 ]
 
 SIGNALS = [
-    {'id': 'weighting', 'label': 'Weighting: financial vs. risk', 'captured': True, 'value_summary': 'Balanced'},
+    {'id': 'weighting', 'label': 'Weighting: financial vs. risk', 'captured': True, 'value_summary': 'Balanced',
+     'evidence_quote': 'I weigh costs and risk equally'},
     {'id': 'premium', 'label': 'Employer premium & deductible', 'captured': False, 'hint': 'Share it.'},
     {'id': 'age', 'label': 'Age, conditions, dependents', 'captured': False, 'hint': 'Share it.'},
     {'id': 'costs', 'label': 'Past medical costs', 'captured': False, 'hint': 'Share it.'},
@@ -214,3 +215,53 @@ def test_user_rename_survives_refresh(client, auth_headers, test_user, ai_calls)
     body = _refresh(client, auth_headers, tid)
     assert body['title'] == 'Our health plan call'
     assert _load(test_user.id, tid)['name_source'] == 'user'
+
+
+def test_refresh_retains_evidence_and_uses_late_user_facts(client, auth_headers, test_user, ai_calls, monkeypatch):
+    from app.routes.sessions import load_user_sessions, save_user_sessions
+
+    tid = 'kc-late-evidence'
+    _seed(test_user.id, tid)
+    assert _refresh(client, auth_headers, tid)['confidence'] == 25
+    late_fact = 'My dependent has no recurring prescriptions.'
+
+    def append(message):
+        sessions = load_user_sessions(test_user.id)
+        sessions[tid]['chat_history'].append({'role': 'user', 'content': message})
+        assert save_user_sessions(test_user.id, sessions)
+
+    append('Here is more background. ' * 360)
+    append(late_fact)
+
+    def provider(response):
+        def extract(*_args, **kwargs):
+            ai_calls.append(kwargs['messages'])
+            return json.dumps(response), {}, None
+        monkeypatch.setattr(_agent(), 'execute_customer_text_operation', extract)
+
+    provider({'signals': [
+        {'id': 'age', 'label': 'Age, conditions, dependents', 'captured': True,
+         'value_summary': 'No recurring prescriptions', 'evidence_quote': late_fact},
+        {'id': 'weighting', 'label': 'Weighting: financial vs. risk', 'captured': False},
+        {'id': 'premium', 'label': 'Employer premium & deductible', 'captured': True,
+         'value_summary': 'Estimated $400 premium', 'evidence_quote': 'Hypothetical premium is $400.'},
+    ]})
+    captured = _refresh(client, auth_headers, tid)
+    assert late_fact in ai_calls[-1][0]['content']
+    assert captured['confidence'] == 50
+    assert {s['id'] for s in captured['signals'] if s['captured']} == {'weighting', 'age'}
+    assert next(s for s in captured['signals'] if s['id'] == 'age')['source'] == 'user_stated'
+    assert _refresh(client, auth_headers, tid) == captured
+    assert len(ai_calls) == 2
+
+    correction = 'Actually, my dependent has one recurring prescription.'
+    append(correction)
+    provider({'signals': [{'id': 'age', 'label': 'Age, conditions, dependents',
+                            'captured': True, 'value_summary': 'One recurring prescription',
+                            'evidence_quote': correction}]})
+    updated = _refresh(client, auth_headers, tid)
+    assert updated['confidence'] == 50
+    assert next(s for s in updated['signals'] if s['id'] == 'age')['value_summary'] == 'One recurring prescription'
+    assert _load(test_user.id, tid)['knowledge_signals']['signals'] == updated['signals']
+    briefing = _agent()._readiness_phase_prompt_suffix({'overall': {'percent': 12}}, _load(test_user.id, tid)['knowledge_signals'])
+    assert 'One recurring prescription' in briefing and '"confidence":50' in briefing

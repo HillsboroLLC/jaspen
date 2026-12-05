@@ -116,7 +116,7 @@ def calls(monkeypatch):
     from app.routes import ai_agent, strategy
 
     recorded = {"model": [], "http": [], "email": []}
-    signals = json.dumps({"signals": [{"id": "s1", "label": f"Signal {SIGNAL_MARK}", "captured": True}],
+    signals = json.dumps({"signals": [{"id": "s1", "label": f"Signal {SIGNAL_MARK}", "captured": False}],
                           "confidence": 40})
 
     def _text_operation(*_args, **_kwargs):

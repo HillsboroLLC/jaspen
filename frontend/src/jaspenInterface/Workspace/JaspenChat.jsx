@@ -3829,7 +3829,9 @@ const approveRubric = async (version) => {
   const showCard = (artifact) => {
     if (!artifact || artifact.type !== 'rubric') return;
     setMessages((prev) => {
-      const index = prev.map((entry) => entry?.artifact?.type).lastIndexOf('rubric');
+      const index = prev.map((entry) => (
+        entry?.artifact?.type === 'rubric' ? entry.artifact.data?.version : null
+      )).lastIndexOf(artifact.data?.version);
       if (index < 0) return prev;
       const next = prev.slice();
       next[index] = { ...prev[index], artifact };
@@ -8084,8 +8086,10 @@ useEffect(() => {
       const data = await res.json();
       // The user may have switched threads while this was in flight.
       if (activeThreadIdRef.current && activeThreadIdRef.current !== sid) return;
-      if (Array.isArray(data?.signals) && data.signals.length > 0) {
-        setKnowledgeSignals({ signals: data.signals, confidence: Number(data.confidence ?? 0) });
+      if (Array.isArray(data?.signals)) {
+        setKnowledgeSignals(data.signals.length
+          ? { signals: data.signals, confidence: Number(data.confidence ?? 0) }
+          : null);
       }
       const title = String(data?.title || '').trim();
       if (title) {
@@ -8371,6 +8375,7 @@ const collectedSignals = useMemo(() => {
       id: s.id,
       label: s.label,
       complete: Boolean(s.captured),
+      source: s.source,
       hint: s.hint || null,
     }));
   }
@@ -8418,6 +8423,9 @@ const renderCollectedSignals = () => {
               <input type="checkbox" className="jas-check" checked readOnly />
               <div className="jas-check-main">
                 <div className="jas-check-label">{s.label}</div>
+                {s.source && (
+                  <div className="jas-check-meta">{s.source === 'verified' ? 'Verified' : 'User-stated'}</div>
+                )}
               </div>
             </label>
           ))}
@@ -14436,13 +14444,15 @@ const handleSnapshotDelete = useCallback(async (snapshotId, label) => {
             {/* ── Top cards: Confidence always shown; Score stacks below once scorecard exists ── */}
             <div className="jas-insights-confidence">
               {(() => {
-                const displayConfidence = Number.isFinite(insightsConfidenceSource) ? insightsConfidenceSource : uiReadiness;
+                const hasScoreConfidence = Number.isFinite(insightsConfidenceSource);
+                const displayConfidence = hasScoreConfidence ? insightsConfidenceSource : uiReadiness;
+                const confidenceLabel = hasScoreConfidence ? 'Confidence' : 'Evidence coverage';
                 const topGaps = (collectedSignals || []).filter((signal) => !signal.complete).slice(0, 3);
                 return (
                   <>
                     {activePill === 'scoring' && Math.round(displayConfidence) < 80 && topGaps.length > 0 && (
                       <div className="jas-insights-score-flat" style={{ marginBottom: 10 }}>
-                        <span className="jas-insights-score-flat-label">To reach 80% confidence</span>
+                        <span className="jas-insights-score-flat-label">Evidence gaps</span>
                         <div style={{ fontSize: '0.72rem', color: 'var(--gray-700)', lineHeight: 1.45 }}>
                           Provide:
                           {' '}
@@ -14457,22 +14467,22 @@ const handleSnapshotDelete = useCallback(async (snapshotId, label) => {
                           <div className="jas-insights-readiness-bar">
                             <div className="jas-insights-readiness-fill jas-readiness-fill--pulse" style={{ width: '100%', background: '#161f3b' }} />
                           </div>
-                          <span className="jas-insights-score-flat-val">{Math.round(displayConfidence)}% confident</span>
+                          <span className="jas-insights-score-flat-val">{Math.round(displayConfidence)}%{hasScoreConfidence ? ' confident' : ''}</span>
                         </div>
                       </div>
                     ) : (canAnalyze && !analysisResult) ? (
                       <div className="jas-insights-score-flat">
-                        <span className="jas-insights-score-flat-label">Ready for more context</span>
+                        <span className="jas-insights-score-flat-label">{confidenceLabel}</span>
                         <div className="jas-insights-readiness">
                           <div className="jas-insights-readiness-bar">
                             <div className="jas-insights-readiness-fill" style={{ width: `${displayConfidence}%`, background: '#161f3b' }} />
                           </div>
-                          <span className="jas-insights-score-flat-val">{Math.round(displayConfidence)}% confident</span>
+                          <span className="jas-insights-score-flat-val">{Math.round(displayConfidence)}%{hasScoreConfidence ? ' confident' : ''}</span>
                         </div>
                       </div>
                     ) : (
                       <div className="jas-insights-score-flat">
-                        <span className="jas-insights-score-flat-label">{sessionId ? 'Confidence' : 'Getting started'}</span>
+                        <span className="jas-insights-score-flat-label">{sessionId ? confidenceLabel : 'Getting started'}</span>
                         <div className="jas-insights-readiness">
                           <div className="jas-insights-readiness-bar">
                             <div className="jas-insights-readiness-fill" style={{ width: `${displayConfidence}%`, background: '#161f3b' }} />

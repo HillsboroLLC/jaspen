@@ -100,7 +100,12 @@ export function RubricCard({ data, onSendText = null, showActions = false, onApp
       <div style={{ display: 'grid', gap: 7 }}>
         {weighted.map((row) => (
           <div key={row.label} style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1fr) 120px 40px', alignItems: 'center', gap: 10 }}>
-            <span style={{ fontSize: 13, color: C.navy, minWidth: 0 }}>{row.label}</span>
+            <span style={{ fontSize: 13, color: C.navy, minWidth: 0 }}>
+              {row.label}
+              {row.description && (
+                <span style={{ display: 'block', fontSize: 12, color: C.ink }}>{row.description}</span>
+              )}
+            </span>
             <span style={{ height: 6, borderRadius: 3, background: C.track, overflow: 'hidden' }}>
               <span style={{ display: 'block', height: '100%', width: `${Math.max(0, Math.min(100, row.weight_pct || 0))}%`, background: C.navy }} />
             </span>
@@ -115,6 +120,7 @@ export function RubricCard({ data, onSendText = null, showActions = false, onApp
             {gates.map((row) => (
               <span key={row.label} style={{ fontSize: 12, color: C.navy, border: `1px solid ${C.line}`, borderRadius: 999, padding: '3px 10px' }}>
                 {row.label}
+                {row.description && <span style={{ display: 'block' }}>{row.description}</span>}
               </span>
             ))}
           </div>

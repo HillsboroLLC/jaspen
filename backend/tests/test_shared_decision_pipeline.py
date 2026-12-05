@@ -1051,7 +1051,7 @@ def test_scoring_tool_schemas_offer_optional_user_request_quote(app):
     assert rubric_schema['properties']['user_request_quote']['type'] == 'string'
     assert 'criteria_source' in rubric_schema['required']
     approval_schema = tools['approve_presented_rubric']['input_schema']
-    assert approval_schema['required'] == ['user_request_quote']
+    assert approval_schema['required'] == ['user_request_quote', 'version']
     show_schema = tools['show_scoring_rubric']['input_schema']
     assert show_schema['properties'] == {'continue_after': {
         'type': 'boolean',
@@ -1127,7 +1127,7 @@ def test_approve_presented_rubric_requires_verified_quote_and_exact_stored_rubri
     assert load_user_sessions(test_user.id)[thread_id]['scoring_rubric'] == stored
 
     approved = agent._execute_mutation_tool(
-        'approve_presented_rubric', {'user_request_quote': 'works for me'},
+        'approve_presented_rubric', {'user_request_quote': 'works for me', 'version': agent.rubric_version(stored)},
         user=test_user, user_id=test_user.id, thread_id=thread_id,
         user_message='works for me',
     )
@@ -1141,7 +1141,7 @@ def test_approve_presented_rubric_requires_verified_quote_and_exact_stored_rubri
 
 def test_approve_presented_rubric_without_presented_rubric_is_non_blocking_error(app, test_user):
     from app.routes import ai_agent as agent
-    from app.routes.sessions import save_user_sessions
+    from app.routes.sessions import load_user_sessions, save_user_sessions
 
     thread_id = 'unshown-rubric-approval'
     assert save_user_sessions(test_user.id, {thread_id: {
@@ -1153,7 +1153,10 @@ def test_approve_presented_rubric_without_presented_rubric_is_non_blocking_error
         },
     }})
     result = agent._execute_mutation_tool(
-        'approve_presented_rubric', {'user_request_quote': 'yes'},
+        'approve_presented_rubric', {
+            'user_request_quote': 'yes',
+            'version': agent.rubric_version(load_user_sessions(test_user.id)[thread_id]['scoring_rubric']),
+        },
         user=test_user, user_id=test_user.id, thread_id=thread_id,
         user_message='yes',
     )
@@ -1816,7 +1819,7 @@ def test_jaspen_proposed_single_criterion_requires_approved_confirmation(app, te
     confirmation = 'Score on Price alone'
     approved = agent._execute_mutation_tool(
         'approve_presented_rubric',
-        {'user_request_quote': confirmation},
+        {'user_request_quote': confirmation, 'version': result['artifact']['data']['version']},
         user=test_user, user_id=test_user.id, thread_id=thread_id,
         user_message=confirmation,
     )

@@ -1670,7 +1670,7 @@ def test_suggested_rfp_kit_requires_selection_then_first_approval_allows_scoring
     approval = 'Approved. Score all three bids with it now.'
     result = agent._execute_mutation_tool(
         'approve_presented_rubric',
-        {'user_request_quote': 'Approved'},
+        {'user_request_quote': 'Approved', 'version': shown['artifact']['data']['version']},
         user=test_user, user_id=test_user.id, thread_id=tid,
         user_message=approval,
     )
@@ -1907,7 +1907,9 @@ def test_plain_looks_good_approves_conversational_criteria_summary(app, db, test
     session = load_user_sessions(test_user.id)[tid]
 
     result = agent._execute_mutation_tool(
-        'approve_presented_rubric', {'user_request_quote': 'Looks good'},
+        'approve_presented_rubric', {
+            'user_request_quote': 'Looks good', 'version': agent.rubric_version(session['scoring_rubric']),
+        },
         user=test_user, user_id=test_user.id, thread_id=tid,
         user_message='Looks good.',
     )
@@ -1950,7 +1952,7 @@ def test_plain_language_criteria_change_becomes_user_owned(app, db, test_user):
     assert durable['approval_status'] == 'approved'
 
 
-def test_general_objective_rubric_is_persisted_and_rendered_in_full(app, db, test_user):
+def test_showing_a_fresh_general_decision_does_not_create_a_generic_rubric(app, db, test_user):
     _, agent = modules()
     from app.routes.sessions import load_user_sessions
     tid = 'general-rubric-before-provider'
@@ -1959,20 +1961,8 @@ def test_general_objective_rubric_is_persisted_and_rendered_in_full(app, db, tes
         'show_scoring_rubric', {}, user=test_user, user_id=test_user.id,
         thread_id=tid, user_message='Show me the scoring rubric and weights.',
     )
-
-    assert shown['ok'] is True
-    reply = rubric_card_text(shown)
-    expected = [
-        'Market opportunity: weight 18%', 'Financial viability: weight 20%',
-        'Execution readiness: weight 18%', 'Strategic alignment: weight 16%',
-        'Risk profile: weight 16%', 'Evidence quality: weight 12%',
-    ]
-    assert all(line in reply for line in expected)
-    durable = load_user_sessions(test_user.id)[tid]['scoring_rubric']
-    assert durable['approval_status'] == 'proposed'
-    assert durable['presented_at']
-    assert len(durable['criteria']) == 6
-    assert not [item for item in durable['criteria'] if item.get('gate')]
+    assert shown['code'] == 'rubric_unavailable'
+    assert not load_user_sessions(test_user.id)[tid].get('scoring_rubric')
 
 
 def test_inferred_rfp_show_tool_renders_all_starter_criteria(app, db, test_user):

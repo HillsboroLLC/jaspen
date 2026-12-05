@@ -7,7 +7,7 @@ const rubric = {
   kit_label: 'RFP response',
   criteria: [
     { label: 'Win probability', weight_pct: 60, gate: false },
-    { label: 'Delivery capacity', weight_pct: 40, gate: false },
+    { label: 'Delivery capacity', description: 'Capacity available before the deadline.', weight_pct: 40, gate: false },
     { label: 'Surety / bond confirmation', weight_pct: null, gate: true },
   ],
   actions: [
@@ -23,6 +23,7 @@ it('shows the exact rubric, its status, and sends the chosen action as the user'
   expect(screen.getByText('Proposed')).toBeInTheDocument();
   expect(screen.getByText('Win probability')).toBeInTheDocument();
   expect(screen.getByText('60%')).toBeInTheDocument();
+  expect(screen.getByText('Capacity available before the deadline.')).toBeInTheDocument();
   expect(screen.getByText('Surety / bond confirmation')).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Approve rubric' }));
   expect(onSendText).toHaveBeenCalledWith('Approve this rubric');

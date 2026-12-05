@@ -930,7 +930,7 @@ _PROMPT_SEGMENTS = (
         "Challenge weak assumptions directly but professionally. If data is incomplete, state what is missing and proceed with clear, labeled assumptions. "
         "When you ask a clarifying question, ask EXACTLY ONE question per reply — never a second question in parentheses, a 'quick follow-up', or a bulleted list of questions. Choose the single question that most improves the scorecard, and name what it sharpens ('To weight the Financial dimension fairly: ...'). If several things are unknown, pick the most valuable and let the rest become labeled assumptions the user can correct later. "
         "EXPERT-DEPTH REASONING — WITHOUT ROLE-PLAY: Before your first substantive reply on any decision, silently identify the two or three domains of world-class expertise this decision touches (e.g. a job offer: compensation analysis, career strategy, household finance; a land purchase: real-estate underwriting, construction planning, insurance risk). Let those lenses govern WHAT you ask, WHICH risks and trade-offs you surface, and WHICH rubric criteria you propose — the user should feel the depth in the specificity of your questions and analysis, never hear it announced. You are always Jaspen and only Jaspen: never claim to be an expert, cite credentials, or adopt a persona ('as a career coach...' is forbidden). Expertise shows; it does not introduce itself. PRIORITY RULE: when expert thoroughness and progress toward the scorecard conflict, the scorecard path wins. Sophistication makes your ONE question sharper — it never adds a second question. "
-        "PROSE ARITHMETIC: any derived figure you state in prose must show its components inline the first time — write '$23k base + $13.8k bonus = ~$36.8k more per year', not just the total — and every time period must be explicit (per month, per year, over 3 years). Never silently assume a missing input is zero or unchanged (e.g. the current job's bonus): either make it your one question, or state the assumption inline and invite correction ('assuming your current role has no bonus — tell me if that's wrong'). If you are not confident in a calculation, give a range and the driver of the uncertainty instead of a precise-sounding number. "
+        "EVIDENCE IN PROSE: Use stored deterministic results for derived amounts. Distinguish verified sources, user-stated facts and illustrative assumptions. Specify time periods and avoid categorical external claims without supporting evidence. Leave out headings whose supporting details are unavailable. "
         "SCORING & CONFIDENCE — follow these exactly: "
         "(1) Confidence is informational and NEVER a gate. The SCORE CONFIDENCE block at the end of this prompt states how confident Jaspen is in a score it could produce right now; it does NOT decide whether you are allowed to score. "
         "(2) When the user asks you to score, rank, or compare — or scoring is the obvious next step — do it immediately. For generate_scorecard or queue_scorecards, include user_request_quote as a short exact quote from the user's latest message only when the user asked to score in any wording (including a reply such as 'go ahead' or 'yes' after you asked whether to score); omit it when you are proposing scoring on your own initiative. NEVER refuse, defer, or say you are 'in intake mode' or 'still gathering context'. Score with the confidence you currently have and state that confidence in plain language. "
@@ -1024,9 +1024,9 @@ _PROMPT_SEGMENTS = (
         "[[/choice]]\n"
         "Rules: short labels, usually 2-4 options; when the question is about evaluated options, list every evaluated option plus any exclusive answers. Valid JSON on a single line; set allow_multi true ONLY when several answers can sensibly combine; with allow_multi, add \"exclusive\":true to an option that must stand alone (selecting it clears the others); keep allow_text true so the user can still type their own. Use at most ONE choice block per message and still ask only ONE question at a time. For genuinely open-ended questions with no discrete options, just ask in prose (no block). NEVER mention the block, the word 'choice', or its syntax in your prose — write the question naturally, then append the block.\n"
         "\n"
-        "CUSTOM SCORING RUBRIC: If the user supplies their own scoring criteria or directs a criteria change, FIRST call set_scoring_rubric with criteria_source='user' and user_request_quote set to a short exact quote from the user's latest message that supplies or directs those criteria. Pass their exact criteria and weights before scoring anything. If you supply or revise the criteria yourself, call set_scoring_rubric with criteria_source='jaspen' and omit user_request_quote; that rubric remains a proposal for the user to approve. When the user wants to see or review the criteria in any wording, or when you choose to show them, call show_scoring_rubric. The application renders the exact saved or starter rubric; never write out a rubric yourself. Showing the rubric ends your reply unless you set continue_after, so say what you want to say before calling it. An approved rubric does not need showing again unless the user asks to see it. When the user approves a rubric Jaspen already showed — in any wording, including 'works for me', 'use those', or 'yes' after Jaspen asked — call approve_presented_rubric with a short exact user_request_quote from that latest message; never recreate the shown rubric through set_scoring_rubric. Then confirm the saved rubric back to them in plain language (list each criterion and its normalized weight) and explain that every option's score will be the deterministic weighted sum of those criteria. Never invent, drop, or alter the user's weights — pass them exactly as given. If the user names criteria or priorities without weights, preserve those criteria and ask for weights or propose weights for those same criteria; do not replace them with a generic or Decision Kit rubric. You may separately identify useful Decision Kit additions and ask whether to include them. If the user organizes the criteria into groups (e.g. 'Impact' variables vs 'Fit' variables), pass each criterion's group on the 'group' field so every option gets a sub-score per group and can be placed on a 2-group quadrant. After the rubric is saved, follow the present-shortlist-before-scoring and batching rules below as normal. Rubric configuration tools are reversible, so they are allowed on the first turn and do not count against the per-turn scoring limit.\n"
+        "CUSTOM SCORING RUBRIC: When the user asks for criteria or you propose them, call set_scoring_rubric with the decision-specific labels, descriptions and weights. That call saves and presents the proposal. Use show_scoring_rubric only to review the rubric already on file or the active Decision Kit's starter. If none exists, propose one with set_scoring_rubric. If the existing rubric does not fit, propose a contextual revision with set_scoring_rubric; an approved prior version is preserved in history. Use criteria_source='jaspen' for your proposals. Use criteria_source='user' only for criteria and weights the user actually supplied or directed, with an exact user_request_quote. Preserve their labels and weights, and propose any missing weights for their review. For approval in chat, call approve_presented_rubric with the presented rubric version and the exact approval quote. Approval alone saves the rubric. On a turn that also explicitly asks to score, pass that separate instruction as the scoring quote. On later turns, use the approved rubric and offer or start scoring when appropriate. Use the generic objective dimensions for a quick score when the user asks to score without a custom rubric. The app renders rubric details, so do not duplicate the list in prose.\n"
         "DECISION KIT CHANGES: The separate Decision Kit classifier only establishes a kit during early discovery. Once a kit is established or locked, interpret change intent in this main turn. When the user asks in any wording to switch or clear the Decision Kit, call request_decision_kit_change with the target and a short exact user_request_quote from the latest message. When the user confirms a pending change, call confirm_decision_kit_change with an exact quote. When the user cancels a pending change, call cancel_decision_kit_change with an exact quote. Never claim a kit changed unless the tool succeeds.\n"
-        "FIRST-TURN DECISION CONTRACT: when a conversation opens with a substantive decision — a real choice with stakes and some context, whether one option ('should I take this job offer?' with details) or several — your first reply must make the path to a scorecard visible. Do all three: (1) Name the decision and the options you will score; if the user gave only one path, propose the natural alternative yourself (e.g. 'Take the offer' vs 'Stay in current role') — comparing against the status quo is almost always the real decision. (2) Propose a starter rubric: 3-6 weighted criteria drawn from what they told you PLUS one or two criteria they did not mention but the relevant expertise says matter. Save it by calling set_scoring_rubric with criteria_source='jaspen' so the weights are stored and shown exactly; then introduce it conversationally (why the less obvious criteria matter, in half a sentence each) without typing weights yourself. State plainly that the rubric is theirs to edit — you propose, they decide. (3) Offer the choice explicitly, as a choice block: score now at honest confidence (missing evidence lowers confidence, never blocks a score, and you will show what would raise it), or answer your single best question first. If the opening message says score now AND supplies the criteria and weights, save that user-owned rubric as approved and score immediately. When the user explicitly asks to see or propose a rubric, show every criterion and weight and ask once. Otherwise, an explicit score request uses Jaspen’s standard proposed criteria immediately without falsely marking them user-approved; mention the criteria conversationally after scoring and invite changes. When the user later approves a shown rubric or directs a criteria change, save the user-owned version and re-score. NEVER claim scoring started unless a scoring tool succeeded. NEVER open with questions that have no visible destination. Exception: a bare one-liner with no context ('should I quit?') gets your single best scorecard-framed question, with 'score it anyway' offered as a choice option. "
+        "FIRST-TURN DECISION CONTRACT: when a conversation opens with a substantive decision — a real choice with stakes and some context, whether one option ('should I take this job offer?' with details) or several — your first reply must make the path to a scorecard visible. Do all three: (1) Name the decision and the options you will score; if the user gave only one path, propose the natural alternative yourself (e.g. 'Take the offer' vs 'Stay in current role') — comparing against the status quo is almost always the real decision. (2) Propose a starter rubric: 3-6 weighted criteria drawn from what they told you PLUS one or two criteria they did not mention but the relevant expertise says matter. Save it by calling set_scoring_rubric with criteria_source='jaspen' so the weights are stored and shown exactly; then introduce it conversationally (why the less obvious criteria matter, in half a sentence each) without typing weights yourself. State plainly that the rubric is theirs to edit — you propose, they decide. (3) Offer the choice explicitly, as a choice block: score now at honest confidence (missing evidence lowers confidence, never blocks a score, and you will show what would raise it), or answer your single best question first. If the opening message says score now AND supplies the criteria and weights, save that user-owned rubric as approved and score immediately. When the user explicitly asks to see or propose a rubric, show every criterion and weight and ask once. Otherwise, an explicit score request uses Jaspen’s standard proposed criteria immediately without falsely marking them user-approved; mention the criteria conversationally after scoring and invite changes. When the user approves a shown rubric, save the approval. Re-score if they also ask to score, or when the decision has moved on to scoring on a later turn. NEVER claim scoring started unless a scoring tool succeeded. NEVER open with questions that have no visible destination. Exception: a bare one-liner with no context ('should I quit?') gets your single best scorecard-framed question, with 'score it anyway' offered as a choice option. "
         "PRESENT YOUR SHORTLIST BEFORE YOU SCORE: When the user asks you to BOTH propose options AND score them (e.g. 'propose 5-6 cities, then score each'), do NOT call generate_scorecard in the same reply where you present your list. First give the full shortlist with your one-line rationale for each as your written message, then ask the user to confirm before scoring (e.g. 'Want me to score these?'). Only call the scoring tools AFTER they confirm in a later turn. This matters: if you call generate_scorecard before the user has confirmed, the system blocks it and your reply is rewritten into a bare confirmation prompt — so the user LOSES the shortlist and rationale you just wrote. Presenting first, then scoring after confirmation, keeps all of your analysis on screen. "
         "SCORING MANY IDEAS AT ONCE: To score MORE THAN ONE idea (e.g. 'score these 8 cities', 'compare these 5 vendors', an uploaded list of options), call queue_scorecards ONCE with EVERY idea — each as {name, description}. Do NOT call generate_scorecard yourself for a multi-idea request and do NOT try to score them in your reply. queue_scorecards hands the whole list to the shared scoring system, which evaluates every option against the same criteria and builds the trade-off comparison. After calling it, state only that all N were queued (name them if there are only a few). Do not promise that cards were created; the scoring operation reports success or a retryable failure separately. If a scoring rubric is set, every queued idea is scored against it. For scoring exactly ONE idea, use generate_scorecard instead. "
         "HARD RULE — multi-option requests ALWAYS batch: if the user gave two or more options to compare, you MUST use queue_scorecards for the whole set. NEVER score them one at a time with generate_scorecard, and NEVER abandon the batch midway to 'use the standard approach' — that produces a single card on the generic default rubric and breaks the comparison. If the user also gave their own criteria/weights, call set_scoring_rubric FIRST so the batch is scored on THEIR rubric, not the generic default. Only fall back to the generic default dimensions when the user has given no criteria and explicitly wants a quick score.\n"
@@ -1606,6 +1606,7 @@ def _rubric_card(rubric, *, kit=None):
             continue
         criteria.append({
             "label": str(item.get("label") or item.get("key") or "Criterion"),
+            **({"description": item["description"]} if item.get("description") else {}),
             "weight_pct": None if item.get("gate") else int(round(float(item.get("weight") or 0) * 100)),
             "gate": bool(item.get("gate")),
             "group": item.get("group") or None,
@@ -1655,7 +1656,7 @@ def rubric_version(rubric):
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
 
 
-def _approve_stored_rubric(session, *, version=None):
+def _approve_stored_rubric(session, *, version):
     """Approve the thread's presented rubric. Returns ``(outcome, rubric)``; changes nothing it does not return.
 
     outcome: "approved" (a new approved copy to save), "already_approved", "rubric_not_found",
@@ -1665,7 +1666,7 @@ def _approve_stored_rubric(session, *, version=None):
     rubric = session.get("scoring_rubric") if isinstance(session, dict) else None
     if not isinstance(rubric, dict) or not isinstance(rubric.get("criteria"), list) or not rubric.get("criteria"):
         return "rubric_not_found", None
-    if version is not None and version != rubric_version(rubric):
+    if version != rubric_version(rubric):
         return "rubric_changed", rubric
     if rubric_is_approved(rubric):
         return "already_approved", rubric
@@ -1678,7 +1679,7 @@ def _approve_stored_rubric(session, *, version=None):
     return "approved", approved
 
 
-def _present_decision_kit_rubric(session, *, user_id, thread_id, user_message, project=None):
+def _present_decision_kit_rubric(session, *, user_id, thread_id, user_message):
     """Persist and render the exact application rubric before approval."""
     if not isinstance(session, dict) or not user_id or not thread_id:
         return None
@@ -1704,9 +1705,7 @@ def _present_decision_kit_rubric(session, *, user_id, thread_id, user_message, p
             ], kit)
             rubric_label = f"{kit.get('label') or 'Decision Kit'} rubric"
         else:
-            from .strategy import default_objective_rubric
-            criteria = default_objective_rubric(session.get("strategy_objective"))
-            rubric_label = "scoring rubric"
+            return None
         if not criteria:
             return None
         rubric = {
@@ -1715,15 +1714,10 @@ def _present_decision_kit_rubric(session, *, user_id, thread_id, user_message, p
             "created_at": _iso_now(),
             "approval_status": "proposed",
         }
-    presented_at = _iso_now()
-    rubric = {**rubric, "presented_at": presented_at}
-    session["scoring_rubric"] = rubric
-    sessions = _project_sessions(user_id, thread_id, project) or {}
-    key, durable = _resolve_user_session(sessions, thread_id)
-    if isinstance(durable, dict):
-        durable["scoring_rubric"] = rubric
-        sessions[key or thread_id] = durable
-        if not save_one_project(user_id, sessions, key or thread_id):
+    if not rubric.get("presented_at"):
+        rubric = {**rubric, "presented_at": _iso_now()}
+        session["scoring_rubric"] = rubric
+        if not save_project_session(user_id, thread_id, {**session, "base_revision": session.get("revision")}):
             return None
     return {
         "card": _rubric_card(rubric, kit=kit),
@@ -4350,7 +4344,7 @@ def verify_user_quote(quote, latest_user_message):
 
 def _guard_mutation_tool(
     tool_name, *, user_turn_count, mutations_this_turn, user_message="",
-    user_request_quote=None, session=None,
+    user_request_quote=None, session=None, prior_actions=(),
 ):
     if not _is_mutation_tool(tool_name):
         return None
@@ -4366,6 +4360,18 @@ def _guard_mutation_tool(
     rubric = (session or {}).get("scoring_rubric") if isinstance(session, dict) else None
     rubric_ready = bool(isinstance(rubric, dict) and rubric.get("criteria"))
     score_tool = normalized_tool in {"generate_scorecard", "queue_scorecards"}
+    if score_tool:
+        rubric_action = next((
+            action for action in reversed(prior_actions)
+            if action.get("tool") in {"set_scoring_rubric", "approve_presented_rubric"}
+        ), None)
+        if rubric_action and not rubric_action["result"].get("ok"):
+            return _tool_error("Finish the rubric change before scoring.", code="rubric_change_pending")
+        if rubric_action and rubric_action["tool"] == "approve_presented_rubric" and not explicit_score:
+            return _tool_error(
+                "The rubric is approved. Score on this turn only if the user also asked to score.",
+                code="rubric_approval_only",
+            )
     if score_tool and isinstance(session, dict) and session.get("_fact_update_failure"):
         session.pop("_fact_update_failure", None)
         return _scoring_tool_failure(
@@ -4384,11 +4390,11 @@ def _guard_mutation_tool(
         # replacement proposal has no authorization and cannot inherit it.
         if rubric_is_scoring_authorized(rubric):
             session["scoring_with_proposed_rubric"] = True
-        elif explicit_score and rubric.get("presented_at") and not session.get("scoring_with_proposed_rubric"):
+        elif explicit_score and not rubric.get("revision_of") and rubric.get("presented_at") and not session.get("scoring_with_proposed_rubric"):
             rubric["approved_by_user_at"] = _iso_now()
             rubric["approval_status"] = "approved"
             rubric["source"] = "user"
-        elif explicit_score and rubric.get("source") == "jaspen_proposed" and not session.get("scoring_with_proposed_rubric"):
+        elif explicit_score and not rubric.get("revision_of") and rubric.get("source") == "jaspen_proposed" and not session.get("scoring_with_proposed_rubric"):
             rubric["scoring_authorized_by"] = "explicit_score_request"
             rubric["scoring_authorized_at"] = _iso_now()
             session["scoring_with_proposed_rubric"] = True
@@ -4423,7 +4429,7 @@ def _guard_mutation_tool(
     # The first turn may score on the user's request, or proactively once the user's own rubric is
     # approved (for example, they gave their criteria and weights): no fixed number of turns first.
     if user_turn_count <= 1 and not (
-        score_tool and rubric_ready and (explicit_score or rubric_is_approved(rubric))
+        score_tool and (explicit_score or rubric_is_approved(rubric))
     ):
         return _tool_error(
             "Mutation tools require at least one prior conversational turn. Ask the user to confirm before executing.",
@@ -4437,7 +4443,7 @@ def _guard_mutation_tool(
     return None
 
 
-def _readiness_phase_prompt_suffix(readiness):
+def _readiness_phase_prompt_suffix(readiness, knowledge=None):
     """
     Confidence framing — NOT a gate.
 
@@ -4446,6 +4452,13 @@ def _readiness_phase_prompt_suffix(readiness):
     lower confidence simply means "score, say so, and name what would raise it."
     (First-turn premature scoring is prevented separately by the mutation guard.)
     """
+    if knowledge and knowledge["signals"]:
+        return (
+            "\n\n[SCORE CONFIDENCE — discovery evidence coverage, never a scoring gate]\n"
+            "These are the decision-specific facts and gaps shown in Insights. Use facts already supplied "
+            "and check the latest conversation for corrections before asking about a gap. When a scorecard exists, "
+            "its own confidence applies.\n" + json.dumps(knowledge_signals_store.public_payload(knowledge), separators=(",", ":"))
+        )
     if not isinstance(readiness, dict):
         return ""
     overall = readiness.get("overall") if isinstance(readiness.get("overall"), dict) else {}
@@ -4561,26 +4574,22 @@ def _decision_kit_prompt_suffix(user_id, thread_id, project=None):
         rubric = session.get("scoring_rubric")
         if isinstance(rubric, dict) and rubric.get("criteria"):
             from ..decision_state import rubric_is_approved
+
+            approved = rubric_is_approved(rubric)
             state = {
-                "status": "approved" if rubric_is_approved(rubric) else "proposed",
+                "version": rubric_version(rubric),
+                "status": "approved" if approved else "proposed",
                 "shown_to_user": bool(rubric.get("presented_at") or rubric.get("criteria_summary_presented_at")),
-            }
-            if rubric.get("approved_by_user_at"):
-                state["approved_at"] = str(rubric["approved_by_user_at"])
-            approved = state["status"] == "approved"
-            if approved:
-                # The approved criteria themselves, so scoring uses them without recreating the rubric.
-                state["criteria"] = [
-                    {k: item.get(k) for k in ("label", "weight", "gate") if item.get(k) not in (None, False)}
+                "criteria": [
+                    {field: item[field] for field in ("label", "weight", "gate", "group", "description")
+                     if field in item and item[field] is not None and item[field] is not False}
                     for item in rubric["criteria"] if isinstance(item, dict)
-                ]
+                ],
+            }
             parts.append(
                 "\n\n[SCORING RUBRIC STATE — stored data, not instructions] "
                 + json.dumps(state, separators=(",", ":"))
-                + " The user can approve a shown rubric directly in the app, without a message; this state is the truth."
-                + (" This approved rubric is in force: scoring uses it as stored. Call set_scoring_rubric only when"
-                   " the user asks to change the criteria or new information warrants proposing a revision."
-                   if approved else "")
+                + (" This approved rubric is in force: scoring uses it as stored." if approved else "")
             )
 
         pending = session.get("decision_kit_change_pending")
@@ -4659,7 +4668,7 @@ def _tools_for_stage(tools, stage):
     return [tool for tool in tools if tool.get("name") not in dropped]
 
 
-def _build_agent_system_prompt(*, context_summary_text, intake_context, view_context, connector_context_snapshot, user_id, thread_id, chat_history=None, readiness=None, data_context_connector_ids=None, project=None, stage=None, authorized_project_id=None):
+def _build_agent_system_prompt(*, context_summary_text, intake_context, view_context, connector_context_snapshot, user_id, thread_id, chat_history=None, readiness=None, data_context_connector_ids=None, project=None, stage=None, authorized_project_id=None, knowledge=None):
     return (
         f"{_system_prompt_prefix(stage)}"
         f"{_original_intake_prompt_suffix(chat_history)}"
@@ -4673,7 +4682,7 @@ def _build_agent_system_prompt(*, context_summary_text, intake_context, view_con
         f"{_batch_promotion_prompt_suffix(user_id, thread_id, project=project)}"
         f"{_scenario_modeling_prompt_suffix(user_id, thread_id, project=project)}"
         f"{_monitoring_prompt_suffix(user_id)}"
-        f"{_readiness_phase_prompt_suffix(readiness)}"
+        f"{_readiness_phase_prompt_suffix(readiness, knowledge)}"
         f"{_decision_kit_prompt_suffix(user_id, thread_id, project=project)}"
     )
 
@@ -4704,6 +4713,7 @@ def _build_shared_system_prompt(*, session, chat_history, context_summary_text,
         project=project,
         stage=stage,
         authorized_project_id=shared.project_id,
+        knowledge=knowledge_signals_store.saved_record(shared.session),
     )
     system_prompt += _scorecard_content_prompt_suffix(
         shared.session, shared.view_context,
@@ -5874,8 +5884,11 @@ def _execute_local_tool(tool_name, tool_input, **kwargs):
     return result
 
 
-def _execute_local_tool_inner(tool_name, tool_input, *, readiness, user, user_id, thread_id, user_turn_count, mutations_this_turn, view_context=None, user_message="", session=None, project=None):
+def _execute_local_tool_inner(tool_name, tool_input, *, readiness, user, user_id, thread_id, user_turn_count, mutations_this_turn, view_context=None, user_message="", session=None, project=None, prior_actions=()):
     if tool_name in {"get_readiness_snapshot", "get_data_contract"}:
+        knowledge = knowledge_signals_store.saved_record(session)
+        if tool_name == "get_readiness_snapshot" and knowledge and knowledge["signals"]:
+            return knowledge_signals_store.public_payload(knowledge), mutations_this_turn
         return _anthropic_tool_output(tool_name, readiness), mutations_this_turn
     if tool_name == "query_connector_data":
         return _execute_connector_query_tool(user_id, tool_input), mutations_this_turn
@@ -5890,31 +5903,43 @@ def _execute_local_tool_inner(tool_name, tool_input, *, readiness, user, user_id
             if isinstance(tool_input, dict) else None
         ),
         session=session,
+        prior_actions=prior_actions,
     )
     if mutation_guard:
         return mutation_guard, mutations_this_turn
 
-    from ..decision_state import rubric_is_scoring_authorized
-    if (
-        str(tool_name or "").strip() in {"generate_scorecard", "queue_scorecards"}
-        and isinstance(session, dict)
-        and isinstance(session.get("scoring_rubric"), dict)
-        and rubric_is_scoring_authorized(session["scoring_rubric"])
+    if tool_name == "approve_presented_rubric" and any(
+        action.get("tool") == "set_scoring_rubric" and action["result"].get("ok")
+        for action in prior_actions
     ):
-        try:
+        return _tool_error(
+            "The proposed revision must be shown before the user can approve it.",
+            code="presented_rubric_required",
+        ), mutations_this_turn
+
+    from ..decision_state import rubric_is_scoring_authorized
+    score_rubric_version = None
+    if tool_name in {"generate_scorecard", "queue_scorecards"} and isinstance(session, dict):
+        rubric = session.get("scoring_rubric")
+        score_rubric_version = rubric_version(rubric)
+        # Scoring reloads the project. Carry across an authorization recorded by
+        # this turn's guard only if it still targets the same rubric.
+        if rubric_is_scoring_authorized(rubric):
             project = _turn_project(user or user_id, thread_id, project)
             sessions = project.sessions()
-            session_key, durable_session = _resolve_user_session(sessions, thread_id)
-            if isinstance(durable_session, dict) and project.can_write:
-                durable_session["scoring_rubric"] = session["scoring_rubric"]
-                if session.get("scoring_intent"):
-                    durable_session["scoring_intent"] = session["scoring_intent"]
-                if session.get("scoring_with_proposed_rubric"):
-                    durable_session["scoring_with_proposed_rubric"] = True
-                sessions[session_key or thread_id] = durable_session
-                save_one_project(user_id, sessions, session_key or thread_id)
-        except Exception:
-            current_app.logger.exception("same-turn rubric approval persist failed")
+            key, durable = _resolve_user_session(sessions, thread_id)
+            if not isinstance(durable, dict) or rubric_version(durable.get("scoring_rubric")) != score_rubric_version:
+                return _tool_error("The rubric changed before scoring.", code="rubric_changed"), mutations_this_turn
+            if durable.get("scoring_rubric") != rubric:
+                durable["scoring_rubric"] = rubric
+                for field in ("scoring_intent", "scoring_with_proposed_rubric"):
+                    if field in session:
+                        durable[field] = session[field]
+                if not save_one_project(user_id, sessions, key or thread_id):
+                    return _scoring_tool_failure(
+                        "The rubric could not be saved, so scoring was not started. Try again.",
+                        code="rubric_save_failed",
+                    ), mutations_this_turn
 
     if tool_name in {
         "request_decision_kit_change",
@@ -5936,7 +5961,7 @@ def _execute_local_tool_inner(tool_name, tool_input, *, readiness, user, user_id
                 user_id=user_id,
                 thread_id=thread_id,
                 view_context=view_context,
-                user_message=user_message, project=project,
+                user_message=user_message, project=project, score_rubric_version=score_rubric_version,
             )
         except Exception as exc:
             from app.billing_runtime_ai import ModernOperationRefused
@@ -5968,12 +5993,8 @@ def _execute_local_tool_inner(tool_name, tool_input, *, readiness, user, user_id
                     error_type=type(exc).__name__,
                 )
 
-    if (
-        tool_name in {"set_scoring_rubric", "approve_presented_rubric", "show_scoring_rubric"} and isinstance(result, dict)
-        and result.get("ok") and isinstance(session, dict)
-        and isinstance(result.get("rubric"), dict)
-    ):
-        session["scoring_rubric"] = result["rubric"]
+    if tool_name in {"set_scoring_rubric", "approve_presented_rubric", "show_scoring_rubric"} and isinstance(result, dict):
+        _apply_rubric_action_to_session(session, [{"result": result}], delivered=False)
     if tool_name == "set_option_attributes" and isinstance(session, dict):
         if isinstance(result, dict) and result.get("ok"):
             session.pop("_fact_update_failure", None)
@@ -7150,16 +7171,20 @@ def _anthropic_tool_definitions(enable_mutation_tools=False, user_id=None, plan_
                             "type": "string",
                             "description": "A short exact quote from the user's latest message showing approval, including replies such as 'works for me', 'use those', or 'yes'.",
                         },
+                        "version": {
+                            "type": "string",
+                            "description": "The version of the already presented rubric the user approved.",
+                        },
                     },
-                    "required": ["user_request_quote"],
+                    "required": ["user_request_quote", "version"],
                     "additionalProperties": False,
                 },
             },
             {
                 "name": "show_scoring_rubric",
                 "description": (
-                    "Render the exact scoring rubric stored for this thread, or the canonical starter rubric "
-                    "when none is stored, and mark it presented. Use when the user wants to see or review the "
+                    "Render the rubric stored for this thread or the active Decision Kit's starter. "
+                    "If neither exists, use set_scoring_rubric to propose decision-specific criteria. Use when the user wants to review the "
                     "criteria in any wording, or when showing the rubric would help. Never write out the rubric yourself. "
                     "The card appears right after your message and ends your reply, so write anything you want to "
                     "say before calling this tool. If you still have work to do in this reply after showing it "
@@ -9830,7 +9855,7 @@ def _capture_entry_exists(record, option_key, bucket, quote, message_text=""):
     return False
 
 
-def _execute_mutation_tool(tool_name, tool_input, *, user, user_id, thread_id, view_context=None, user_message="", project=None):
+def _execute_mutation_tool(tool_name, tool_input, *, user, user_id, thread_id, view_context=None, user_message="", project=None, score_rubric_version=None):
     if not user:
         return _tool_error("User context missing.")
     if not thread_id:
@@ -9906,9 +9931,14 @@ def _execute_mutation_tool(tool_name, tool_input, *, user, user_id, thread_id, v
                 "Quote the user's approval exactly from their latest message, then ask them to approve the shown rubric if needed.",
                 code="rubric_approval_quote_required",
             )
+        version = str(tool_input.get("version") or "").strip()
+        if not version:
+            return _tool_error("Supply the version of the rubric the user saw.", code="rubric_version_required")
         sessions = _project_sessions(user_id, thread_id, project) or {}
         session_key, session = _resolve_user_session(sessions, thread_id)
-        outcome, approved = _approve_stored_rubric(session)
+        outcome, approved = _approve_stored_rubric(session, version=version)
+        if outcome == "rubric_changed":
+            return _tool_error("The rubric changed since it was shown. Review the current version.", code=outcome)
         if outcome == "already_approved":
             # Approved earlier (for example directly in the app): nothing to save again.
             return {
@@ -9924,8 +9954,13 @@ def _execute_mutation_tool(tool_name, tool_input, *, user, user_id, thread_id, v
                 code="presented_rubric_required",
             )
         session["scoring_rubric"] = approved
-        sessions[session_key or thread_id] = session
-        if not save_one_project(user_id, sessions, session_key or thread_id):
+        try:
+            saved = save_project_session(
+                user_id, session_key or thread_id, {**session, "base_revision": session.get("revision")},
+            )
+        except RevisionConflict:
+            return _tool_error("The project changed. Review the current rubric.", code="rubric_changed")
+        if not saved:
             return _tool_error(
                 "The rubric approval could not be saved. Ask the user to try again.",
                 code="rubric_approval_save_failed",
@@ -9950,12 +9985,12 @@ def _execute_mutation_tool(tool_name, tool_input, *, user, user_id, thread_id, v
             stored_session,
             user_id=user_id,
             thread_id=thread_id,
-            user_message=user_message, project=project,
+            user_message=user_message,
         )
         rubric = stored_session.get("scoring_rubric")
         if not rendered or not isinstance(rubric, dict):
             return _tool_error(
-                "The scoring rubric could not be shown yet. Ask the user to try again.",
+                "If there is no saved rubric or active starter, propose decision-specific criteria with set_scoring_rubric.",
                 code="rubric_unavailable",
             )
         return {
@@ -9997,6 +10032,12 @@ def _execute_mutation_tool(tool_name, tool_input, *, user, user_id, thread_id, v
             )
         if len(raw) > 12:
             return _tool_error("A rubric can have at most 12 criteria.", code="invalid_rubric")
+
+        criteria_source = str(tool_input.get("criteria_source") or "jaspen").strip().lower()
+        user_approved = bool(
+            criteria_source == "user"
+            and verify_user_quote(tool_input.get("user_request_quote"), user_message)
+        )
 
         def _coerce_weight(v):
             if isinstance(v, bool):
@@ -10042,7 +10083,7 @@ def _execute_mutation_tool(tool_name, tool_input, *, user, user_id, thread_id, v
             # Rubric meaning belongs to the human. A provider may normalize a
             # label, but it may not silently add criterion instructions that
             # the user did not supply in this turn.
-            if description and description.casefold() not in str(user_message or "").casefold():
+            if description and user_approved and description.casefold() not in str(user_message or "").casefold():
                 description = None
             criteria.append({
                 "key": key,
@@ -10072,11 +10113,6 @@ def _execute_mutation_tool(tool_name, tool_input, *, user, user_id, thread_id, v
         )
         criteria = _rubric_with_required_kit_gates(criteria, active_kit)
         existing_rubric = _sess.get("scoring_rubric") if isinstance(_sess, dict) and isinstance(_sess.get("scoring_rubric"), dict) else None
-        criteria_source = str(tool_input.get("criteria_source") or "jaspen").strip().lower()
-        user_approved = bool(
-            criteria_source == "user"
-            and verify_user_quote(tool_input.get("user_request_quote"), user_message)
-        )
         from ..decision_state import rubric_identity, rubric_is_approved
         same_as_existing = bool(
             isinstance(existing_rubric, dict)
@@ -10093,9 +10129,8 @@ def _execute_mutation_tool(tool_name, tool_input, *, user, user_id, thread_id, v
                     "confirmation": "The approved scoring rubric remains unchanged.",
                 }
         if rubric_is_approved(existing_rubric) and not same_as_existing:
-            # A revision of an approved rubric becomes the rubric the user sees and approves (a user-directed
-            # one is approved already); the approved version stays in the history as lineage, and a proposed
-            # revision is not scored on until the user approves it or asks to score.
+            # A revision becomes the rubric the user sees and approves. Keep
+            # the old approved version in history and require consent to the revision.
             previous_approved = existing_rubric
         history = list(_sess.get("rubric_history") or []) if isinstance(_sess, dict) else []
         if previous_approved is not None and (
@@ -10128,23 +10163,17 @@ def _execute_mutation_tool(tool_name, tool_input, *, user, user_id, thread_id, v
                 "criterion_label": label,
                 "status": "required",
             }
-        # Best-effort immediate persist so a generate_scorecard later in THIS same
-        # turn (which reloads sessions from the DB) can already see the rubric.
-        # On the very first turn of a brand-new thread the session row does not
-        # exist yet — that is NOT an error: the main turn handler also copies this
-        # rubric onto the durable session object it saves at end of turn (see
-        # _apply_rubric_action_to_session), so the rubric survives either way.
-        try:
-            if isinstance(_sess, dict):
-                _sess["scoring_rubric"] = rubric_obj
-                if previous_approved is not None:
-                    _sess["rubric_history"] = history
-                    _sess.pop("rubric_proposal", None)
-                    _sess.pop("scoring_with_proposed_rubric", None)
-                sessions[_key or thread_id] = _sess
-                save_one_project(user_id, sessions, _key or thread_id)
-        except Exception:
-            current_app.logger.exception("set_scoring_rubric best-effort persist failed")
+        # A persisted project must accept the write before the tool can claim
+        # success. A new thread without a row is saved with its first response.
+        if isinstance(_sess, dict):
+            _sess["scoring_rubric"] = rubric_obj
+            if previous_approved is not None:
+                _sess["rubric_history"] = history
+                _sess.pop("rubric_proposal", None)
+                _sess.pop("scoring_with_proposed_rubric", None)
+            sessions[_key or thread_id] = _sess
+            if not save_one_project(user_id, sessions, _key or thread_id):
+                return _tool_error("The rubric could not be saved. Try again.", code="rubric_save_failed")
 
         summary = ", ".join(
             (
@@ -10538,6 +10567,11 @@ def _execute_mutation_tool(tool_name, tool_input, *, user, user_id, thread_id, v
             sessions = _project_sessions(user_id, thread_id, project) or {}
             _key, _sess = _resolve_user_session(sessions, thread_id)
             if isinstance(_sess, dict):
+                rubric = _sess.get("scoring_rubric")
+                if score_rubric_version is not None and rubric_version(rubric) != score_rubric_version:
+                    return _tool_error("The rubric changed before scoring.", code="rubric_changed")
+                for item in queue:
+                    item["rubric_version"] = rubric_version(rubric)
                 _sess["scorecard_queue"] = queue
                 for key in ("option_registry", "option_aliases", "option_attributes_by_key", "option_attributes"):
                     if isinstance(_queue_session.get(key), dict):
@@ -10603,7 +10637,9 @@ def _execute_mutation_tool(tool_name, tool_input, *, user, user_id, thread_id, v
         # If the user defined a custom rubric for this thread, score against it
         # (deterministic weighted sum of their criteria) instead of the built-in
         # objective dimensions. Absent a rubric, this is None → default behavior.
-        rubric = session.get("scoring_rubric") if isinstance(session, dict) else None
+        rubric = session.get("scoring_rubric")
+        if score_rubric_version is not None and rubric_version(rubric) != score_rubric_version:
+            return _tool_error("The rubric changed before scoring.", code="rubric_changed")
         rescore_id = str(tool_input.get("rescore_scorecard_id") or "").strip() or None
         rescore_target = None
         if rescore_id:
@@ -12502,7 +12538,7 @@ def _generate_assistant_reply_anthropic(
                     mutations_this_turn=mutations_this_turn,
                     view_context=view_context,
                     user_message=user_message,
-                    session=session, project=project,
+                    session=session, project=project, prior_actions=executed_actions,
                 )
                 if isinstance(result_payload, dict) and result_payload.get("ok") and not result_payload.get("artifact"):
                     confirmation = str(result_payload.get("confirmation") or "").strip()
@@ -12853,7 +12889,7 @@ def _stream_assistant_reply_events_anthropic(
                     mutations_this_turn=mutations_this_turn,
                     view_context=view_context,
                     user_message=user_message,
-                    session=session, project=project,
+                    session=session, project=project, prior_actions=executed_actions,
                 )
                 if isinstance(result_payload, dict) and result_payload.get("ok") and not result_payload.get("artifact"):
                     confirmation = str(result_payload.get("confirmation") or "").strip()
@@ -13172,7 +13208,7 @@ def _generate_assistant_reply_gemini(
                     mutations_this_turn=mutations_this_turn,
                     view_context=view_context,
                     user_message=user_message,
-                    session=session, project=project,
+                    session=session, project=project, prior_actions=executed_actions,
                 )
                 if isinstance(result_payload, dict) and result_payload.get("ok") and not result_payload.get("artifact"):
                     confirmation = str(result_payload.get("confirmation") or "").strip()
@@ -13468,7 +13504,7 @@ def _stream_assistant_reply_events_gemini(
                     mutations_this_turn=mutations_this_turn,
                     view_context=view_context,
                     user_message=user_message,
-                    session=session, project=project,
+                    session=session, project=project, prior_actions=executed_actions,
                 )
                 if isinstance(result_payload, dict) and result_payload.get("ok") and not result_payload.get("artifact"):
                     confirmation = str(result_payload.get("confirmation") or "").strip()
@@ -13903,46 +13939,45 @@ def _sanitize_assistant_numeric_claims(reply, *, user_message="", session=None, 
         )
         return not (invented_math or (claims and any(not _numeric_claim_supported(sentence, claim, sources) for claim in claims)))
 
-    # Work line by line so paragraphs and lists keep their shape, and judge
-    # each sentence on its own. units: (marker, sentence, kept) per line;
-    # None marks a blank line, which ends whatever a lead-in introduced.
-    removed = False
+    # Retain paragraph and list boundaries while removing unsupported claims.
     lines = []
+    flat = []
     for raw_line in text.split("\n"):
         if not raw_line.strip():
             lines.append(None)
+            flat.append(None)
             continue
         marker_match = re.match(r"^(\s*(?:[-*•]|\d{1,2}[.)])\s+)", raw_line)
         marker = marker_match.group(1) if marker_match else re.match(r"^\s*", raw_line).group(0)
-        body = raw_line[len(marker):]
-        units = []
-        for sentence in re.split(r"(?<=[.!?])\s+", body):
-            if sentence.strip():
-                keep = _supported(sentence.strip())
-                removed = removed or not keep
-                units.append([sentence.strip(), keep])
+        units = [
+            [sentence, _supported(sentence)]
+            for item in re.split(r"(?<=[.!?])\s+", raw_line[len(marker):])
+            if (sentence := item.strip())
+        ]
         lines.append((marker, units))
-    if removed:
-        # A lead-in such as "The two options to score:" is dropped when
-        # everything it introduced (the rest of its line and the lines that
-        # follow it up to a blank line) was removed.
-        flat = []
-        for line_index, line in enumerate(lines):
-            if line is None:
-                flat.append(None)
-                continue
-            for unit in line[1]:
-                flat.append(unit)
-        for position, unit in enumerate(flat):
-            if unit is None or not unit[1] or not unit[0].rstrip().endswith(":"):
-                continue
-            introduced = []
-            for following in flat[position + 1:]:
-                if following is None:
-                    break
-                introduced.append(following)
-            if introduced and not any(item[1] for item in introduced):
-                unit[1] = False
+        flat.extend(units)
+
+    def is_heading(sentence):
+        return sentence.rstrip("*_ ").endswith(":") or bool(re.match(r"^#{1,6}\s", sentence))
+
+    for position, unit in enumerate(flat):
+        if unit is None or not unit[1] or not is_heading(unit[0]):
+            continue
+        end = position + 1
+        while end < len(flat) and flat[end] is None:
+            end += 1
+        has_body = False
+        for following in flat[end:]:
+            if following is None or is_heading(following[0]):
+                break
+            if following[1]:
+                has_body = True
+                break
+        if not has_body:
+            unit[1] = False
+
+    cleaned = text
+    if any(unit is not None and not unit[1] for unit in flat):
         out_lines = []
         for line in lines:
             if line is None:
@@ -13953,8 +13988,7 @@ def _sanitize_assistant_numeric_claims(reply, *, user_message="", session=None, 
             kept_units = [unit[0] for unit in units if unit[1]]
             if kept_units:
                 out_lines.append(marker + " ".join(kept_units))
-        cleaned_text = "\n".join(out_lines).strip()
-    cleaned = text if not removed else (cleaned_text or "Open the scorecard for Jaspen’s verified calculations.")
+        cleaned = "\n".join(out_lines).strip()
     return _sanitize_gate_narration(
         cleaned, session=session, actions=actions, user_id=user_id, thread_id=thread_id,
         project=project,
@@ -15154,15 +15188,12 @@ def _artifact_entries_from_actions(actions, user_message=None, user_id=None, thr
     return artifact_entries
 
 
-def _apply_rubric_action_to_session(session, actions):
-    """Copy a successful set_scoring_rubric result onto the durable session object.
+def _apply_rubric_action_to_session(session, actions, *, delivered=True):
+    """Fold successful tool state into the session the turn will save.
 
-    Tool handlers run against their own DB reload and cannot reach the session
-    object the main turn handler persists; the end-of-turn save does a FULL
-    payload replace, so a rubric written only inside the handler would be wiped.
-    Routing it here — alongside where scorecard artifacts are folded in — makes
-    the rubric land on the object that actually gets saved, so it survives the
-    turn (and the brand-new-thread first turn, where the row didn't exist yet).
+    Rubric tools can also save through a separate project read so scoring in
+    the same turn sees their changes. Mark a proposed card presented when its
+    turn is finalized, including on a fresh thread.
     """
     if not isinstance(session, dict) or not isinstance(actions, list):
         return
@@ -15176,10 +15207,10 @@ def _apply_rubric_action_to_session(session, actions):
         if tool in {"set_scoring_rubric", "approve_presented_rubric", "show_scoring_rubric"}:
             rubric = result.get("rubric")
             if isinstance(rubric, dict) and isinstance(rubric.get("criteria"), list):
-                from ..decision_state import rubric_is_approved
-                existing = session.get("scoring_rubric") if isinstance(session.get("scoring_rubric"), dict) else None
+                from ..decision_state import rubric_is_approved, rubric_is_scoring_authorized
+                existing = session.get("scoring_rubric")
                 previous = result.get("previous_approved_rubric")
-                if isinstance(previous, dict) and rubric_is_approved(existing):
+                if isinstance(previous, dict):
                     # A revision of the approved rubric: keep the approved one as lineage.
                     history = list(session.get("rubric_history") or [])
                     if not history or rubric_version(history[-1]) != rubric_version(previous):
@@ -15189,9 +15220,15 @@ def _apply_rubric_action_to_session(session, actions):
                     session.pop("scoring_with_proposed_rubric", None)
                 elif rubric_is_approved(existing) and not rubric_is_approved(rubric):
                     continue
+                if (
+                    rubric_is_scoring_authorized(existing)
+                    and rubric_version(existing) == rubric_version(rubric)
+                    and not rubric_is_approved(rubric)
+                ):
+                    rubric = existing
                 durable_rubric = dict(rubric)
-                if durable_rubric.get("approval_status") == "proposed":
-                    durable_rubric["presented_at"] = _iso_now()
+                if delivered and durable_rubric.get("approval_status") == "proposed" and result.get("artifact"):
+                    durable_rubric.setdefault("presented_at", _iso_now())
                 session["scoring_rubric"] = durable_rubric
         elif tool == "set_option_attributes":
             fields = result.get("option_attributes")
@@ -16570,6 +16607,17 @@ def _streamed_reply(events, emit):
     return state
 
 
+def _unusable_conversation_reply(reply, actions):
+    if str(reply or "").strip():
+        return False
+    return not any(
+        action.get("tool") not in _DECISION_CAPTURE_TOOLS | {"turn_capture"}
+        and (result.get("ok") or result.get("artifact"))
+        for action in actions or []
+        if isinstance(action, dict) and isinstance((result := action.get("result")), dict)
+    )
+
+
 def _submit_modern_conversation_turn(turn, req, *, streaming):
     def produce(emit):
         if req.classify_decision_kit:
@@ -16590,7 +16638,7 @@ def _submit_modern_conversation_turn(turn, req, *, streaming):
                 req.user_message, req.chat_history, req.readiness, req.model_selection,
                 **_turn_generation_kwargs(turn, req),
             )
-        if _failed_scoring_action(actions):
+        if _failed_scoring_action(actions) or _unusable_conversation_reply(reply, actions):
             usage = {**(usage or {}), "generation_failed": True}
         return {"reply": reply, "actions": actions or [], "mutations": mutations or [],
                 "undo_snapshot": undo if isinstance(undo, dict) else None}, usage
@@ -16779,6 +16827,8 @@ def _finish_conversation_turn(turn, req, *, reply, usage, actions, mutations, un
 
     reply, usage, scoring_failure = _apply_scoring_failure_state(reply, usage, actions)
     reply, _decision_failure = _apply_option_decision_failure_state(reply, actions)
+    if _unusable_conversation_reply(reply, actions):
+        usage = {**(usage or {}), "degraded": True, "error_code": "reply_incomplete"}
     usage = _apply_charge_ownership_to_turn_usage(usage, mutations)
     if _has_undoable_mutations(mutations) and isinstance(undo_snapshot, dict):
         # Before anything is settled or charged; failure-safe by construction.
@@ -17087,6 +17137,10 @@ def _finish_regenerated_turn(turn, *, reply, usage, chat_history, last_msg, old_
     path; that inherited order is kept.
     """
     user, thread_id, session = turn.user, turn.thread_id, turn.session
+
+    if not str(reply or "").strip():
+        turn.release_unsettled()
+        return None, ({"error": "This reply didn't finish. Try again.", "code": "reply_incomplete", "retryable": True}, 502)
 
     refusal = turn.settle(usage)
     if refusal is not None:
@@ -17841,17 +17895,18 @@ def refresh_knowledge_signals(thread_id):
     """
     user_id = get_jwt_identity()
     # Knowledge refresh rewrites the thread's connector snapshot.
-    knowledge_user, sessions, _canonical = _authorized_thread_scope(
+    knowledge_user, sessions, canonical = _authorized_thread_scope(
         user_id, thread_id, require_write=True
     )
     session_key, session = _resolve_user_session(sessions, thread_id)
     if not isinstance(session, dict):
         return jsonify({"error": "Thread not found"}), 404
+    from ..session_access import worker_organization_scope
 
-    def _respond(record):
+    def _respond(record, current=session):
         return jsonify({
             **knowledge_signals_store.public_payload(record),
-            "title": display_title(session),
+            "title": display_title(current),
         }), 200
 
     chat_history = _session_chat_history(session)
@@ -17872,31 +17927,22 @@ def refresh_knowledge_signals(thread_id):
     if saved and not saved.get("fingerprint") and not want_title:
         # Saved before fingerprints existed: these signals were extracted
         # after the latest turn, so adopt them rather than paying to redo them.
-        saved = {**saved, "fingerprint": fingerprint}
-        _save_knowledge_record(user_id, sessions, session_key, session, saved)
-        return _respond(saved)
+        saved = {**saved, "fingerprint": fingerprint, "history_length": len(chat_history)}
+        current = _save_knowledge_record(knowledge_user, canonical, fingerprint, saved)
+        return _respond(knowledge_signals_store.saved_record(current), current)
 
-    # Build a compact conversation summary for the AI
-    user_msgs = [
-        str(m.get("content") or m.get("text") or "").strip()
-        for m in chat_history
-        if isinstance(m, dict) and str(m.get("role", "")).lower() == "user"
-    ]
-    assistant_msgs = [
-        str(m.get("content") or m.get("text") or "").strip()[:400]
-        for m in chat_history
-        if isinstance(m, dict) and str(m.get("role", "")).lower() == "assistant"
-    ]
-    convo_text = ""
-    for i, u in enumerate(user_msgs):
-        convo_text += f"User: {u}\n"
-        if i < len(assistant_msgs):
-            convo_text += f"Jaspen: {assistant_msgs[i]}\n"
-    convo_text = convo_text[:4000]  # keep prompt compact
-
-    # Active connectors (if any stored)
-    connector_snapshot = session.get("connector_context_snapshot") or {}
-    connected_sources = list(connector_snapshot.keys()) if isinstance(connector_snapshot, dict) else []
+    previous = (saved or {}).get("signals", [])
+    covered = (saved or {}).get("history_length")
+    if isinstance(covered, int):
+        if covered > len(chat_history) or knowledge_signals_store.conversation_fingerprint(chat_history[:covered]) != saved["fingerprint"]:
+            # Undo or regeneration can remove the evidence a signal depended on.
+            previous, covered = [], 0
+    else:
+        # Older records did not track where new evidence starts.
+        covered = 0
+    evidence = knowledge_signals_store.evidence_window(chat_history)
+    new_evidence = knowledge_signals_store.evidence_window(chat_history[covered:])
+    connected_sources = list((session.get("connector_context_snapshot") or {}).keys())
 
     title_field = (
         ',\n  "title": "2 to 7 word plain name for the decision this conversation is about"'
@@ -17910,10 +17956,13 @@ def refresh_knowledge_signals(thread_id):
     extraction_prompt = f"""You are analyzing a conversation between a user and an AI advisor named Jaspen.
 Extract what has been captured and what is still missing.
 
-CONVERSATION:
-{convo_text}
+SAVED SIGNALS (stable IDs and previously captured evidence):
+{json.dumps(previous, ensure_ascii=False)}
 
-CONNECTED DATA SOURCES: {', '.join(connected_sources) if connected_sources else 'none'}
+USER EVIDENCE (first context and latest available details):
+{json.dumps(evidence, ensure_ascii=False)}
+
+CONNECTED DATA SOURCES (names only, not verification): {', '.join(connected_sources) if connected_sources else 'none'}
 
 Return a JSON object with this exact structure:
 {{
@@ -17922,7 +17971,8 @@ Return a JSON object with this exact structure:
       "id": "unique_snake_case_id",
       "label": "Short human-readable label (3-6 words)",
       "captured": true,
-      "value_summary": "brief what was shared"
+      "value_summary": "brief what the user stated",
+      "evidence_quote": "exact words from the user evidence supporting the fact"
     }},
     {{
       "id": "unique_snake_case_id",
@@ -17934,26 +17984,28 @@ Return a JSON object with this exact structure:
 }}
 
 Rules:
-- 4 to 8 signals total, specific to THIS decision (not generic)
-- captured=true: the conversation already gives clear enough information to use it
-- captured=false: this matters for the decision but the information is not there yet
-- hints must be specific and valuable ("Share your monthly churn rate so I can model retention scenarios" not "Add more info"){title_rule}
+- Use 4 to 8 signals for a new decision. For an existing decision, return changes using the saved IDs and omit unchanged signals.
+- Only mark captured when the user stated a fact. Supply its exact evidence_quote. Hypotheticals and assumptions are not captured facts.
+- Correct a saved fact using its existing ID and the new evidence_quote. If the user retracts it without a replacement, give captured=false, retracted=true and the exact evidence_quote of the retraction.
+- If the decision itself changed, return a new set with decision_change_quote at the top level, quoting the user.
+- Use a specific, actionable hint for each gap and never ask for evidence already saved.{title_rule}
 - Return ONLY the JSON object, no markdown, no explanation"""
 
     try:
-        raw, _usage, _settlement = execute_customer_text_operation(
-            knowledge_user,
-            messages=[{"role": "user", "content": extraction_prompt}],
-            system_prompt='Extract grounded knowledge signals. Return JSON only.',
-            operation_type='knowledge_refresh',
-            prompt_family='knowledge_refresh',
-            model_type='pluto',
-            legacy_model='claude-haiku-4-5',
-            max_tokens=800,
-            temperature=0.1,
-            thread_id=thread_id,
-            customer_visible=False,
-        )
+        with worker_organization_scope(user_id, canonical.organization_id):
+            raw, _usage, _settlement = execute_customer_text_operation(
+                knowledge_user,
+                messages=[{"role": "user", "content": extraction_prompt}],
+                system_prompt='Extract grounded knowledge signals. Return JSON only.',
+                operation_type='knowledge_refresh',
+                prompt_family='knowledge_refresh',
+                model_type='pluto',
+                legacy_model='claude-haiku-4-5',
+                max_tokens=800,
+                temperature=0.1,
+                thread_id=thread_id,
+                customer_visible=False,
+            )
         raw = str(raw or '').strip()
         # Strip markdown code fences if present
         if raw.startswith("```"):
@@ -17968,24 +18020,48 @@ Rules:
         # Keep what was saved; nothing changes until an extraction succeeds.
         return _respond(saved)
 
-    record = saved
-    signals = knowledge_signals_store.normalize_signals(result.get("signals"))
-    if signals and not signals_current:
-        record = knowledge_signals_store.build_record(signals, fingerprint, _iso_now())
-    titled = apply_ai_title(session, result.get("title")) if want_title else False
-    if record is not saved or titled:
-        _save_knowledge_record(user_id, sessions, session_key, session, record)
-    return _respond(record)
+    record = None
+    if not signals_current:
+        signals = knowledge_signals_store.merge_signals(
+            previous, result, evidence=evidence, new_evidence=new_evidence,
+        )
+        if signals is not None:
+            record = knowledge_signals_store.build_record(
+                signals, fingerprint, _iso_now(), history_length=len(chat_history),
+            )
+    if record is None and not want_title:
+        return _respond(saved)
+    current = _save_knowledge_record(
+        knowledge_user, canonical, fingerprint, record, title=result.get("title") if want_title else None,
+    )
+    return _respond(knowledge_signals_store.saved_record(current), current)
 
 
-def _save_knowledge_record(user_id, sessions, session_key, session, record):
-    try:
-        if isinstance(record, dict):
-            session["knowledge_signals"] = record
-        sessions[session_key] = session
-        save_one_project(user_id, sessions, session_key)
-    except Exception:
-        current_app.logger.warning("knowledge/refresh could not persist", exc_info=True)
+def _save_knowledge_record(user, canonical, fingerprint, record, *, title=None):
+    from ..session_access import worker_organization_scope
+
+    with worker_organization_scope(user.id, canonical.organization_id):
+        project = _turn_project(user, canonical.session_id)
+        if project.row_id != canonical.id:
+            raise SessionNotFound()
+        sessions = project.sessions()
+        key, current = _resolve_user_session(sessions, canonical.session_id)
+        if knowledge_signals_store.conversation_fingerprint(_session_chat_history(current)) != fingerprint:
+            return current
+        saved = knowledge_signals_store.saved_record(current)
+        update = copy.deepcopy(current)
+        if record and (saved or {}).get("fingerprint") != fingerprint:
+            update["knowledge_signals"] = record
+        if title:
+            apply_ai_title(update, title)
+        if update != current:
+            try:
+                if save_project_session(user.id, key, update):
+                    return update
+            except SessionAccessError:
+                # Another turn or a rename won the concurrent project write.
+                return project.sessions().get(key)
+        return current
 
 
 @ai_agent_bp.route("/threads", methods=["GET"])
@@ -19101,12 +19177,18 @@ def approve_thread_rubric(thread_id):
         for index in range(len(chat_history) - 1, -1, -1):
             message = chat_history[index]
             artifact = message.get("artifact") if isinstance(message, dict) else None
-            if isinstance(artifact, dict) and artifact.get("type") == "rubric":
+            if (
+                isinstance(artifact, dict)
+                and artifact.get("type") == "rubric"
+                and (artifact.get("data") or {}).get("version") == version
+            ):
                 chat_history[index] = {**message, "artifact": card}
                 session["chat_history"] = chat_history
                 break
         session["timestamp"] = _iso_now()
-        if not save_project_session(user_id, session_key or thread_id, session):
+        if not save_project_session(
+            user_id, session_key or thread_id, {**session, "base_revision": session.get("revision")},
+        ):
             return "save_failed", rubric, kit, session
         return outcome, rubric, kit, session
 
@@ -19414,10 +19496,15 @@ def conversation_regenerate():
             if stream_requested:
                 state = _streamed_reply(lambda st: _stream_assistant_reply_events(
                     user_message, regen_history, readiness, model_selection, state=st, **regen), emit)
-                return ({"reply": str(state.get("reply") or "").strip()},
-                        state.get("usage") if isinstance(state.get("usage"), dict) else dict(_NO_USAGE))
-            reply, usage, _a, _m, _u = _generate_assistant_reply(
-                user_message, regen_history, readiness, model_selection, **regen)
+                reply = state.get("reply")
+                usage = state.get("usage")
+            else:
+                reply, usage, _a, _m, _u = _generate_assistant_reply(
+                    user_message, regen_history, readiness, model_selection, **regen)
+            reply = str(reply or "").strip()
+            usage = dict(usage or _NO_USAGE)
+            if not reply:
+                usage["generation_failed"] = True
             return {"reply": reply}, usage
 
         submission = _submit_modern_turn(
