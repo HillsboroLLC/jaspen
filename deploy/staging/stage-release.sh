@@ -9,10 +9,12 @@
 # commands it would run. Nothing leaves this machine unless --execute is given.
 #
 # Options:
-#   --local-suites-evidence <file>  required when the sha has no CI check runs
-#   --previous-sha <sha>            also bundle wheels for this commit's
-#                                   requirements (the commit staging runs now;
-#                                   defaults to origin/staging)
+#   --local-suites-evidence <file>  evidence written by scripts/release_tier.py run;
+#                                   needed unless GitHub CI is green for the sha
+#   --previous-sha <sha>            the commit staging runs now: the base of the
+#                                   release tier (without it, Tier 2) and a
+#                                   rollback target whose wheels are bundled
+#                                   (defaults to origin/staging for rollback only)
 #   --allow-migrations              pass --allow-migrations to the remote deploy
 #                                   (only after Lydia approves the migration)
 #   --artifacts-dir <dir>           where artifacts are written (outside the repo)
@@ -37,7 +39,7 @@ fail() {
 }
 
 usage() {
-  sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'
   exit 2
 }
 
@@ -162,25 +164,104 @@ evaluate_ci_check_runs() {
   echo "SUMMARY ${total} GitHub Actions CI run(s); required jobs ${REQUIRED_CI_JOBS[*]} all success"
 }
 
+# Reads "status conclusion name" lines on stdin and prints one word: "failed"
+# when any non-advisory job completed without success, "pending" when no job
+# failed but some are still queued or running, otherwise "settled".
+ci_run_state() {
+  local status conclusion name job advisory state="settled"
+  while read -r status conclusion name; do
+    [[ -n "${status}" ]] || continue
+    advisory=0
+    for job in "${ADVISORY_CI_JOBS[@]}"; do
+      [[ "${name}" == "${job}" ]] && advisory=1
+    done
+    if [[ "${status}" == "completed" ]]; then
+      if [[ "${conclusion}" != "success" ]] && (( advisory == 0 )); then
+        echo "failed"
+        return 0
+      fi
+    elif (( advisory == 0 )); then
+      state="pending"
+    fi
+  done
+  echo "${state}"
+}
+
+# G0 risk tier: scripts/release_tier.py classifies the change from the commit
+# staging runs now (--previous-sha) to the release. Without that base the risk
+# cannot be determined, so the release is Tier 2.
+release_tier() {
+  local base="$1" output
+  [[ -n "${base}" && "${base}" != "${SHA}" ]] || { echo "2 no --previous-sha to compare against"; return 0; }
+  output="$(python3 "${REPO_ROOT}/scripts/release_tier.py" classify "${base}" "${SHA}" 2>/dev/null)" \
+    || { echo "2 tier classification failed"; return 0; }
+  printf '%s %s\n' "$(printf '%s\n' "${output}" | sed -n 's/^tier //p')" \
+    "$(printf '%s\n' "${output}" | sed -n 's/^reason //p' | tr '\n' ';')"
+}
+
+# Value of "key value" in the evidence file ("" when absent).
+evidence_value() {
+  sed -n "s/^$1 //p" "${EVIDENCE_FILE}" | head -n 1
+}
+
+# The checks scripts/release_tier.py run records for the tier. Prints why the
+# evidence is not enough on stderr and returns 1.
+evidence_meets_tier() {
+  local tier="$1" key value
+  [[ -n "${EVIDENCE_FILE}" && -f "${EVIDENCE_FILE}" && -s "${EVIDENCE_FILE}" ]] \
+    || { echo "  no evidence file (scripts/release_tier.py run ... --evidence-out <file>)" >&2; return 1; }
+  [[ "$(evidence_value release_sha)" == "${SHA}" ]] || { echo "  evidence is for another commit" >&2; return 1; }
+  [[ "$(evidence_value tier)" =~ ^[12]$ ]] && (( $(evidence_value tier) >= tier )) \
+    || { echo "  evidence was recorded for a lower tier than Tier ${tier}" >&2; return 1; }
+  if grep -qE '^[a-z_]+ failed$' "${EVIDENCE_FILE}"; then
+    echo "  evidence records a failed check" >&2
+    return 1
+  fi
+  if (( tier == 2 )); then
+    for key in full_backend_sqlite full_backend_postgres frontend secret_scan; do
+      [[ "$(evidence_value "${key}")" == "passed" ]] || { echo "  Tier 2 needs ${key} passed" >&2; return 1; }
+    done
+  else
+    for key in focused_backend journey frontend; do
+      value="$(evidence_value "${key}")"
+      [[ "${value}" == "passed" || "${value}" == "not_applicable" ]] \
+        || { echo "  Tier 1 needs ${key} passed or not_applicable" >&2; return 1; }
+    done
+    [[ "$(evidence_value secret_scan)" == "passed" ]] || { echo "  Tier 1 needs secret_scan passed" >&2; return 1; }
+  fi
+}
+
+TIER_RESULT="$(release_tier "${PREVIOUS_SHA}")"
+TIER="${TIER_RESULT%% *}"
+TIER_REASONS="${TIER_RESULT#* }"
+[[ "${TIER}" =~ ^[12]$ ]] || { TIER=2; TIER_REASONS="tier classification failed"; }
+echo "INFO G0 release tier ${TIER}: ${TIER_REASONS}"
+
 CI_SUMMARY=""
 CI_ADVISORY="none"
 check_runs="$(cd "${REPO_ROOT}" && gh api --paginate "repos/{owner}/{repo}/commits/${SHA}/check-runs" \
   --jq '.check_runs[] | select(.app.slug == "github-actions") | "\(.status) \(.conclusion) \(.name)"')" \
   || fail "gh api check-runs (read-only) failed"
-if [[ -z "${check_runs}" ]]; then
-  [[ -n "${EVIDENCE_FILE}" ]] || fail "no GitHub Actions CI check runs for ${SHA}; pass --local-suites-evidence <file> from the full local suites"
-  [[ -f "${EVIDENCE_FILE}" && -s "${EVIDENCE_FILE}" ]] || fail "local suites evidence file is missing or empty"
-  CI_SUMMARY="no GitHub Actions CI check runs; local suites evidence recorded"
-else
-  ci_result="$(printf '%s\n' "${check_runs}" | evaluate_ci_check_runs)" || fail "required CI jobs are not all successful"
+CI_STATE="none"
+[[ -z "${check_runs}" ]] || CI_STATE="$(printf '%s\n' "${check_runs}" | ci_run_state)"
+if [[ "${CI_STATE}" == "failed" ]]; then
+  printf '%s\n' "${check_runs}" | evaluate_ci_check_runs >/dev/null || true
+  fail "a required CI job failed for ${SHA}; classify the failure before deploying"
+fi
+if [[ "${CI_STATE}" == "settled" ]] && ci_result="$(printf '%s\n' "${check_runs}" | evaluate_ci_check_runs)"; then
   CI_SUMMARY="$(printf '%s\n' "${ci_result}" | sed -n 's/^SUMMARY //p')"
   ci_warnings="$(printf '%s\n' "${ci_result}" | sed -n 's/^WARNING //p')"
   if [[ -n "${ci_warnings}" ]]; then
     printf '%s\n' "${ci_warnings}" | sed 's/^/WARNING G0 /'
     CI_ADVISORY="$(printf '%s' "${ci_warnings}" | tr '\n' ';')"
   fi
+elif evidence_meets_tier "${TIER}"; then
+  CI_SUMMARY="Tier ${TIER} local evidence recorded; GitHub Actions CI ${CI_STATE}"
+  [[ "${CI_STATE}" == "none" ]] || echo "WARNING G0 CI is ${CI_STATE}; full regression must be checked after the deploy"
+else
+  fail "Tier ${TIER} needs green GitHub Actions CI or Tier ${TIER} evidence from scripts/release_tier.py run (CI ${CI_STATE})"
 fi
-echo "PASS G0 ${CI_SUMMARY}"
+echo "PASS G0 Tier ${TIER}: ${CI_SUMMARY}"
 
 # G3: build artifacts outside the repository.
 mkdir -p "${ARTIFACTS_DIR}"
@@ -264,6 +345,8 @@ fi
   echo "release_sha ${SHA}"
   echo "created_utc $(date -u +%Y-%m-%dT%H:%M:%SZ)"
   echo "release_ref_gate ${REF_GATE}"
+  echo "release_tier ${TIER}"
+  echo "release_tier_reasons ${TIER_REASONS}"
   echo "ci ${CI_SUMMARY}"
   echo "ci_advisory ${CI_ADVISORY}"
   echo "local_suites_evidence ${EVIDENCE_LINE}"
