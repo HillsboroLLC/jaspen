@@ -1223,6 +1223,7 @@ function toUiMessages(history = []) {
         role,
         text,
         artifact: artifact && typeof artifact.type === 'string' ? artifact : null,
+        beforeReply: Boolean(msg?.before_reply),
         historyIndex,
         timestamp: msg?.timestamp || msg?.created_at || null,
         feedbackValue: String(msg?.feedback?.value || '').trim().toLowerCase() || null,
@@ -7708,7 +7709,7 @@ useEffect(() => {
   // A stream reports its final payload twice (the done event, then the
   // resolved stream), so each payload's artifacts are applied once.
   const appliedArtifactPayloadsRef = useRef(new WeakSet());
-  const appendArtifactMessagesFromPayload = useCallback((payload) => {
+  const appendArtifactMessagesFromPayload = useCallback((payload, replyId) => {
     if (payload && typeof payload === 'object') {
       if (appliedArtifactPayloadsRef.current.has(payload)) return;
       appliedArtifactPayloadsRef.current.add(payload);
@@ -7731,7 +7732,10 @@ useEffect(() => {
           return !artifactId && !existingId
             && JSON.stringify(existing?.artifact?.data ?? null) === JSON.stringify(entry?.artifact?.data ?? null);
         });
-        if (!duplicate) next.push(entry);
+        if (duplicate) return;
+        const replyIndex = entry.beforeReply && replyId ? next.findIndex((message) => message.id === replyId) : -1;
+        if (replyIndex >= 0) next.splice(replyIndex, 0, entry);
+        else next.push(entry);
       });
       return next;
     });
@@ -7813,22 +7817,22 @@ useEffect(() => {
         onDone: (payload) => {
           finalPayload = payload;
           setStreamToolStatus('');
+          appendArtifactMessagesFromPayload(payload, placeholderId);
           finalizeStreamingAssistant(placeholderId, payload?.reply || payload?.message || '', {
             withheld: payload?.reply === '' && Array.isArray(payload?.artifact_messages) && payload.artifact_messages.length > 0,
             historyIndex: Number.isInteger(payload?.assistant_message_index) ? payload.assistant_message_index : null,
             hasMutations: Array.isArray(payload?.mutations) && payload.mutations.length > 0,
             canUndo: Boolean(payload?.undo_available),
           });
-          appendArtifactMessagesFromPayload(payload);
         },
       });
+      appendArtifactMessagesFromPayload(finalPayload, placeholderId);
       finalizeStreamingAssistant(placeholderId, finalPayload?.reply || finalPayload?.message || '', {
             withheld: finalPayload?.reply === '' && Array.isArray(finalPayload?.artifact_messages) && finalPayload.artifact_messages.length > 0,
         historyIndex: Number.isInteger(finalPayload?.assistant_message_index) ? finalPayload.assistant_message_index : null,
         hasMutations: Array.isArray(finalPayload?.mutations) && finalPayload.mutations.length > 0,
         canUndo: Boolean(finalPayload?.undo_available),
       });
-      appendArtifactMessagesFromPayload(finalPayload);
       setStreamToolStatus('');
       return finalPayload;
     } catch (streamErr) {
@@ -7894,22 +7898,22 @@ useEffect(() => {
         onDone: (payload) => {
           finalPayload = payload;
           setStreamToolStatus('');
+          appendArtifactMessagesFromPayload(payload, placeholderId);
           finalizeStreamingAssistant(placeholderId, payload?.reply || payload?.message || '', {
             withheld: payload?.reply === '' && Array.isArray(payload?.artifact_messages) && payload.artifact_messages.length > 0,
             historyIndex: Number.isInteger(payload?.assistant_message_index) ? payload.assistant_message_index : null,
             hasMutations: Array.isArray(payload?.mutations) && payload.mutations.length > 0,
             canUndo: Boolean(payload?.undo_available),
           });
-          appendArtifactMessagesFromPayload(payload);
         },
       });
+      appendArtifactMessagesFromPayload(finalPayload, placeholderId);
       finalizeStreamingAssistant(placeholderId, finalPayload?.reply || finalPayload?.message || '', {
             withheld: finalPayload?.reply === '' && Array.isArray(finalPayload?.artifact_messages) && finalPayload.artifact_messages.length > 0,
         historyIndex: Number.isInteger(finalPayload?.assistant_message_index) ? finalPayload.assistant_message_index : null,
         hasMutations: Array.isArray(finalPayload?.mutations) && finalPayload.mutations.length > 0,
         canUndo: Boolean(finalPayload?.undo_available),
       });
-      appendArtifactMessagesFromPayload(finalPayload);
       setStreamToolStatus('');
       return finalPayload;
     } catch (streamErr) {

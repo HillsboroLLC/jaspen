@@ -233,8 +233,10 @@ def _install(monkeypatch, rounds):
     return model
 
 
-def test_showing_the_saved_rubric_is_one_provider_call(client, app, db, team, monkeypatch):
-    thread_id = _seed(team)
+@pytest.mark.parametrize("already_presented", [False, True])
+def test_showing_the_saved_rubric_is_one_provider_call(client, app, db, team, monkeypatch, already_presented):
+    rubric = RUBRIC if already_presented else {k: v for k, v in RUBRIC.items() if k != "presented_at"}
+    thread_id = _seed(team, rubric=rubric, card=already_presented)
     model = _install(monkeypatch, [[("show_scoring_rubric", {})]])
 
     response = client.post(CONTINUE_URL, headers=_headers(app, team["owner"]),
@@ -245,51 +247,59 @@ def test_showing_the_saved_rubric_is_one_provider_call(client, app, db, team, mo
     assert model.reply_calls == 1
     assert payload["reply"] == "Here is the rubric we are using."
     assert [item["tool"] for item in payload["actions"]] == ["show_scoring_rubric"]
-    history = _stored(thread_id).payload["chat_history"]
-    assert history[-1]["artifact"]["type"] == "rubric"  # the saved rubric, reused as the card
+    stored = _stored(thread_id).payload
+    assert stored["scoring_rubric"]["presented_at"]
+    card_index = payload["assistant_message_index"] + (1 if already_presented else -1)
+    assert stored["chat_history"][card_index]["artifact"]["data"]["version"] == _version(thread_id)
 
 
-def test_approval_prompt_without_a_card_does_not_allow_approval(client, app, db, team, monkeypatch):
+@pytest.mark.parametrize("stream", [False, True], ids=["json", "stream"])
+def test_reply_presents_a_saved_unshown_rubric_before_requesting_approval(client, app, db, team, monkeypatch, stream):
     from app.routes import ai_agent
 
-    # Recreate the reported symptom with a synthetic reply, without assuming
-    # the original turn omitted its tool call.
+    # Recreate the reported symptom without assuming why the original card was absent.
     thread_id = _seed(team, rubric={k: v for k, v in RUBRIC.items() if k != "presented_at"}, card=False)
     headers = _headers(app, team["owner"])
     version = _version(thread_id)
     model = tools._install_scripted_model(monkeypatch, [])
     approval_prompt = "Please approve the proposed rubric."
-    received_system_prompts = []
 
     def reply_without_card(client, *, model_name, **kwargs):
-        system = str(kwargs.get("system") or "")
-        if "decision recorder" in system:
+        if "decision recorder" in str(kwargs.get("system") or ""):
             return model.create(client, model_name=model_name, **kwargs)
-        received_system_prompts.append(system)
         return tools._response([tools._text_block(approval_prompt)]), model_name
 
+    def stream_without_card(*args, state, **kwargs):
+        yield {"type": "delta", "text": approval_prompt}
+        state["reply"] = approval_prompt
+
     monkeypatch.setattr(ai_agent, "_anthropic_message_create", reply_without_card)
-    first = client.post(CONTINUE_URL, headers=headers, json={
+    monkeypatch.setattr(ai_agent, "_stream_assistant_reply_events", stream_without_card)
+    first = client.post(f"{CONTINUE_URL}?stream=1" if stream else CONTINUE_URL, headers=headers, json={
         "thread_id": thread_id, "message": "Can we move ahead?",
     })
-    assert first.status_code == 200, first.get_json()
-    assert any('"shown_to_user":false' in prompt for prompt in received_system_prompts)
-    assert first.get_json()["reply"] == approval_prompt
-    assert not first.get_json().get("artifact_messages")
-    assert not _stored(thread_id).payload["scoring_rubric"].get("presented_at")
+    assert first.status_code == 200, first.get_data(as_text=True)
+    if stream:
+        events = [json.loads(line[6:]) for line in first.get_data(as_text=True).splitlines()
+                  if line.startswith("data: ")]
+        assert [event["type"] for event in events] == ["done"]
+        payload = events[0]
+    else:
+        payload = first.get_json()
+    assert payload["reply"] == approval_prompt
+    [entry] = payload["artifact_messages"]
+    assert entry["before_reply"] is True
+    assert entry["artifact"]["data"]["version"] == version
+    assert entry["artifact"]["data"]["status"] == "proposed"
+    history = _stored(thread_id).payload["chat_history"]
+    reply_index = payload["assistant_message_index"]
+    assert history[reply_index - 1]["artifact"] == entry["artifact"]
+    assert history[reply_index]["content"] == approval_prompt
 
-    tools._install_scripted_model(monkeypatch, [
-        ("approve_presented_rubric", {"user_request_quote": "I approve", "version": version}),
-    ])
-    attempt = client.post(CONTINUE_URL, headers=headers, json={
-        "thread_id": thread_id, "message": "I approve.",
-    })
-    assert attempt.status_code == 200, attempt.get_json()
-    assert tools._tool_results_by_name(attempt.get_json())["approve_presented_rubric"]["code"] == (
-        "presented_rubric_required"
-    )
+    approved = client.post(_approve_url(thread_id), headers=headers, json={"version": version})
+    assert approved.status_code == 200, approved.get_json()
     session = _stored(thread_id).payload
-    assert session["scoring_rubric"]["approval_status"] == "proposed"
+    assert session["scoring_rubric"]["approval_status"] == "approved"
     assert not session.get("scorecard_queue")
 
 

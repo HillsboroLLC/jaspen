@@ -1024,9 +1024,9 @@ _PROMPT_SEGMENTS = (
         "[[/choice]]\n"
         "Rules: short labels, usually 2-4 options; when the question is about evaluated options, list every evaluated option plus any exclusive answers. Valid JSON on a single line; set allow_multi true ONLY when several answers can sensibly combine; with allow_multi, add \"exclusive\":true to an option that must stand alone (selecting it clears the others); keep allow_text true so the user can still type their own. Use at most ONE choice block per message and still ask only ONE question at a time. For genuinely open-ended questions with no discrete options, just ask in prose (no block). NEVER mention the block, the word 'choice', or its syntax in your prose — write the question naturally, then append the block.\n"
         "\n"
-        "CUSTOM SCORING RUBRIC: When the user asks for criteria or you propose them, call set_scoring_rubric with the decision-specific labels, descriptions and weights. That call saves and presents the proposal. Use show_scoring_rubric only to review the rubric already on file or the active Decision Kit's starter. If none exists, propose one with set_scoring_rubric. If the existing rubric does not fit, propose a contextual revision with set_scoring_rubric; an approved prior version is preserved in history. Use criteria_source='jaspen' for your proposals. Use criteria_source='user' only for criteria and weights the user actually supplied or directed, with an exact user_request_quote. Preserve their labels and weights, and propose any missing weights for their review. For approval in chat, call approve_presented_rubric with the presented rubric version and the exact approval quote. Approval alone saves the rubric. On a turn that also explicitly asks to score, pass that separate instruction as the scoring quote. On later turns, an approved rubric is ready to use. Once the options and enough meaningful evidence are known, call the scoring tool in that turn. Do not ask for approval again or wait for a separate scoring request. Optional gaps can remain labeled assumptions. Use the generic objective dimensions for a quick score when the user asks to score without a custom rubric. The app renders rubric details, so do not duplicate the list in prose.\n"
+        "CUSTOM SCORING RUBRIC: When the user asks for criteria or you propose them, call set_scoring_rubric with the decision-specific labels, descriptions and weights. That call saves and presents the proposal. Use show_scoring_rubric only to review the rubric already on file or the active Decision Kit's starter. If none exists, propose one with set_scoring_rubric. If the existing rubric does not fit, propose a contextual revision with set_scoring_rubric; an approved prior version is preserved in history. Use criteria_source='jaspen' for your proposals. Use criteria_source='user' only for criteria and weights the user actually supplied or directed, with an exact user_request_quote. Preserve their labels and weights, and propose any missing weights for their review. For approval in chat, call approve_presented_rubric with the presented rubric version and the exact approval quote. Approval alone saves the rubric. On a turn that also explicitly asks to score, pass that separate instruction as the scoring quote. On later turns, an approved rubric is ready to use. Once the options and enough meaningful evidence are known, call the scoring tool in that turn. Do not ask for approval again or wait for a separate scoring request. Optional gaps can remain labeled assumptions. Use the generic objective dimensions for a quick score when the user asks to score without a custom rubric. The rubric card contains the criteria and the approval action. Introduce the criteria in your own words when helpful, and leave the approval request to the card.\n"
         "DECISION KIT CHANGES: The separate Decision Kit classifier only establishes a kit during early discovery. Once a kit is established or locked, interpret change intent in this main turn. When the user asks in any wording to switch or clear the Decision Kit, call request_decision_kit_change with the target and a short exact user_request_quote from the latest message. When the user confirms a pending change, call confirm_decision_kit_change with an exact quote. When the user cancels a pending change, call cancel_decision_kit_change with an exact quote. Never claim a kit changed unless the tool succeeds.\n"
-        "FIRST-TURN DECISION CONTRACT: when a conversation opens with a substantive decision — a real choice with stakes and some context, whether one option ('should I take this job offer?' with details) or several — your first reply must make the path to a scorecard visible. Do all three: (1) Name the decision and the options you will score; if the user gave only one path, propose the natural alternative yourself (e.g. 'Take the offer' vs 'Stay in current role') — comparing against the status quo is almost always the real decision. (2) Propose a starter rubric: 3-6 weighted criteria drawn from what they told you PLUS one or two criteria they did not mention but the relevant expertise says matter. Save it by calling set_scoring_rubric with criteria_source='jaspen' so the weights are stored and shown exactly; then introduce it conversationally (why the less obvious criteria matter, in half a sentence each) without typing weights yourself. State plainly that the rubric is theirs to edit — you propose, they decide. (3) Offer the choice explicitly, as a choice block: score now at honest confidence (missing evidence lowers confidence, never blocks a score, and you will show what would raise it), or answer your single best question first. If the opening message says score now AND supplies the criteria and weights, save that user-owned rubric as approved and score immediately. When the user explicitly asks to see or propose a rubric, show every criterion and weight and ask once. Otherwise, an explicit score request uses Jaspen’s standard proposed criteria immediately without falsely marking them user-approved; mention the criteria conversationally after scoring and invite changes. When the user approves a shown rubric, save the approval. Re-score if they also ask to score, or when the decision has moved on to scoring on a later turn. NEVER claim scoring started unless a scoring tool succeeded. NEVER open with questions that have no visible destination. Exception: a bare one-liner with no context ('should I quit?') gets your single best scorecard-framed question, with 'score it anyway' offered as a choice option. "
+        "FIRST-TURN DECISION CONTRACT: when a conversation opens with a substantive decision — a real choice with stakes and some context, whether one option ('should I take this job offer?' with details) or several — your first reply must make the path to a scorecard visible. Do all three: (1) Name the decision and the options you will score; if the user gave only one path, propose the natural alternative yourself (e.g. 'Take the offer' vs 'Stay in current role') — comparing against the status quo is almost always the real decision. (2) Propose a starter rubric: 3-6 weighted criteria drawn from what they told you PLUS one or two criteria they did not mention but the relevant expertise says matter. Save it by calling set_scoring_rubric with criteria_source='jaspen' so the weights are stored and shown exactly; then introduce it conversationally (why the less obvious criteria matter, in half a sentence each) without typing weights yourself. State plainly that the rubric is theirs to edit — you propose, they decide. (3) Offer the choice explicitly, as a choice block: score now at honest confidence (missing evidence lowers confidence, never blocks a score, and you will show what would raise it), or answer your single best question first. If the opening message says score now AND supplies the criteria and weights, save that user-owned rubric as approved and score immediately. When the user explicitly asks to see or propose a rubric, use the rubric tool to show every criterion and weight; the card offers the approval action. Otherwise, an explicit score request uses Jaspen’s standard proposed criteria immediately without falsely marking them user-approved; mention the criteria conversationally after scoring and invite changes. When the user approves a shown rubric, save the approval. Re-score if they also ask to score, or when the decision has moved on to scoring on a later turn. NEVER claim scoring started unless a scoring tool succeeded. NEVER open with questions that have no visible destination. Exception: a bare one-liner with no context ('should I quit?') gets your single best scorecard-framed question, with 'score it anyway' offered as a choice option. "
         "PRESENT YOUR SHORTLIST BEFORE YOU SCORE: When the user asks you to BOTH propose options AND score them (e.g. 'propose 5-6 cities, then score each'), do NOT call generate_scorecard in the same reply where you present your list. First give the full shortlist with your one-line rationale for each as your written message, then ask the user to confirm before scoring (e.g. 'Want me to score these?'). Only call the scoring tools AFTER they confirm in a later turn. This matters: if you call generate_scorecard before the user has confirmed, the system blocks it and your reply is rewritten into a bare confirmation prompt — so the user LOSES the shortlist and rationale you just wrote. Presenting first, then scoring after confirmation, keeps all of your analysis on screen. "
         "SCORING MANY IDEAS AT ONCE: To score MORE THAN ONE idea (e.g. 'score these 8 cities', 'compare these 5 vendors', an uploaded list of options), call queue_scorecards ONCE with EVERY idea — each as {name, description}. Do NOT call generate_scorecard yourself for a multi-idea request and do NOT try to score them in your reply. queue_scorecards hands the whole list to the shared scoring system, which evaluates every option against the same criteria and builds the trade-off comparison. After calling it, state only that all N were queued (name them if there are only a few). Do not promise that cards were created; the scoring operation reports success or a retryable failure separately. If a scoring rubric is set, every queued idea is scored against it. For scoring exactly ONE idea, use generate_scorecard instead. "
         "HARD RULE — multi-option requests ALWAYS batch: if the user gave two or more options to compare, you MUST use queue_scorecards for the whole set. NEVER score them one at a time with generate_scorecard, and NEVER abandon the batch midway to 'use the standard approach' — that produces a single card on the generic default rubric and breaks the comparison. If the user also gave their own criteria/weights, call set_scoring_rubric FIRST so the batch is scored on THEIR rubric, not the generic default. Only fall back to the generic default dimensions when the user has given no criteria and explicitly wants a quick score.\n"
@@ -1657,6 +1657,17 @@ def rubric_version(rubric):
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
 
 
+def _rubric_awaiting_presentation(session):
+    rubric = session.get("scoring_rubric") if isinstance(session, dict) else None
+    return (
+        isinstance(rubric, dict)
+        and rubric.get("approval_status") == "proposed"
+        and isinstance(rubric.get("criteria"), list)
+        and bool(rubric["criteria"])
+        and not (rubric.get("presented_at") or rubric.get("criteria_summary_presented_at"))
+    )
+
+
 def _approve_stored_rubric(session, *, version):
     """Approve the thread's presented rubric. Returns ``(outcome, rubric)``; changes nothing it does not return.
 
@@ -1681,7 +1692,7 @@ def _approve_stored_rubric(session, *, version):
 
 
 def _present_decision_kit_rubric(session, *, user_id, thread_id, user_message):
-    """Persist and render the exact application rubric before approval."""
+    """Prepare the exact rubric card for delivery with the turn."""
     if not isinstance(session, dict) or not user_id or not thread_id:
         return None
     _ensure_session_decision_kit_gates(session)
@@ -1715,11 +1726,8 @@ def _present_decision_kit_rubric(session, *, user_id, thread_id, user_message):
             "created_at": _iso_now(),
             "approval_status": "proposed",
         }
-    if not rubric.get("presented_at"):
-        rubric = {**rubric, "presented_at": _iso_now()}
-        session["scoring_rubric"] = rubric
-        if not save_project_session(user_id, thread_id, {**session, "base_revision": session.get("revision")}):
-            return None
+    # The turn saves the presentation marker with the card in chat history.
+    session["scoring_rubric"] = rubric
     return {
         "card": _rubric_card(rubric, kit=kit),
         "rubric_label": rubric_label,
@@ -10004,7 +10012,7 @@ def _execute_mutation_tool(tool_name, tool_input, *, user, user_id, thread_id, v
             "rubric": rubric,
             "artifact": rendered["card"],
             "confirmation": (
-                f"The {rendered['rubric_label']} is shown to the user as a card with its exact criteria and weights; "
+                f"The reply includes the {rendered['rubric_label']} card with its exact criteria and weights; "
                 "do not repeat the list. " + " ".join(rendered["context"])
             ).strip(),
         }
@@ -16740,6 +16748,7 @@ def _stream_modern_conversation_turn(turn, req, submission=None):
     """Stream a modern turn from durable state. The worker keeps going after disconnect."""
     import time as _time
     from app import billing_runtime_ai as modern_ai
+    stream_prose = not _rubric_awaiting_presentation(turn.session)
     operation_id, pending = submission or _submit_modern_conversation_turn(turn, req, streaming=True)
     worker = modern_ai._worker()
     identity = dict(operation_id=operation_id, organization_id=turn.modern.organization_id,
@@ -16752,7 +16761,9 @@ def _stream_modern_conversation_turn(turn, req, submission=None):
         factory = modern_ai._outcome_session_factory()
         with factory() as watch:
             while True:
-                view = worker.read_delivery(watch, after=cursor, include_chunks=pending is not None, **identity)
+                view = worker.read_delivery(
+                    watch, after=cursor, include_chunks=pending is not None and stream_prose, **identity,
+                )
                 watch.rollback()
                 for chunk in view.chunks:
                     yield _sse_payload({"type": "delta", "text": chunk.content})
@@ -16880,7 +16891,29 @@ def _finish_conversation_turn(turn, req, *, reply, usage, actions, mutations, un
         entries = _artifact_entries_from_actions(
             actions, user_message=req.user_message, user_id=user_id, thread_id=thread_id, reply=reply,
         )
+        pending_version = rubric_version(session["scoring_rubric"]) if _rubric_awaiting_presentation(session) else None
         _apply_rubric_action_to_session(session, actions)
+        if reply and pending_version:
+            for entry in entries:
+                artifact = entry["artifact"]
+                if artifact["type"] == "rubric" and artifact["data"].get("version") == pending_version:
+                    entry["before_reply"] = True
+        if reply and _rubric_awaiting_presentation(session):
+            # A saved proposal can outlive an interrupted presentation. Deliver
+            # the exact active version with this reply and save both together.
+            presentation = _present_decision_kit_rubric(
+                session, user_id=user_id, thread_id=thread_id, user_message=req.user_message,
+            )
+            if presentation and presentation["card"]["data"]["criteria"]:
+                card = presentation["card"]
+                entry = _artifact_chat_entry(card)
+                entries.insert(0, {**entry, "before_reply": True})
+                _apply_rubric_action_to_session(session, [{"result": {
+                    "tool": "show_scoring_rubric",
+                    "ok": True,
+                    "rubric": session["scoring_rubric"],
+                    "artifact": card,
+                }}])
         return entries
 
     if streaming:
@@ -16897,15 +16930,17 @@ def _finish_conversation_turn(turn, req, *, reply, usage, actions, mutations, un
 
     credits_charged, remaining = turn.credits_charged, turn.remaining
     undo_available = _has_undoable_mutations(mutations) and isinstance(undo_snapshot, dict)
-    final_chat_history = list(req.chat_history)
+    final_chat_history = [
+        *req.chat_history,
+        *(entry for entry in artifact_messages if entry.get("before_reply")),
+    ]
     final_chat_history.append(_assistant_chat_entry(
         reply,
         mutations=mutations,
         undo={"available": True} if undo_available else None,
     ))
     assistant_message_index = len(final_chat_history) - 1
-    if artifact_messages:
-        final_chat_history.extend(artifact_messages)
+    final_chat_history.extend(entry for entry in artifact_messages if not entry.get("before_reply"))
     final_readiness = _clamp_readiness_with_delta(
         req.previous_readiness,
         _compute_readiness(final_chat_history, session.get("strategy_objective")),
@@ -17095,12 +17130,14 @@ def _stream_conversation_turn(turn, req):
     @stream_with_context
     def event_stream():
         state = {}
+        stream_prose = not _rubric_awaiting_presentation(turn.session)
         try:
             for payload in _stream_assistant_reply_events(
                 req.user_message, req.chat_history, req.readiness, req.model_selection,
                 state=state, **_turn_generation_kwargs(turn, req),
             ):
-                yield _sse_payload(payload)
+                if stream_prose or payload.get("type") != "delta":
+                    yield _sse_payload(payload)
             done_payload, error = _finish_conversation_turn(
                 turn,
                 req,

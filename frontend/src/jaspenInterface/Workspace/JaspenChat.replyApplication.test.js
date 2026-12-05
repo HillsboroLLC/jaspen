@@ -72,3 +72,29 @@ test('a queued journey reports each option while it is pending and while its sav
   expect(showToast).toHaveBeenCalledWith('1 option scored. 1 still needs Retry.', 'warning');
   expect(scoreDrainingRef.current).toBe(false);
 });
+
+test('a recovered rubric appears before the asking reply, once on stream completion', () => {
+  const start = chat.indexOf('const appendArtifactMessagesFromPayload =');
+  const end = chat.indexOf('\n  const setStreamingAssistantError', start);
+  const reply = { id: 'reply', text: 'Please approve the proposed rubric.' };
+  let messages = [reply];
+  const rubric = {
+    type: 'rubric',
+    data: { version: 'rubric-version', status: 'proposed', criteria: [{ label: 'Cost' }] },
+  };
+  const payload = { artifact_messages: [{ artifact: rubric, before_reply: true }] };
+  const append = new Function(
+    'useCallback', 'appliedArtifactPayloadsRef', 'toUiMessages', 'setMessages',
+    `${chat.slice(start, end)}\nreturn appendArtifactMessagesFromPayload;`,
+  )(
+    (callback) => callback,
+    { current: new WeakSet() },
+    (entries) => entries.map((entry) => ({ artifact: entry.artifact, beforeReply: entry.before_reply })),
+    (update) => { messages = update(messages); },
+  );
+
+  append(payload, reply.id);
+  append(payload, reply.id);
+
+  expect(messages).toEqual([{ artifact: rubric, beforeReply: true }, reply]);
+});
