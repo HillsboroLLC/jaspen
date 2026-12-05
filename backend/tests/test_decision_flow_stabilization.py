@@ -1577,7 +1577,7 @@ def test_proposed_rubric_is_visible_with_weights_before_approval(app, db, test_u
     assert session['scoring_rubric']['presented_at']
 
 
-def test_decision_kit_starter_rubric_is_persisted_and_rendered_by_tool(app, db, test_user):
+def test_decision_kit_starter_tool_prepares_a_card_without_recording_delivery(app, db, test_user):
     _, agent = modules()
     from app.routes.sessions import load_user_sessions, save_user_sessions
     tid = 'kit-rubric-before-provider'
@@ -1597,11 +1597,12 @@ def test_decision_kit_starter_rubric_is_persisted_and_rendered_by_tool(app, db, 
     reply = rubric_card_text(result)
     assert 'Win probability & competitive position: weight 20%' in reply
     assert 'Contract & commercial risk: weight 10%' in reply
-    durable = load_user_sessions(test_user.id)[tid]['scoring_rubric']
-    assert durable['approval_status'] == 'proposed'
-    assert durable['presented_at']
-    assert len(durable['criteria']) == 9
-    assert {item['key'] for item in durable['criteria'] if item.get('gate')} == {
+    assert 'scoring_rubric' not in load_user_sessions(test_user.id)[tid]
+    rubric = result['rubric']
+    assert rubric['approval_status'] == 'proposed'
+    assert 'presented_at' not in rubric
+    assert len(rubric['criteria']) == 9
+    assert {item['key'] for item in rubric['criteria'] if item.get('gate')} == {
         'submission_deadline', 'capacity_available', 'surety_confirmation',
     }
     assert 'Surety / bond confirmation: required gate' in reply
@@ -1663,6 +1664,9 @@ def test_suggested_rfp_kit_requires_selection_then_first_approval_allows_scoring
     reply = rubric_card_text(shown)
     assert 'Win probability & competitive position: weight 20%' in reply
     assert 'Surety / bond confirmation: required gate' in reply
+    assert 'presented_at' not in load_user_sessions(test_user.id)[tid]['scoring_rubric']
+    agent._apply_rubric_action_to_session(session, [{'result': shown}])
+    assert save_user_sessions(test_user.id, sessions)
     displayed = load_user_sessions(test_user.id)[tid]['scoring_rubric']
     assert displayed['presented_at']
     assert displayed['created_at'] == proposed['created_at']
@@ -1990,10 +1994,11 @@ def test_inferred_rfp_show_tool_renders_all_starter_criteria(app, db, test_user)
         'Integration & compliance: weight 10%', 'Commercial terms: weight 10%',
     ]
     assert all(line in reply for line in expected)
-    durable = load_user_sessions(test_user.id)[tid]['scoring_rubric']
-    assert durable['approval_status'] == 'proposed'
-    assert len(durable['criteria']) == 7
-    assert [item['key'] for item in durable['criteria'] if item.get('gate')] == ['proposal_complete']
+    assert 'scoring_rubric' not in load_user_sessions(test_user.id)[tid]
+    rubric = shown['rubric']
+    assert rubric['approval_status'] == 'proposed'
+    assert len(rubric['criteria']) == 7
+    assert [item['key'] for item in rubric['criteria'] if item.get('gate')] == ['proposal_complete']
 
 
 def test_provider_cannot_add_unspoken_rubric_meaning(app, db, test_user):
