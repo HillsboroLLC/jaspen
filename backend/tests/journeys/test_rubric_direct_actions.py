@@ -249,6 +249,50 @@ def test_showing_the_saved_rubric_is_one_provider_call(client, app, db, team, mo
     assert history[-1]["artifact"]["type"] == "rubric"  # the saved rubric, reused as the card
 
 
+def test_approval_prompt_without_a_card_does_not_allow_approval(client, app, db, team, monkeypatch):
+    from app.routes import ai_agent
+
+    # Recreate the reported symptom with a synthetic reply, without assuming
+    # the original turn omitted its tool call.
+    thread_id = _seed(team, rubric={k: v for k, v in RUBRIC.items() if k != "presented_at"}, card=False)
+    headers = _headers(app, team["owner"])
+    version = _version(thread_id)
+    model = tools._install_scripted_model(monkeypatch, [])
+    approval_prompt = "Please approve the proposed rubric."
+    received_system_prompts = []
+
+    def reply_without_card(client, *, model_name, **kwargs):
+        system = str(kwargs.get("system") or "")
+        if "decision recorder" in system:
+            return model.create(client, model_name=model_name, **kwargs)
+        received_system_prompts.append(system)
+        return tools._response([tools._text_block(approval_prompt)]), model_name
+
+    monkeypatch.setattr(ai_agent, "_anthropic_message_create", reply_without_card)
+    first = client.post(CONTINUE_URL, headers=headers, json={
+        "thread_id": thread_id, "message": "Can we move ahead?",
+    })
+    assert first.status_code == 200, first.get_json()
+    assert any('"shown_to_user":false' in prompt for prompt in received_system_prompts)
+    assert first.get_json()["reply"] == approval_prompt
+    assert not first.get_json().get("artifact_messages")
+    assert not _stored(thread_id).payload["scoring_rubric"].get("presented_at")
+
+    tools._install_scripted_model(monkeypatch, [
+        ("approve_presented_rubric", {"user_request_quote": "I approve", "version": version}),
+    ])
+    attempt = client.post(CONTINUE_URL, headers=headers, json={
+        "thread_id": thread_id, "message": "I approve.",
+    })
+    assert attempt.status_code == 200, attempt.get_json()
+    assert tools._tool_results_by_name(attempt.get_json())["approve_presented_rubric"]["code"] == (
+        "presented_rubric_required"
+    )
+    session = _stored(thread_id).payload
+    assert session["scoring_rubric"]["approval_status"] == "proposed"
+    assert not session.get("scorecard_queue")
+
+
 @pytest.mark.parametrize("rounds", [
     [[("show_scoring_rubric", {"continue_after": True})]],
     [[("show_scoring_rubric", {}), ("set_scoring_rubric", {"criteria": tools.NEW_CRITERIA})]],
