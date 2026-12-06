@@ -3,6 +3,7 @@
 import importlib.util
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -1011,3 +1012,151 @@ def test_detached_run_never_stops_the_transient_unit():
     assert "systemctl" not in block
     assert 'kill "${FOLLOWER_PID}"' in block
     assert re.search(r"(?m)^  trap stop_follower EXIT$", block)
+
+
+# --- G0 release tier gate ----------------------------------------------------
+
+RELEASE_TIER = REPO_ROOT / "scripts" / "release_tier.py"
+TIERED_AGENT = (
+    "def refresh_knowledge_signals(thread):\n    return thread\n\n\n"
+    "def unrelated_helper(value):\n    return value\n"
+)
+
+
+def _tiered_repo(tmp_path, function):
+    """A repository whose release changes ``function``; origin/develop holds the release."""
+    repo = tmp_path / "repo"
+    (repo / "scripts").mkdir(parents=True)
+    shutil.copy(RELEASE_TIER, repo / "scripts" / "release_tier.py")
+    agent = repo / "backend" / "app" / "routes" / "ai_agent.py"
+    agent.parent.mkdir(parents=True)
+    agent.write_text(TIERED_AGENT)
+    journeys = repo / "backend" / "tests" / "journeys"
+    journeys.mkdir(parents=True)
+    (journeys / "test_insights_decision_workspace.py").write_text("def test_journey():\n    pass\n")
+    _git(repo, "init", "-q")
+    _git(repo, "config", "user.email", "test@example.invalid")
+    _git(repo, "config", "user.name", "Test")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "base")
+    base = _git(repo, "rev-parse", "HEAD")
+    agent.write_text(TIERED_AGENT.replace(f"def {function}(", f"def {function}(*_):\n    pass\n\n\ndef _{function}(", 1))
+    _git(repo, "commit", "-q", "-am", "release")
+    release = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "update-ref", "refs/remotes/origin/develop", release)
+    _git(repo, "update-ref", "refs/remotes/origin/staging", base)
+    return repo, base, release
+
+
+def _gate(repo, release, tmp_path, *, runs="", evidence=None, previous=None):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    gh = bin_dir / "gh"
+    gh.write_text('#!/bin/bash\ncat "${FAKE_GH_RUNS}"\n')
+    gh.chmod(0o755)
+    runs_file = tmp_path / "runs.txt"
+    runs_file.write_text(runs)
+    args = [release, "--no-fetch"]
+    if previous:
+        args += ["--previous-sha", previous]
+    if evidence is not None:
+        evidence_file = tmp_path / "evidence.txt"
+        evidence_file.write_text("".join(f"{line}\n" for line in evidence))
+        args += ["--local-suites-evidence", str(evidence_file)]
+    env = {
+        "PATH": f"{bin_dir}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+        "HOME": str(tmp_path),
+        "FAKE_GH_RUNS": str(runs_file),
+        "JASPEN_STAGE_ARTIFACTS_DIR": str(tmp_path / "artifacts"),
+        "JASPEN_STAGING_OPERATOR_CONFIG": str(tmp_path / "missing.conf"),
+    }
+    return subprocess.run(["bash", str(STAGE_RELEASE), *args], cwd=repo, env=env,
+                          check=False, capture_output=True, text=True)
+
+
+def _evidence(release, tier, **checks):
+    lines = [f"release_sha {release}", "base_sha x", f"tier {tier}"]
+    return lines + [f"{key} {value}" for key, value in checks.items()]
+
+
+TIER1_CHECKS = {"focused_backend": "passed", "journey": "passed", "frontend": "not_applicable",
+                "secret_scan": "passed"}
+TIER2_CHECKS = {"full_backend_sqlite": "passed", "full_backend_postgres": "passed", "frontend": "passed",
+                "secret_scan": "passed"}
+PENDING_CI = "in_progress null backend\ncompleted success secret-scan\n"
+
+
+def test_g0_tier_1_passes_with_focused_evidence_while_ci_runs(tmp_path):
+    repo, base, release = _tiered_repo(tmp_path, "refresh_knowledge_signals")
+    result = _gate(repo, release, tmp_path, runs=PENDING_CI, previous=base,
+                   evidence=_evidence(release, 1, **TIER1_CHECKS))
+    assert "INFO G0 release tier 1" in result.stdout, result.stderr
+    assert "WARNING G0 CI is pending; full regression must be checked after the deploy" in result.stdout
+    assert "PASS G0 Tier 1" in result.stdout
+
+
+def test_g0_without_previous_sha_is_tier_2_and_needs_full_suites(tmp_path):
+    repo, _, release = _tiered_repo(tmp_path, "refresh_knowledge_signals")
+    result = _gate(repo, release, tmp_path, runs=PENDING_CI, evidence=_evidence(release, 1, **TIER1_CHECKS))
+    assert "INFO G0 release tier 2: no --previous-sha" in result.stdout
+    assert result.returncode == 1
+    assert "evidence was recorded for a lower tier than Tier 2" in result.stderr
+    assert "PASS G0" not in result.stdout
+
+    full = _gate(repo, release, tmp_path, runs=PENDING_CI, evidence=_evidence(release, 2, **TIER2_CHECKS))
+    assert "PASS G0 Tier 2" in full.stdout, full.stderr
+
+
+def test_g0_undetermined_change_is_tier_2(tmp_path):
+    repo, base, release = _tiered_repo(tmp_path, "unrelated_helper")
+    result = _gate(repo, release, tmp_path, runs=PENDING_CI, previous=base,
+                   evidence=_evidence(release, 1, **TIER1_CHECKS))
+    assert "INFO G0 release tier 2" in result.stdout
+    assert "workflow cannot be determined" in result.stdout
+    assert result.returncode == 1
+
+
+@pytest.mark.parametrize(
+    "evidence, reason",
+    [
+        (None, "no evidence file"),
+        (_evidence("0" * 40, 1, **TIER1_CHECKS), "evidence is for another commit"),
+        ({**TIER1_CHECKS, "journey": "failed"}, "evidence records a failed check"),
+        ({**TIER1_CHECKS, "journey": "not_run"}, "Tier 1 needs journey passed or not_applicable"),
+        ({**TIER1_CHECKS, "secret_scan": "not_run"}, "Tier 1 needs secret_scan passed"),
+    ],
+)
+def test_g0_tier_1_stops_without_sufficient_evidence(tmp_path, evidence, reason):
+    repo, base, release = _tiered_repo(tmp_path, "refresh_knowledge_signals")
+    if isinstance(evidence, dict):
+        evidence = _evidence(release, 1, **evidence)
+    result = _gate(repo, release, tmp_path, runs=PENDING_CI, previous=base, evidence=evidence)
+    assert result.returncode == 1
+    assert reason in result.stderr
+    assert "PASS G0" not in result.stdout
+    assert not (tmp_path / "artifacts").exists()
+
+
+def test_g0_tier_2_needs_postgres_suite(tmp_path):
+    repo, _, release = _tiered_repo(tmp_path, "refresh_knowledge_signals")
+    evidence = _evidence(release, 2, **{**TIER2_CHECKS, "full_backend_postgres": "not_run"})
+    result = _gate(repo, release, tmp_path, runs="", evidence=evidence)
+    assert result.returncode == 1
+    assert "Tier 2 needs full_backend_postgres passed" in result.stderr
+
+
+def test_g0_failed_ci_stops_even_with_evidence(tmp_path):
+    repo, base, release = _tiered_repo(tmp_path, "refresh_knowledge_signals")
+    runs = "completed failure backend\ncompleted success secret-scan\n"
+    result = _gate(repo, release, tmp_path, runs=runs, previous=base,
+                   evidence=_evidence(release, 1, **TIER1_CHECKS))
+    assert result.returncode == 1
+    assert "classify the failure before deploying" in result.stderr
+
+
+def test_g0_green_ci_passes_any_tier_without_evidence(tmp_path):
+    repo, _, release = _tiered_repo(tmp_path, "refresh_knowledge_signals")
+    runs = "".join(f"{line}\n" for line in REQUIRED_SUCCESS) + "completed failure security-audit\n"
+    result = _gate(repo, release, tmp_path, runs=runs)
+    assert "PASS G0 Tier 2: 5 GitHub Actions CI run(s)" in result.stdout, result.stderr
+    assert "WARNING G0 advisory CI job security-audit" in result.stdout

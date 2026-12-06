@@ -43,7 +43,7 @@ The AI owns the conversation, the user's intent, and the judgment. The code owns
 ## Working efficiently (usage is limited)
 
 - Read only the functions you need; use `git grep` rather than opening whole large files (`routes/strategy.py` and `routes/ai_agent.py` are thousands of lines).
-- Run only the related tests while working. Run the full suites once at the end, or skip them if told that Claude will run them.
+- Run only the related tests while working, plus the customer-journey test for the workflow you changed (`python3 scripts/release_tier.py classify <base> HEAD` lists them and the release tier). Run the full suites at the end only for a Tier 2 change, and only if not told that Claude will run them. Add new real AI reply failure shapes to `backend/tests/ai_reply_patterns.py`, with synthetic content.
 - Keep reports short:
   - what changed;
   - what's preserved;

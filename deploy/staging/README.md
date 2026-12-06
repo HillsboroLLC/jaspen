@@ -58,9 +58,11 @@ On the server, as root:
 ## Routine deploy
 
 1. Lydia approves deploying a specific 40-hex sha that is already on `develop`.
-2. Run the full local suites if the sha has no CI check runs and keep the output.
+2. Run the checks for the release tier on the committed tree (see "Release
+   tiers" below) and keep the evidence file:
+   `scripts/release_tier.py run <deployed sha> <sha> --evidence-out <file>`
 3. Dry run (default):
-   `deploy/staging/stage-release.sh <sha> [--local-suites-evidence <file>]`
+   `deploy/staging/stage-release.sh <sha> --previous-sha <deployed sha> [--local-suites-evidence <file>]`
    Review the gate lines and the printed remote commands.
 4. Execute: the same command with `--execute` (add `--allow-migrations` only
    when Lydia has approved the pending migrations by revision id). This runs
@@ -76,6 +78,37 @@ On the server, as root:
 6. Move the `staging` branch to the deployed sha (fast-forward) and report the
    deploy record from `jaspen-staging-deploy --status`.
 
+## Release tiers
+
+`scripts/release_tier.py classify <base> <sha>` decides the tier from the diff;
+`run` performs that tier's checks and writes the G0 evidence file. It only
+ever raises a tier (`--tier 2`).
+
+- **Tier 2 (full suites before deploy):** billing, credits, entitlements and
+  request limits; security, permissions and tenant isolation; migrations and
+  data models; persistence; shared AI orchestration, provider adapters,
+  response handling, the shared prompt and tool handling; application setup;
+  dependencies; release tooling and CI; shared test setup; a change spanning
+  more than one workflow; and anything whose workflow or journey coverage
+  cannot be determined. Production releases are always Tier 2 (CI on the pull
+  request to `main`).
+- **Tier 1 (focused):** a change localized to one workflow. Runs the tests
+  that touch the changed functions, routes or modules, that workflow's
+  customer-journey tests, `tests/test_ai_reply_patterns.py`, the related
+  frontend tests and build, and the secret scan. Full regression runs in
+  GitHub CI on the `staging` push.
+
+**After a Tier 1 deploy,** check the CI run for the pushed sha. If a job
+fails, first decide whether the failure is caused by the deployed change
+(it fails on this sha but passes on the previous one, or touches what
+changed). Fix or roll back only for a related failure; report an unrelated or
+already-known failure without rolling back.
+
+Real failure patterns live in `backend/tests/ai_reply_patterns.py` (cut-off,
+malformed, fenced, long and non-object replies, scripted failures). Add a
+pattern there when a new one is found, with synthetic content only, and cover
+the affected workflow with it.
+
 ## Gates
 
 Lydia approves every deploy by sha, and separately every migration, before
@@ -83,7 +116,7 @@ any gate runs.
 
 | Gate | Where | Check | On failure |
 | --- | --- | --- | --- |
-| G0 | `stage-release.sh` | GitHub Actions jobs `backend`, `backend-postgres`, `frontend`, `secret-scan` all success; `security-audit` is advisory (WARNING, recorded in the manifest); any other failed run stops. With no runs at all, local suites evidence is required and recorded. | Stop. |
+| G0 | `stage-release.sh` | Release tier from `scripts/release_tier.py` (Tier 2 without `--previous-sha`). Any failed required CI job stops. Green CI (`backend`, `backend-postgres`, `frontend`, `secret-scan`; `security-audit` advisory) passes. Otherwise the evidence file must be for this sha and tier: Tier 2 needs both full backend suites, frontend and the secret scan passed; Tier 1 needs focused backend, customer journey and frontend passed or not applicable, and the secret scan passed, while CI may still be running. Tier and reasons are recorded in the manifest. | Stop. |
 | G1 | `stage-release.sh` | Exact 40-hex sha, reachable from `origin/develop` (or, transitionally, equal to the `origin/staging` tip). | Stop. |
 | G2 | `--check` (also first step of `--deploy`) | Egress lock active and OUTPUT policy DROP; runtime unit requires the lock; copied production units masked; nginx enabled sites exactly the allowed set; env file root-owned and not world-readable; no live Stripe values; disabled integration secrets empty; staging cookie names and `.jaspen.ai` domain; database host is the staging fork; quarantine entry count; clean tree; no stray `backend/.env`; D1: copied accounts (created before the configured cutoff) all deactivated with no usable password hash. | Stop; nothing changed. |
 | G3 | both | Bundle and wheelhouse built outside the repo with `SHA256SUMS`; the wrapper copies them into a root-controlled directory, verifies the copy and rejects unlisted files; `git bundle verify`; fast-forward only; checkout verified; offline install plus `pip check`; staging app factory config check. | Before checkout: stop. After: code rollback. |

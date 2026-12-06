@@ -5,7 +5,7 @@ Read `docs/JASPEN_PRODUCT_CONTRACT.md` and `docs/JASPEN_CONSTITUTION.md` before 
 ## How Lydia works with Claude on Jaspen
 
 - **Jaspen is a thought partner** for consequential decisions. Never call it a "SaaS product".
-- **Don't edit product code unless Lydia asks.** The default is to diagnose, then write a Codex prompt. Codex implements in development, and Claude reviews, runs the full test suites, and verifies.
+- **Don't edit product code unless Lydia asks.** The default is to diagnose, then write a Codex prompt. Codex implements in development, and Claude reviews, runs the checks for the change's release tier, and verifies.
 - **Review against the foundation, not just the feature.** Every review reports:
   - what changed;
   - what's preserved;
@@ -17,8 +17,13 @@ Read `docs/JASPEN_PRODUCT_CONTRACT.md` and `docs/JASPEN_CONSTITUTION.md` before 
 - **Every Codex prompt includes a short usage block:**
   - one item per fresh session;
   - targeted reads and tests;
-  - Claude runs the full suites;
+  - Claude runs the tier checks (`scripts/release_tier.py`);
   - short report.
+- **Release tiers** (`scripts/release_tier.py`, `deploy/staging/README.md`):
+  - Tier 1, a change localized to one workflow: focused tests plus that workflow's customer-journey tests before the staging deploy; full regression runs afterwards in CI.
+  - Tier 2, full suites before deploy: billing, security, tenant isolation, migrations, persistence, shared AI orchestration, provider adapters, response handling, release tooling, cross-cutting or multi-workflow changes, and anything whose risk can't be determined. Production releases are always Tier 2.
+  - If CI fails after a Tier 1 deploy, first decide whether the failure is related to the change. Fix or roll back only for a related failure; never roll back automatically for an unrelated or established one.
+  - Add new real failure shapes to `backend/tests/ai_reply_patterns.py`, with synthetic content only.
 - **Cost:** ask before paid AI runs, and keep them to the minimum.
 - **Safety:**
   - no pushes to `main` (production) or `develop` without Lydia's approval each time;
