@@ -1061,7 +1061,7 @@ def test_scoring_tool_schemas_offer_optional_user_request_quote(app):
     assert show_schema['additionalProperties'] is False
 
 
-def test_show_scoring_rubric_renders_exact_stored_rubric_and_marks_presented(app, db, test_user):
+def test_show_scoring_rubric_prepares_exact_card_without_recording_delivery(app, db, test_user):
     from app.routes import ai_agent as agent
     from app.routes.sessions import load_user_sessions, save_user_sessions
 
@@ -1094,7 +1094,7 @@ def test_show_scoring_rubric_renders_exact_stored_rubric_and_marks_presented(app
     durable = load_user_sessions(test_user.id)[thread_id]['scoring_rubric']
     assert durable['criteria'] == stored['criteria']
     assert durable['created_at'] == stored['created_at']
-    assert durable['presented_at']
+    assert 'presented_at' not in durable
 
 
 def test_approve_presented_rubric_requires_verified_quote_and_exact_stored_rubric(app, db, test_user):

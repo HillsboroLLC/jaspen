@@ -25,7 +25,6 @@ test('batch scoring failure keeps an explicit Retry action', () => {
 });
 
 test('queued scoring persists one named option per request', () => {
-  expect(source).toContain('for (const item of items)');
   expect(source).toContain('await Jaspen.scoreNext(tid, item.name)');
   expect(source).toContain('await refreshBundle(tid)');
   expect(source).not.toContain('await Jaspen.scoreBatch(tid)');

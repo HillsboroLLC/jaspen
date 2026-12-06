@@ -33,3 +33,68 @@ test('a completed queue mutation refreshes the bundle whether the reply streamed
   await applyMutationRefreshes({ ...payload, mutations: [{ tool: 'queue_scorecards', success: false }] });
   expect(refreshBundle).toHaveBeenCalledTimes(1);
 });
+
+test('a queued journey reports each option while it is pending and while its saved card loads', async () => {
+  const start = chat.indexOf('const drainScoreQueue =');
+  const end = chat.indexOf('\nconst handleScoreFresh', start);
+  const scoreDrainingRef = { current: false };
+  const setBatchScoring = jest.fn();
+  const showToast = jest.fn();
+  const scoreNext = jest.fn().mockResolvedValueOnce({ scorecard: { id: 'employer-card' } })
+    .mockResolvedValueOnce({ ok: false, error: 'Scorecard could not be saved.' });
+  const refreshBundle = jest.fn().mockResolvedValue();
+  const drainScoreQueue = new Function(
+    'scoreDrainingRef', 'setBatchScoring', 'Jaspen', 'refreshBundle', 'setMessages', 'showToast',
+    `${chat.slice(start, end)}\nreturn drainScoreQueue;`,
+  )(scoreDrainingRef, setBatchScoring, { scoreNext }, refreshBundle, jest.fn(), showToast);
+
+  const scoring = drainScoreQueue('insurance-decision', [
+    { name: 'Employer coverage' },
+    { name: 'Self pay' },
+  ]);
+  expect(setBatchScoring).toHaveBeenLastCalledWith('Scoring Employer coverage (1 of 2)…');
+
+  await scoring;
+
+  expect(setBatchScoring.mock.calls.flat()).toEqual([
+    'Scoring Employer coverage (1 of 2)…',
+    'Loading the scorecard for Employer coverage…',
+    'Scoring Self pay (2 of 2)…',
+    'Refreshing scoring results…',
+    null,
+  ]);
+  expect(scoreNext.mock.calls).toEqual([
+    ['insurance-decision', 'Employer coverage'],
+    ['insurance-decision', 'Self pay'],
+  ]);
+  expect(refreshBundle.mock.invocationCallOrder[0]).toBeLessThan(scoreNext.mock.invocationCallOrder[1]);
+  expect(refreshBundle).toHaveBeenCalledWith('insurance-decision');
+  expect(showToast).toHaveBeenCalledWith('1 option scored. 1 still needs Retry.', 'warning');
+  expect(scoreDrainingRef.current).toBe(false);
+});
+
+test('a recovered rubric appears before the asking reply, once on stream completion', () => {
+  const start = chat.indexOf('const appendArtifactMessagesFromPayload =');
+  const end = chat.indexOf('\n  const setStreamingAssistantError', start);
+  const reply = { id: 'reply', text: 'Please approve the proposed rubric.' };
+  let messages = [reply];
+  const rubric = {
+    type: 'rubric',
+    data: { version: 'rubric-version', status: 'proposed', criteria: [{ label: 'Cost' }] },
+  };
+  const payload = { artifact_messages: [{ artifact: rubric, before_reply: true }] };
+  const append = new Function(
+    'useCallback', 'appliedArtifactPayloadsRef', 'toUiMessages', 'setMessages',
+    `${chat.slice(start, end)}\nreturn appendArtifactMessagesFromPayload;`,
+  )(
+    (callback) => callback,
+    { current: new WeakSet() },
+    (entries) => entries.map((entry) => ({ artifact: entry.artifact, beforeReply: entry.before_reply })),
+    (update) => { messages = update(messages); },
+  );
+
+  append(payload, reply.id);
+  append(payload, reply.id);
+
+  expect(messages).toEqual([{ artifact: rubric, beforeReply: true }, reply]);
+});

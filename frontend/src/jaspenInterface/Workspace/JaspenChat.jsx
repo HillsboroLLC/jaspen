@@ -74,6 +74,7 @@ import RfpRecommendationTrace from './RfpRecommendationTrace';
 import RecordDecisionPanel from './RecordDecisionPanel';
 import WorkspaceTips from './components/WorkspaceTips';
 import ScoreReuseNotice from './ScoreReuseNotice';
+import InsightsSummary from './InsightsSummary';
 import ScorecardExecutionPlanAction from './ScorecardExecutionPlanAction';
 import { ConfirmCard, DataTableCard, ReceiptsCard, RubricCard, StatusCard, isLatestCard } from './ChatCards';
 import StarterPlanNote from './StarterPlanNote';
@@ -1222,6 +1223,7 @@ function toUiMessages(history = []) {
         role,
         text,
         artifact: artifact && typeof artifact.type === 'string' ? artifact : null,
+        beforeReply: Boolean(msg?.before_reply),
         historyIndex,
         timestamp: msg?.timestamp || msg?.created_at || null,
         feedbackValue: String(msg?.feedback?.value || '').trim().toLowerCase() || null,
@@ -2379,17 +2381,19 @@ const drainScoreQueue = async (tid, queuedItems = []) => {
     return;
   }
   scoreDrainingRef.current = true;
-  setBatchScoring({ count: items.length, completed: 0 });
   let scoredCount = 0;
   const failures = [];
   try {
-    for (const item of items) {
+    for (const [index, item] of items.entries()) {
+      setBatchScoring(`Scoring ${item.name} (${index + 1} of ${items.length})…`);
+      let scorecardSaved = false;
       try {
         const result = await Jaspen.scoreNext(tid, item.name);
         if (result?.ok === false) {
           failures.push({ name: item.name, message: result?.error || 'Scoring failed.' });
         } else if (result?.scorecard) {
           scoredCount += 1;
+          scorecardSaved = true;
         }
       } catch (error) {
         console.error('[scoreNext]', item.name, error);
@@ -2399,7 +2403,7 @@ const drainScoreQueue = async (tid, queuedItems = []) => {
           needsLocalFailureMessage: true,
         });
       }
-      setBatchScoring({ count: items.length, completed: scoredCount + failures.length });
+      setBatchScoring(scorecardSaved ? `Loading the scorecard for ${item.name}…` : 'Refreshing scoring results…');
       // Render each durable card (and any persisted failure state) immediately.
       await refreshBundle(tid);
     }
@@ -7063,12 +7067,6 @@ useEffect(() => {
   if (hasConversationMessages && !activePill) setActivePill('discovery');
 }, [activePill, hasConversationMessages]);
 
-// canAnalyze: true once the user has provided at least 3 substantive messages
-const canAnalyze = useMemo(() => {
-  const userTurns = messages?.filter(m => m.role === 'user' && (m.text || '').trim().length > 0) || [];
-  return userTurns.length >= 3;
-}, [messages]);
-
 // Advance sidebar pill to 'scoring' the moment a scorecard lands
 useEffect(() => {
   if (!analysisResult) return;
@@ -7626,11 +7624,11 @@ const renderStarterSelector = (className = '') => {
 };
 
 const renderStreamToolStatus = () => {
-  if (!busy || !streamToolStatus) return null;
+  if (!busy || (!streamToolStatus && !isStreamingReply)) return null;
   return (
-    <div className="jas-stream-status" aria-live="polite">
+    <div className="jas-stream-status" role="status">
       <FontAwesomeIcon icon={faSpinner} spin />
-      <span>{streamToolStatus}</span>
+      <span>{streamToolStatus || 'Thinking…'}</span>
     </div>
   );
 };
@@ -7711,7 +7709,7 @@ useEffect(() => {
   // A stream reports its final payload twice (the done event, then the
   // resolved stream), so each payload's artifacts are applied once.
   const appliedArtifactPayloadsRef = useRef(new WeakSet());
-  const appendArtifactMessagesFromPayload = useCallback((payload) => {
+  const appendArtifactMessagesFromPayload = useCallback((payload, replyId) => {
     if (payload && typeof payload === 'object') {
       if (appliedArtifactPayloadsRef.current.has(payload)) return;
       appliedArtifactPayloadsRef.current.add(payload);
@@ -7734,7 +7732,10 @@ useEffect(() => {
           return !artifactId && !existingId
             && JSON.stringify(existing?.artifact?.data ?? null) === JSON.stringify(entry?.artifact?.data ?? null);
         });
-        if (!duplicate) next.push(entry);
+        if (duplicate) return;
+        const replyIndex = entry.beforeReply && replyId ? next.findIndex((message) => message.id === replyId) : -1;
+        if (replyIndex >= 0) next.splice(replyIndex, 0, entry);
+        else next.push(entry);
       });
       return next;
     });
@@ -7816,22 +7817,22 @@ useEffect(() => {
         onDone: (payload) => {
           finalPayload = payload;
           setStreamToolStatus('');
+          appendArtifactMessagesFromPayload(payload, placeholderId);
           finalizeStreamingAssistant(placeholderId, payload?.reply || payload?.message || '', {
             withheld: payload?.reply === '' && Array.isArray(payload?.artifact_messages) && payload.artifact_messages.length > 0,
             historyIndex: Number.isInteger(payload?.assistant_message_index) ? payload.assistant_message_index : null,
             hasMutations: Array.isArray(payload?.mutations) && payload.mutations.length > 0,
             canUndo: Boolean(payload?.undo_available),
           });
-          appendArtifactMessagesFromPayload(payload);
         },
       });
+      appendArtifactMessagesFromPayload(finalPayload, placeholderId);
       finalizeStreamingAssistant(placeholderId, finalPayload?.reply || finalPayload?.message || '', {
             withheld: finalPayload?.reply === '' && Array.isArray(finalPayload?.artifact_messages) && finalPayload.artifact_messages.length > 0,
         historyIndex: Number.isInteger(finalPayload?.assistant_message_index) ? finalPayload.assistant_message_index : null,
         hasMutations: Array.isArray(finalPayload?.mutations) && finalPayload.mutations.length > 0,
         canUndo: Boolean(finalPayload?.undo_available),
       });
-      appendArtifactMessagesFromPayload(finalPayload);
       setStreamToolStatus('');
       return finalPayload;
     } catch (streamErr) {
@@ -7897,22 +7898,22 @@ useEffect(() => {
         onDone: (payload) => {
           finalPayload = payload;
           setStreamToolStatus('');
+          appendArtifactMessagesFromPayload(payload, placeholderId);
           finalizeStreamingAssistant(placeholderId, payload?.reply || payload?.message || '', {
             withheld: payload?.reply === '' && Array.isArray(payload?.artifact_messages) && payload.artifact_messages.length > 0,
             historyIndex: Number.isInteger(payload?.assistant_message_index) ? payload.assistant_message_index : null,
             hasMutations: Array.isArray(payload?.mutations) && payload.mutations.length > 0,
             canUndo: Boolean(payload?.undo_available),
           });
-          appendArtifactMessagesFromPayload(payload);
         },
       });
+      appendArtifactMessagesFromPayload(finalPayload, placeholderId);
       finalizeStreamingAssistant(placeholderId, finalPayload?.reply || finalPayload?.message || '', {
             withheld: finalPayload?.reply === '' && Array.isArray(finalPayload?.artifact_messages) && finalPayload.artifact_messages.length > 0,
         historyIndex: Number.isInteger(finalPayload?.assistant_message_index) ? finalPayload.assistant_message_index : null,
         hasMutations: Array.isArray(finalPayload?.mutations) && finalPayload.mutations.length > 0,
         canUndo: Boolean(finalPayload?.undo_available),
       });
-      appendArtifactMessagesFromPayload(finalPayload);
       setStreamToolStatus('');
       return finalPayload;
     } catch (streamErr) {
@@ -8330,18 +8331,11 @@ const [activeContextSourceIds, setActiveContextSourceIds] = useState(new Set());
 const [usedContextSourceIds, setUsedContextSourceIds] = useState(new Set()); // persistent: accumulates all sources ever successfully sent to AI this session
 const dataContextChecksInFlightRef = useRef(new Set());
 
-// Confidence has one source: the backend computes it from the saved knowledge
-// signals (app/knowledge_signals.py). Until signals exist, it is 0.
-const confidence = useMemo(() => {
-  if (!sessionId) return 0;
-  if (knowledgeSignals && typeof knowledgeSignals.confidence === 'number') {
-    return Math.min(100, Math.max(0, Math.round(knowledgeSignals.confidence)));
-  }
-  return 0;
+// The knowledge endpoint uses confidence for the coverage of saved evidence signals.
+const evidenceCoverage = useMemo(() => {
+  if (!sessionId || !Number.isFinite(knowledgeSignals?.confidence)) return 0;
+  return Math.min(100, Math.max(0, Math.round(knowledgeSignals.confidence)));
 }, [sessionId, knowledgeSignals]);
-
-// Keep uiReadiness as an alias so existing render references don't need mass-updating
-const uiReadiness = confidence;
 
 // Signals for Discovery checklist: AI-driven when available, local fallback otherwise
 const collectedSignals = useMemo(() => {
@@ -14183,6 +14177,7 @@ const handleSnapshotDelete = useCallback(async (snapshotId, label) => {
 
           {batchScoring ? (
             <div
+              role="status"
               style={{
                 display: 'flex', alignItems: 'center', gap: 8, justifyContent: 'center',
                 margin: '0 auto 10px', maxWidth: 720, padding: '10px 14px',
@@ -14192,7 +14187,7 @@ const handleSnapshotDelete = useCallback(async (snapshotId, label) => {
               }}
             >
               <span aria-hidden="true">⏳</span>
-              {`Scoring your ${batchScoring.count || ''} option${batchScoring.count === 1 ? '' : 's'} — this takes ~30–60s. The scorecards will appear above as soon as they're ready.`}
+              {batchScoring}
             </div>
           ) : null}
 
@@ -14417,85 +14412,25 @@ const handleSnapshotDelete = useCallback(async (snapshotId, label) => {
               </button>
             </div>
 
-            {/* ── Top cards: Confidence always shown; Score stacks below once scorecard exists ── */}
             <div className="jas-insights-confidence">
-              {(() => {
-                const hasScoreConfidence = Number.isFinite(insightsConfidenceSource);
-                const displayConfidence = hasScoreConfidence ? insightsConfidenceSource : uiReadiness;
-                const confidenceLabel = hasScoreConfidence ? 'Confidence' : 'Evidence coverage';
-                const topGaps = (collectedSignals || []).filter((signal) => !signal.complete).slice(0, 3);
-                return (
-                  <>
-                    {activePill === 'scoring' && Math.round(displayConfidence) < 80 && topGaps.length > 0 && (
-                      <div className="jas-insights-score-flat" style={{ marginBottom: 10 }}>
-                        <span className="jas-insights-score-flat-label">Evidence gaps</span>
-                        <div style={{ fontSize: '0.72rem', color: 'var(--gray-700)', lineHeight: 1.45 }}>
-                          Provide:
-                          {' '}
-                          {topGaps.map((signal) => signal.label).join(', ')}
-                        </div>
-                      </div>
-                    )}
-                    {scorecardGenerating ? (
-                      <div className="jas-insights-score-flat">
-                        <span className="jas-insights-score-flat-label">Building scorecard…</span>
-                        <div className="jas-insights-readiness">
-                          <div className="jas-insights-readiness-bar">
-                            <div className="jas-insights-readiness-fill jas-readiness-fill--pulse" style={{ width: '100%', background: '#161f3b' }} />
-                          </div>
-                          <span className="jas-insights-score-flat-val">{Math.round(displayConfidence)}%{hasScoreConfidence ? ' confident' : ''}</span>
-                        </div>
-                      </div>
-                    ) : (canAnalyze && !analysisResult) ? (
-                      <div className="jas-insights-score-flat">
-                        <span className="jas-insights-score-flat-label">{confidenceLabel}</span>
-                        <div className="jas-insights-readiness">
-                          <div className="jas-insights-readiness-bar">
-                            <div className="jas-insights-readiness-fill" style={{ width: `${displayConfidence}%`, background: '#161f3b' }} />
-                          </div>
-                          <span className="jas-insights-score-flat-val">{Math.round(displayConfidence)}%{hasScoreConfidence ? ' confident' : ''}</span>
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="jas-insights-score-flat">
-                        <span className="jas-insights-score-flat-label">{sessionId ? confidenceLabel : 'Getting started'}</span>
-                        <div className="jas-insights-readiness">
-                          <div className="jas-insights-readiness-bar">
-                            <div className="jas-insights-readiness-fill" style={{ width: `${displayConfidence}%`, background: '#161f3b' }} />
-                          </div>
-                          <span className="jas-insights-score-flat-val">{Math.round(displayConfidence)}%</span>
-                        </div>
-                      </div>
-                    )}
-                  </>
-                );
-              })()}
-
-              {/* Score row — stacks below confidence once scorecard exists */}
-              {insightsScoreSource && (() => {
-                const rawScoreCandidates = [
-                  insightsScoreSource?.jaspen_score,
-                  insightsScoreSource?.score,
-                ];
-                const resolvedRawScore = rawScoreCandidates.find((candidate) => (
-                  candidate !== undefined
-                  && candidate !== null
-                  && String(candidate).trim() !== ''
-                  && !Number.isNaN(Number(candidate))
-                ));
-                const scoreValue = resolvedRawScore === undefined ? 0 : Number(resolvedRawScore);
-                return (
-                <div className="jas-insights-score-flat" style={{ marginTop: 10 }}>
-                  <span className="jas-insights-score-flat-label">Score</span>
-                  <div className="jas-insights-readiness">
-                    <div className="jas-insights-readiness-bar">
-                      <div className="jas-insights-readiness-fill" style={{ width: `${Math.max(0, Math.min(100, scoreValue))}%`, background: '#161f3b' }} />
+              {activePill === 'scoring' && Math.round(insightsConfidenceSource ?? evidenceCoverage) < 80 && (() => {
+                const topGaps = collectedSignals.filter((signal) => !signal.complete).slice(0, 3);
+                return topGaps.length > 0 && (
+                  <div className="jas-insights-score-flat" style={{ marginBottom: 10 }}>
+                    <span className="jas-insights-score-flat-label">Evidence gaps</span>
+                    <div style={{ fontSize: '0.72rem', color: 'var(--gray-700)', lineHeight: 1.45 }}>
+                      Provide:
+                      {' '}
+                      {topGaps.map((signal) => signal.label).join(', ')}
                     </div>
-                    <span className="jas-insights-score-flat-val">{Math.round(scoreValue)} / 100</span>
                   </div>
-                </div>
                 );
               })()}
+              <InsightsSummary
+                evidenceCoverage={evidenceCoverage}
+                scorecard={insightsScoreSource}
+                scorecardGenerating={scorecardGenerating}
+              />
             </div>
 
             {/* ── Dynamic content per pill (driven by header stage pills) ── */}
@@ -14767,9 +14702,7 @@ const handleSnapshotDelete = useCallback(async (snapshotId, label) => {
                   const s = String(t?.status || '').toLowerCase();
                   return s === 'in_progress' || s === 'inprogress';
                 }).length;
-                // Plan completion as confidence proxy when no scorecard
-                // confidence exists; otherwise reuse the scorecard's score.
-                const planConfidence = total > 0 ? Math.round((done / total) * 100) : Math.round(uiReadiness);
+                const planProgress = total > 0 ? Math.round((done / total) * 100) : 0;
 
                 const planCard = scorecardSnapshots.find(card => scorecardId(card) === String(threadWbs?.scorecard_id || ''));
                 const risks = Array.isArray(planCard?.top_risks) ? planCard.top_risks : [];
@@ -14816,17 +14749,17 @@ const handleSnapshotDelete = useCallback(async (snapshotId, label) => {
 
                 return (
                   <>
-                    {/* Plan confidence */}
+                    {/* Plan progress */}
                     {total > 0 && (
                       <div style={{ marginBottom: 18 }}>
                         <p className="jas-insights-tips-label" style={{ marginBottom: 10 }}>Plan progress</p>
                         <div style={{ display: 'flex', alignItems: 'flex-end', gap: 12 }}>
                           <div style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 32, fontWeight: 600, color: '#161f3b', lineHeight: 0.95 }}>
-                            {planConfidence}<span style={{ fontSize: 15, color: '#8a93ad', fontWeight: 500 }}>%</span>
+                            {planProgress}<span style={{ fontSize: 15, color: '#8a93ad', fontWeight: 500 }}>%</span>
                           </div>
                           <div style={{ flex: 1, paddingBottom: 3 }}>
                             <div style={{ height: 6, background: '#dfe7f1', borderRadius: 6, overflow: 'hidden' }}>
-                              <div style={{ width: `${planConfidence}%`, height: '100%', background: '#a0036c' }} />
+                              <div style={{ width: `${planProgress}%`, height: '100%', background: '#a0036c' }} />
                             </div>
                             <div style={{ fontSize: 10.5, color: '#8a93ad', marginTop: 5 }}>
                               <span style={{ fontFamily: 'JetBrains Mono, monospace', color: '#5a6585' }}>{done}</span> done · <span style={{ fontFamily: 'JetBrains Mono, monospace', color: '#5a6585' }}>{inProgress}</span> in flight{blocked > 0 ? <> · <span style={{ fontFamily: 'JetBrains Mono, monospace', color: '#92590b' }}>{blocked}</span> blocked</> : null}
