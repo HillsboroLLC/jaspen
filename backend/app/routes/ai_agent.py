@@ -5715,14 +5715,15 @@ def _tool_round_max_output_tokens(plan_cap):
     return max(int(plan_cap or 0), allowance)
 
 
-class _CutOffToolRequests:
-    """Shared by the four tool loops: a tool request cut off at the output limit is never run.
+class _ToolRoundRecovery:
+    """Shared tool-round limits and cutoff recovery for all four provider loops.
 
     Its input is incomplete, so running it would save partial facts or fail on missing fields. The model is
     told in the tool result that nothing was saved and gets one more call with room for a complete request
     (``max_tokens``). If that is cut off too, the next call may only answer in words (``words_only``), so the
     turn always ends with a delivered reply. The provider adapters record a cut-off call as failed, so the
-    existing settlement leaves it Jaspen-absorbed.
+    existing settlement leaves it Jaspen-absorbed. After three executable rounds, every
+    provider gets a final words-only response with the tool results.
     """
 
     RESULT = {
@@ -5735,7 +5736,7 @@ class _CutOffToolRequests:
     def __init__(self, plan_cap):
         self.plan_cap = int(plan_cap or 0)
         self.count = 0
-        self.owes_call = False
+        self.rounds = 0
 
     def cut_off(self):
         """Record one cut-off response; the payload to return for each of its tool requests (``None`` once
@@ -5743,17 +5744,18 @@ class _CutOffToolRequests:
         if self.count >= 2:
             return None
         self.count += 1
-        self.owes_call = True
         return dict(self.RESULT)
 
     def next_call(self):
-        """Consume the owed call (if any) and return ``max_tokens`` for the next request."""
-        self.owes_call = False
+        """Return the existing output allowance for the next request."""
         return _tool_round_max_output_tokens(self.plan_cap) if self.count == 1 else self.plan_cap
+
+    def complete_tool_round(self):
+        self.rounds += 1
 
     @property
     def words_only(self):
-        return self.count >= 2
+        return self.count >= 2 or self.rounds >= 3
 
 
 _parse_openai_tool_call_arguments = gemini_provider.parse_tool_call_arguments
@@ -12539,11 +12541,10 @@ def _generate_assistant_reply_anthropic(
         ))
 
         # Tool loop: allow Claude to call local readiness/data-contract tools.
-        cut_offs = _CutOffToolRequests(max_tokens)
-        rounds = 0
+        cut_offs = _ToolRoundRecovery(max_tokens)
         while True:
             tool_blocks = anthropic_provider.tool_use_blocks(response.content)
-            if not tool_blocks:
+            if not tool_blocks or cut_offs.words_only:
                 break
             if anthropic_provider.tool_call_truncated(response):
                 cut_off = cut_offs.cut_off()
@@ -12556,9 +12557,7 @@ def _generate_assistant_reply_anthropic(
                 round_start = len(executed_actions)
                 tool_blocks_to_run = []
             else:
-                if rounds >= 3:
-                    break
-                rounds += 1
+                cut_offs.complete_tool_round()
                 tool_results = []
                 round_start = len(executed_actions)
                 tool_blocks_to_run = tool_blocks
@@ -12827,9 +12826,8 @@ def _stream_assistant_reply_events_anthropic(
     try:
         total_input_tokens += int(summary_usage.get("input_tokens", 0) or 0)
         total_output_tokens += int(summary_usage.get("output_tokens", 0) or 0)
-        cut_offs = _CutOffToolRequests(max_tokens)
-        rounds = 0
-        while rounds < 3 or cut_offs.owes_call:
+        cut_offs = _ToolRoundRecovery(max_tokens)
+        while True:
             words_only = cut_offs.words_only
             manager, resolved_model_name = _anthropic_message_create(
                 client,
@@ -12866,7 +12864,7 @@ def _stream_assistant_reply_events_anthropic(
             ))
 
             tool_blocks = anthropic_provider.tool_use_blocks(getattr(final_message, "content", None))
-            if not tool_blocks:
+            if not tool_blocks or words_only:
                 if not _anthropic_response_text(final_message).strip() and not _has_successful_mutations(executed_mutations):
                     raise ValueError("invalid_response")
                 reply = _finalize_agent_reply(
@@ -12911,7 +12909,7 @@ def _stream_assistant_reply_events_anthropic(
                 ]
                 tool_blocks_to_run = []
             else:
-                rounds += 1
+                cut_offs.complete_tool_round()
             for block in tool_blocks_to_run:
                 tool_name, tool_use_id, tool_input = anthropic_provider.tool_use_call(block)
 
@@ -13164,9 +13162,8 @@ def _generate_assistant_reply_gemini(
     last_request_input_tokens = 0
     completed_provider_rounds = []
     try:
-        cut_offs = _CutOffToolRequests(max_tokens)
-        rounds = 0
-        while rounds < 3 or cut_offs.owes_call:
+        cut_offs = _ToolRoundRecovery(max_tokens)
+        while True:
             words_only = cut_offs.words_only
             call_max_tokens = cut_offs.next_call()
             budget_result = plan_context_request(
@@ -13203,7 +13200,7 @@ def _generate_assistant_reply_gemini(
             tool_calls = gemini_provider.message_tool_calls(message)
             assistant_text = gemini_provider.message_text(message)
 
-            if not tool_calls:
+            if not tool_calls or words_only:
                 if not assistant_text and not _has_successful_mutations(executed_mutations):
                     raise ValueError("invalid_response")
                 reply = _finalize_agent_reply(
@@ -13234,7 +13231,7 @@ def _generate_assistant_reply_gemini(
                 for tool_call in tool_calls:
                     openai_messages.append(gemini_provider.tool_result_message(tool_call, cut_off))
                 continue
-            rounds += 1
+            cut_offs.complete_tool_round()
             for tool_call in tool_calls_to_run:
                 tool_name, tool_input = gemini_provider.tool_call_request(tool_call)
                 undo_snapshot = _maybe_capture_turn_undo_snapshot(
@@ -13434,9 +13431,8 @@ def _stream_assistant_reply_events_gemini(
     last_request_input_tokens = 0
     completed_provider_rounds = []
     try:
-        cut_offs = _CutOffToolRequests(max_tokens)
-        rounds = 0
-        while rounds < 3 or cut_offs.owes_call:
+        cut_offs = _ToolRoundRecovery(max_tokens)
+        while True:
             words_only = cut_offs.words_only
             call_max_tokens = cut_offs.next_call()
             streamed_parts = []
@@ -13493,7 +13489,7 @@ def _stream_assistant_reply_events_gemini(
                 output_tokens=round_usage.get("output_tokens"),
             ))
             tool_calls = [tool_calls_by_index[idx] for idx in sorted(tool_calls_by_index.keys())]
-            if not tool_calls:
+            if not tool_calls or words_only:
                 if not "".join(streamed_parts).strip() and not _has_successful_mutations(executed_mutations):
                     raise ValueError("invalid_response")
                 reply = _finalize_agent_reply(
@@ -13529,7 +13525,7 @@ def _stream_assistant_reply_events_gemini(
                 for tool_call in tool_calls:
                     openai_messages.append(gemini_provider.tool_result_message(tool_call, cut_off))
                 continue
-            rounds += 1
+            cut_offs.complete_tool_round()
             for tool_call in tool_calls:
                 tool_name, tool_input = gemini_provider.tool_call_request(tool_call)
                 yield {"type": "tool_use", "tool": tool_name, "input": tool_input}

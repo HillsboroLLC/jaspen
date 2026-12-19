@@ -221,6 +221,61 @@ def test_both_gemini_loops_never_run_a_cut_off_request(app, db, team, monkeypatc
     assert reply == "Nothing was saved yet."
 
 
+@pytest.mark.parametrize("provider", ["anthropic", "gemini"])
+@pytest.mark.parametrize("stream", [False, True], ids=["json", "stream"])
+def test_three_tool_rounds_have_one_words_only_closing_reply(app, db, team, monkeypatch, ran, provider, stream):
+    thread_id = f"t-exhaustion-{provider}-{stream}"
+    _seed_project(team["owner"], team["org"], thread_id)
+    tools._install_scripted_model(monkeypatch, [])
+    from app.routes import ai_agent
+    sent = []
+    closing_text = "The three requests are complete."
+    if provider == "anthropic":
+        script = [
+            tools._response([tools._tool_block("set_option_attributes", COMPLETE, f"toolu_{i}")], "tool_use")
+            for i in range(3)
+        ] + [tools._response([tools._text_block(closing_text)])]
+
+        def create(client, *, model_name, stream=False, **kwargs):
+            sent.append(kwargs)
+            response = script.pop(0)
+            return (_FakeManager(response) if stream else response), model_name
+
+        monkeypatch.setattr(ai_agent, "_anthropic_message_create", create)
+        words_only = {"type": "none"}
+    else:
+        monkeypatch.setattr(ai_agent, "_gemini_api_key", lambda: "test-key-not-real")
+        script = [_gemini("tool_calls", json.dumps(COMPLETE)) for _ in range(3)]
+        script.append(_gemini("stop", text=closing_text))
+
+        def request(**kwargs):
+            sent.append(kwargs)
+            return _GeminiResponse(script.pop(0))
+
+        monkeypatch.setattr(ai_agent, "_gemini_openai_request", request)
+        words_only = "none"
+
+    selection = {"model_type": "pluto", "llm_model": f"{provider}-test"}
+    args = ("We need two technicians.", [], {}, selection)
+    kwargs = _loop_kwargs(team, thread_id)
+    with app.test_request_context():
+        if stream:
+            state = {}
+            generate = getattr(ai_agent, f"_stream_assistant_reply_events_{provider}")
+            list(generate(*args, state=state, **kwargs))
+            reply = state["reply"]
+        else:
+            generate = getattr(ai_agent, f"_generate_assistant_reply_{provider}")
+            reply = generate(*args, **kwargs)[0]
+
+    assert ran == [("set_option_attributes", COMPLETE)] * 3
+    assert len(sent) == 4
+    assert all("tool_choice" not in call for call in sent[:3])
+    assert sent[3]["tool_choice"] == words_only
+    assert all(call["max_tokens"] == 1500 for call in sent)
+    assert reply == closing_text
+
+
 # ── Billing: a cut-off call is recorded as failed, so it is not part of the charged attempt ──
 
 class _Recorder:
