@@ -166,6 +166,17 @@ def pytest_configure(config):
 
 
 def pytest_collection_modifyitems(config, items):
+    """Skip SQLite-only coverage on Postgres, then keep only this CI shard's files."""
+    _skip_sqlite_only_on_postgres(items)
+    from tests.sharding import select_shard, shard_from_environment
+
+    kept, deselected = select_shard(items, shard_from_environment())
+    if deselected:
+        config.hook.pytest_deselected(items=deselected)
+        items[:] = kept
+
+
+def _skip_sqlite_only_on_postgres(items):
     """Keep deliberately SQLite-specific coverage out of the Postgres job."""
     if not os.environ.get("TEST_DATABASE_URL"):
         return

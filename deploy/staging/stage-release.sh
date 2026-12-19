@@ -118,21 +118,29 @@ echo "PASS G1 release ref (${REF_GATE})"
 # and successful. security-audit is advisory by design in ci.yml
 # (continue-on-error; dependency advisories are tracked separately): a
 # non-success is a WARNING recorded in the manifest, not a stop. Any other
-# non-successful run stops. Staging branch pushes do not run CI today; with no
-# runs at all, local full-suite evidence is required.
+# completed run that did not succeed stops. A push to staging re-runs CI on a
+# sha whose PR run already passed: a required job counts once any run of it
+# for this exact sha completed successfully, so a duplicate run still in
+# progress does not hold the deploy (a failure in any run still stops it).
+# With no runs at all, local full-suite evidence is required.
 readonly REQUIRED_CI_JOBS=(backend backend-postgres frontend secret-scan)
 readonly ADVISORY_CI_JOBS=(security-audit)
 
 # Reads "status conclusion name" lines on stdin. Prints "WARNING ..." lines
 # for advisory jobs and a final "SUMMARY ..." line; returns 1 (reasons on
-# stderr) when a required job is missing or any non-advisory run failed.
+# stderr) when a required job has no successful completed run or any
+# completed non-advisory run failed. Runs still in progress are ignored here.
 evaluate_ci_check_runs() {
-  local status conclusion name job advisory found ok=0 total=0
+  local status conclusion name job advisory found ok=0 total=0 running=0
   local -a successful=() warnings=()
   while read -r status conclusion name; do
     [[ -n "${status}" ]] || continue
     total=$((total + 1))
-    if [[ "${status}" == "completed" && "${conclusion}" == "success" ]]; then
+    if [[ "${status}" != "completed" ]]; then
+      running=$((running + 1))
+      continue
+    fi
+    if [[ "${conclusion}" == "success" ]]; then
       successful+=("${name}")
       continue
     fi
@@ -161,7 +169,7 @@ evaluate_ci_check_runs() {
   for job in "${warnings[@]+"${warnings[@]}"}"; do
     echo "WARNING ${job}"
   done
-  echo "SUMMARY ${total} GitHub Actions CI run(s); required jobs ${REQUIRED_CI_JOBS[*]} all success"
+  echo "SUMMARY ${total} GitHub Actions CI run(s); required jobs ${REQUIRED_CI_JOBS[*]} all success; ${running} still running (ignored)"
 }
 
 # Reads "status conclusion name" lines on stdin and prints one word: "failed"
@@ -248,7 +256,7 @@ if [[ "${CI_STATE}" == "failed" ]]; then
   printf '%s\n' "${check_runs}" | evaluate_ci_check_runs >/dev/null || true
   fail "a required CI job failed for ${SHA}; classify the failure before deploying"
 fi
-if [[ "${CI_STATE}" == "settled" ]] && ci_result="$(printf '%s\n' "${check_runs}" | evaluate_ci_check_runs)"; then
+if [[ "${CI_STATE}" != "none" ]] && ci_result="$(printf '%s\n' "${check_runs}" | evaluate_ci_check_runs)"; then
   CI_SUMMARY="$(printf '%s\n' "${ci_result}" | sed -n 's/^SUMMARY //p')"
   ci_warnings="$(printf '%s\n' "${ci_result}" | sed -n 's/^WARNING //p')"
   if [[ -n "${ci_warnings}" ]]; then

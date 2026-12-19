@@ -1154,6 +1154,34 @@ def test_g0_failed_ci_stops_even_with_evidence(tmp_path):
     assert "classify the failure before deploying" in result.stderr
 
 
+def test_g0_duplicate_run_in_progress_does_not_hold_a_green_sha(tmp_path):
+    """A push to staging re-runs CI on a sha whose PR run already passed."""
+    repo, _, release = _tiered_repo(tmp_path, "refresh_knowledge_signals")
+    runs = "".join(f"{line}\n" for line in REQUIRED_SUCCESS) + (
+        "in_progress null backend\nqueued null backend-postgres\nin_progress null backend shard 3/6\n"
+        "completed success backend shard 1/6\n"
+    )
+    result = _gate(repo, release, tmp_path, runs=runs)
+    assert "PASS G0 Tier 2" in result.stdout, result.stderr
+    assert "3 still running (ignored)" in result.stdout
+
+
+def test_g0_failure_in_a_duplicate_run_still_stops(tmp_path):
+    repo, _, release = _tiered_repo(tmp_path, "refresh_knowledge_signals")
+    runs = "".join(f"{line}\n" for line in REQUIRED_SUCCESS) + "completed failure backend shard 2/6\n"
+    result = _gate(repo, release, tmp_path, runs=runs)
+    assert result.returncode == 1
+    assert "classify the failure before deploying" in result.stderr
+
+
+def test_g0_running_without_any_success_still_needs_evidence(tmp_path):
+    repo, _, release = _tiered_repo(tmp_path, "refresh_knowledge_signals")
+    runs = "in_progress null backend\nin_progress null backend-postgres\ncompleted success frontend\n"
+    result = _gate(repo, release, tmp_path, runs=runs)
+    assert result.returncode == 1
+    assert "PASS G0" not in result.stdout
+
+
 def test_g0_green_ci_passes_any_tier_without_evidence(tmp_path):
     repo, _, release = _tiered_repo(tmp_path, "refresh_knowledge_signals")
     runs = "".join(f"{line}\n" for line in REQUIRED_SUCCESS) + "completed failure security-audit\n"
