@@ -5725,22 +5725,16 @@ def _rubric_reply_needs_recovery(reply, session, actions):
     if choice is None or choice.get("rubric_requirement") == "none":
         return False
 
-    new_rubric_available = _rubric_awaiting_presentation(session)
+    if _rubric_awaiting_presentation(session):
+        return False
     for action in actions or []:
         artifact = (action.get("result") or {}).get("artifact") or {}
         if artifact.get("type") == "rubric" and (artifact.get("data") or {}).get("criteria"):
-            new_rubric_available = True
-            break
+            return False
     rubric = (session or {}).get("scoring_rubric") or {}
-    existing_rubric_available = bool(rubric.get("criteria") and (
+    return not bool(rubric.get("criteria") and (
         rubric.get("presented_at") or rubric.get("criteria_summary_presented_at")
     ))
-    requirement = choice.get("rubric_requirement")
-    if requirement == "new":
-        return not new_rubric_available
-    if requirement == "existing":
-        return not existing_rubric_available
-    return not (new_rubric_available or existing_rubric_available)
 
 
 def _rubric_safe_reply(reply, session, actions):
@@ -17066,7 +17060,23 @@ def _finish_conversation_turn(turn, req, *, reply, usage, actions, mutations, un
                     "rubric": session["scoring_rubric"],
                     "artifact": card,
                 }}])
-        return entries
+
+        # A rubric version may be returned by several actions in the same turn.
+        # Keep its latest card (including approval status), while retaining any
+        # requirement to present it before the reply.
+        rubric_entries_by_version = {}
+        unique_entries = []
+        for entry in reversed(entries):
+            artifact = entry["artifact"]
+            version = artifact["data"].get("version") if artifact["type"] == "rubric" else None
+            if version:
+                if version in rubric_entries_by_version:
+                    if entry.get("before_reply"):
+                        rubric_entries_by_version[version]["before_reply"] = True
+                    continue
+                rubric_entries_by_version[version] = entry
+            unique_entries.append(entry)
+        return list(reversed(unique_entries))
 
     if streaming:
         artifact_messages = apply_artifacts()

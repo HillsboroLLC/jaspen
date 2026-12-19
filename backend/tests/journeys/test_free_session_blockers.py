@@ -462,16 +462,99 @@ def test_gemini_repairs_an_unbacked_rubric_choice(app, db, team, monkeypatch, ra
     assert actions[0]["result"]["artifact"]["type"] == "rubric"
 
 
+@pytest.mark.parametrize("stream", [False, True], ids=["json", "stream"])
+@pytest.mark.parametrize("scenario", ["existing", "new", "undeclared", "duplicate", "revision", "missing-existing"])
+def test_same_turn_rubric_availability_and_cards(client, app, db, team, monkeypatch, stream, scenario):
+    from app.routes import ai_agent
+
+    tools._install_scripted_model(monkeypatch, [])
+    calls = []
+
+    def text(value):
+        return tools._response([tools._text_block(value)])
+
+    def rubric(value):
+        return tools._response([
+            tools._tool_block("set_scoring_rubric", value, f"rubric-{uuid.uuid4().hex[:8]}"),
+        ], "tool_use")
+
+    existing_reply = GROUNDED_REPLY.replace('"rubric_requirement":"new"', '"rubric_requirement":"existing"')
+    revised = copy.deepcopy(RUBRIC_CRITERIA)
+    revised["criteria"][0]["weight"] = 45
+    revised["criteria"][1]["weight"] = 30
+    scripts = {
+        "existing": [rubric(RUBRIC_CRITERIA), text(existing_reply)],
+        "new": [rubric(RUBRIC_CRITERIA), text(GROUNDED_REPLY)],
+        "undeclared": [rubric(RUBRIC_CRITERIA), text(UNSAVED_RUBRIC_REPLY)],
+        "duplicate": [rubric(RUBRIC_CRITERIA), rubric(RUBRIC_CRITERIA), text(GROUNDED_REPLY)],
+        "revision": [rubric(RUBRIC_CRITERIA), rubric(revised), text(GROUNDED_REPLY)],
+        "missing-existing": [text(existing_reply), text(SAFE_PROSE)],
+    }
+    script = scripts[scenario]
+    expected_calls = len(script)
+    expected_reply = script[-1].content[0].text
+
+    def create(_client, *, model_name, stream=False, **kwargs):
+        if "decision recorder" in str(kwargs.get("system") or ""):
+            return text(""), model_name
+        calls.append(copy.deepcopy(kwargs))
+        # If an unnecessary correction occurs on the old path, record that call
+        # and let the turn finish instead of failing on an exhausted mock script.
+        response = script.pop(0) if script else text(SAFE_PROSE)
+        return (_RubricStreamManager(response) if stream else response), model_name
+
+    monkeypatch.setattr(ai_agent, "_anthropic_message_create", create)
+    thread_id = "thread_" + uuid.uuid4().hex[:16]
+    response = client.post(
+        tools.START_URL + ("?stream=1" if stream else ""),
+        headers=tools._headers(app, team["owner"]),
+        json={"thread_id": thread_id, "message": RUBRIC_OPENING},
+    )
+    events = _sse_events(response) if stream else []
+    payload = events[-1] if stream else response.get_json()
+    assert response.status_code == 200, payload
+    assert len(calls) == expected_calls, "Unexpected corrective call after a rubric was saved"
+    assert payload["reply"] == expected_reply
+    assert payload["reply"].strip()
+    if stream:
+        streamed = "".join(event.get("text") or "" for event in events if event.get("type") == "delta")
+        assert streamed.strip() == expected_reply
+
+    session = UserSession.query.filter_by(session_id=thread_id).one().payload
+    response_cards = [m["artifact"] for m in payload["artifact_messages"] if m.get("artifact", {}).get("type") == "rubric"]
+    stored_cards = [m["artifact"] for m in session["chat_history"] if m.get("artifact", {}).get("type") == "rubric"]
+    action_cards = [a["result"]["artifact"] for a in payload["actions"]
+                    if a.get("result", {}).get("artifact", {}).get("type") == "rubric"]
+    # Pending presentation can place a card before the reply in chat history.
+    # The exact artifact versions and their counts must still match the response.
+    assert len(response_cards) == len(stored_cards)
+    assert {c["data"]["version"]: c for c in response_cards} == {c["data"]["version"]: c for c in stored_cards}
+    if scenario == "missing-existing":
+        assert response_cards == []
+        assert not session.get("scoring_rubric")
+        assert "Delivery check:" in str(calls[1]["messages"])
+    else:
+        assert session["scoring_rubric"]["presented_at"]
+        assert "Use this rubric" in payload["reply"]
+        expected_count = 2 if scenario == "revision" else 1
+        assert len(response_cards) == expected_count
+        assert len({card["data"]["version"] for card in response_cards}) == expected_count
+        assert response_cards[-1] == ai_agent._rubric_card(session["scoring_rubric"])
+        if scenario in {"duplicate", "revision"}:
+            assert len(action_cards) == 2
+            assert len({card["data"]["version"] for card in action_cards}) == expected_count
+
+
 def test_pending_and_presented_rubrics_use_existing_delivery_state():
     from app.routes import ai_agent
     rubric = {"approval_status": "proposed", "criteria": [{"label": "Cash flow", "weight": 1}]}
     session = {"scoring_rubric": rubric}
     assert not ai_agent._rubric_reply_needs_recovery(GROUNDED_REPLY, session, [])
     existing = GROUNDED_REPLY.replace('"rubric_requirement":"new"', '"rubric_requirement":"existing"')
-    assert ai_agent._rubric_reply_needs_recovery(existing, session, [])
+    assert not ai_agent._rubric_reply_needs_recovery(existing, session, [])
     rubric["presented_at"] = "2026-12-01T00:00:00Z"
     assert not ai_agent._rubric_reply_needs_recovery(existing, session, [])
-    assert ai_agent._rubric_reply_needs_recovery(GROUNDED_REPLY, session, [])
+    assert not ai_agent._rubric_reply_needs_recovery(GROUNDED_REPLY, session, [])
     card = {"tool": "set_scoring_rubric", "result": {"ok": True, "artifact": ai_agent._rubric_card(rubric)}}
     assert not ai_agent._rubric_reply_needs_recovery(GROUNDED_REPLY, {}, [card])
     assert not ai_agent._rubric_reply_needs_recovery(SAFE_ALTERNATIVE, {}, [])
