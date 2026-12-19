@@ -44,6 +44,13 @@ def observing(observer):
         _current.reset(token)
 
 
+def retry_unusable_attempt():
+    """Keep a delivery-level retry in the existing attempt settlement."""
+    callback = getattr(current(), "retry_unusable_attempt", None)
+    if callback is not None:
+        callback()
+
+
 def input_characters(*parts):
     """Characters of a request's prompt material, for the observer's input bound."""
     total = 0

@@ -59,6 +59,15 @@ HEALTH_INSURANCE_SIGNALS = [
 ]
 
 
+# Synthetic first-turn reply with a rubric-dependent choice and no rubric tool call.
+UNSAVED_RUBRIC_REPLY = (
+    "I propose a rubric balancing margin, reliability and cash flow. Does it fit?\n"
+    '[[choice]]\n{"question":"How should we continue?","options":'
+    '[{"label":"Use this rubric and score all options"},{"label":"Adjust the rubric first"},'
+    '{"label":"Answer one question first"}],"allow_text":true,"allow_multi":false}\n[[/choice]]'
+)
+
+
 def complete(payload):
     return json.dumps(payload)
 

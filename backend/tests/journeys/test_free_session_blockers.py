@@ -7,14 +7,19 @@
 3. Request limits follow the billed organization's plan, and Free's limits fit a full decision session.
 """
 
+import copy
 import json
 import types
+import uuid
 
 import pytest
 
 from app.ai_providers import anthropic as anthropic_provider
 from app.ai_providers import gemini as gemini_provider
 from app.ai_providers import observer
+from app.models import UserSession
+from tests.ai_reply_patterns import UNSAVED_RUBRIC_REPLY
+from tests.journeys.test_conversation_turn_lifecycle import _sse_events
 from tests.journeys import test_turn_project_tools as tools
 from tests.journeys.test_turn_project_tools import (  # noqa: F401  (fixtures)
     _disable_rate_limiting_for_this_file, _headers, _seed_project, team,
@@ -276,6 +281,176 @@ def test_three_tool_rounds_have_one_words_only_closing_reply(app, db, team, monk
     assert reply == closing_text
 
 
+# ── Rubric delivery: the model must ground rubric actions in a real card ──
+
+class _RubricStream(_FakeStream):
+    def __iter__(self):
+        return iter([
+            types.SimpleNamespace(type="content_block_delta",
+                                  delta=types.SimpleNamespace(type="text_delta", text=block.text))
+            for block in self.message.content if block.type == "text"
+        ])
+
+
+class _RubricStreamManager(_FakeManager):
+    def __init__(self, message):
+        self.stream = _RubricStream(message)
+
+
+RUBRIC_OPENING = (
+    "Choose between outsourcing distribution at a 10% margin, opening a depot at a 15% margin, "
+    "or keeping our current partner at an 8% margin. Reliability and cash flow matter."
+)
+RUBRIC_CRITERIA = {
+    "criteria_source": "jaspen",
+    "criteria": [
+        {"label": "Margin", "weight": 40},
+        {"label": "Reliability", "weight": 35},
+        {"label": "Cash flow", "weight": 25},
+    ],
+}
+SAFE_ALTERNATIVE = (
+    "We can compare the options at the information we have.\n"
+    '[[choice]]\n{"question":"What should we do next?","options":[{"label":"Compare the options"}],'
+    '"rubric_requirement":"none"}\n[[/choice]]'
+)
+GROUNDED_REPLY = UNSAVED_RUBRIC_REPLY.replace('"allow_multi":false', '"allow_multi":false,"rubric_requirement":"new"')
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["json", "stream"])
+@pytest.mark.parametrize("scenario", ["omitted", "normal", "invalid", "cutoff", "alternative", "failed_recovery", "unverified_recovery"])
+def test_first_turn_rubric_delivery(client, app, db, team, monkeypatch, stream, scenario):
+    from app.routes import ai_agent
+    tools._install_scripted_model(monkeypatch, [])
+    calls = []
+    local_calls = []
+
+    def text(value):
+        return tools._response([tools._text_block(value)])
+
+    def rubric(value, stop="tool_use"):
+        return tools._response([tools._tool_block("set_scoring_rubric", value, f"rubric-{uuid.uuid4().hex[:8]}")], stop)
+
+    scripts = {
+        "omitted": [text(UNSAVED_RUBRIC_REPLY), rubric(RUBRIC_CRITERIA), text(GROUNDED_REPLY)],
+        "normal": [rubric(RUBRIC_CRITERIA), text(GROUNDED_REPLY)],
+        "invalid": [rubric({"criteria": []}), rubric(RUBRIC_CRITERIA), text(GROUNDED_REPLY)],
+        "cutoff": [rubric({"criteria": []}, "max_tokens"), rubric(RUBRIC_CRITERIA), text(GROUNDED_REPLY)],
+        "alternative": [text(UNSAVED_RUBRIC_REPLY), text(SAFE_ALTERNATIVE)],
+        "failed_recovery": [text(UNSAVED_RUBRIC_REPLY), rubric({"criteria": []}), text(SAFE_ALTERNATIVE)],
+        "unverified_recovery": [text(UNSAVED_RUBRIC_REPLY), text(UNSAVED_RUBRIC_REPLY)],
+    }
+    script = scripts[scenario]
+    expected = len(script)
+
+    def create(_client, *, model_name, stream=False, **kwargs):
+        if "decision recorder" in str(kwargs.get("system") or ""):
+            return tools._response([tools._text_block("")]), model_name
+        calls.append(copy.deepcopy(kwargs))
+        response = script.pop(0)
+        return (_RubricStreamManager(response) if stream else response), model_name
+
+    real = ai_agent._execute_local_tool
+
+    def spy(tool_name, tool_input, **kwargs):
+        local_calls.append(tool_name)
+        return real(tool_name, tool_input, **kwargs)
+
+    monkeypatch.setattr(ai_agent, "_anthropic_message_create", create)
+    monkeypatch.setattr(ai_agent, "_execute_local_tool", spy)
+    thread_id = "thread_" + uuid.uuid4().hex[:16]
+    response = client.post(
+        tools.START_URL + ("?stream=1" if stream else ""),
+        headers=tools._headers(app, team["owner"]),
+        json={"thread_id": thread_id, "message": RUBRIC_OPENING},
+    )
+    events = _sse_events(response) if stream else []
+    payload = events[-1] if stream else response.get_json()
+    assert response.status_code == 200, payload
+    assert len(calls) == expected
+    row = UserSession.query.filter_by(session_id=thread_id).one()
+    session = row.payload
+    cards = [m["artifact"] for m in session["chat_history"] if m.get("artifact", {}).get("type") == "rubric"]
+    text_messages = [m["content"] for m in session["chat_history"] if m["role"] == "assistant" and not m.get("artifact")]
+    reply = "\n".join(text_messages)
+    if scenario in {"omitted", "normal", "invalid", "cutoff"}:
+        assert len(cards) == 1
+        assert cards[0] == ai_agent._rubric_card(session["scoring_rubric"])
+        assert session["scoring_rubric"]["presented_at"]
+        assert "Use this rubric" in reply
+    else:
+        assert cards == []
+        assert not session.get("scoring_rubric")
+        assert "Use this rubric" not in reply
+        assert "Adjust the rubric" not in reply
+        if scenario != "unverified_recovery":
+            assert "Compare the options" in reply
+    if stream:
+        streamed = "".join(str(event.get("text") or "") for event in events if event.get("type") == "delta")
+        # Only the verified final answer, never the discarded proposal, reaches the stream.
+        assert streamed.count("Use this rubric") <= (1 if cards else 0)
+    if scenario in {"invalid", "cutoff"}:
+        results = [item for msg in calls[1]["messages"] for item in
+                   (msg["content"] if isinstance(msg.get("content"), list) else [])
+                   if isinstance(item, dict) and item.get("type") == "tool_result"]
+        assert any(json.loads(result["content"]).get("code") == (
+            "invalid_rubric" if scenario == "invalid" else "tool_input_cut_off"
+        ) for result in results)
+    if scenario == "cutoff":
+        assert local_calls.count("set_scoring_rubric") == 1
+        trace = [mutation for message in session["chat_history"] for mutation in message.get("mutations", [])]
+        assert {"tool": "set_scoring_rubric", "success": False, "code": "tool_input_cut_off"} in trace
+    if scenario == "normal":
+        assert local_calls.count("set_scoring_rubric") == 1
+    if scenario == "omitted":
+        assert calls[2]["tool_choice"] == {"type": "none"}
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["json", "stream"])
+def test_gemini_repairs_an_unbacked_rubric_choice(app, db, team, monkeypatch, ran, stream):
+    thread_id = f"t-rubric-gemini-{stream}"
+    _seed_project(team["owner"], team["org"], thread_id)
+    tools._install_scripted_model(monkeypatch, [])
+    from app.routes import ai_agent
+    monkeypatch.setattr(ai_agent, "_gemini_api_key", lambda: "test-key-not-real")
+    tool = _gemini("tool_calls", json.dumps(RUBRIC_CRITERIA))
+    tool["choices"][0]["message"]["tool_calls"][0]["function"]["name"] = "set_scoring_rubric"
+    script = [_gemini("stop", text=UNSAVED_RUBRIC_REPLY), tool, _gemini("stop", text=GROUNDED_REPLY)]
+    sent = []
+
+    def request(**kwargs):
+        sent.append(copy.deepcopy(kwargs))
+        return _GeminiResponse(script.pop(0))
+
+    monkeypatch.setattr(ai_agent, "_gemini_openai_request", request)
+    args = (RUBRIC_OPENING, [], {}, {"model_type": "pluto", "llm_model": "gemini-test"})
+    kwargs = _loop_kwargs(team, thread_id)
+    with app.test_request_context():
+        if stream:
+            state = {}
+            list(ai_agent._stream_assistant_reply_events_gemini(*args, state=state, **kwargs))
+            reply, actions = state["reply"], state["actions"]
+        else:
+            reply, _usage, actions, _mutations, _undo = ai_agent._generate_assistant_reply_gemini(*args, **kwargs)
+    assert not script
+    assert sent[-1]["tool_choice"] == "none"
+    assert ran == [("set_scoring_rubric", RUBRIC_CRITERIA)]
+    assert reply == GROUNDED_REPLY
+    assert actions[0]["result"]["artifact"]["type"] == "rubric"
+
+
+def test_pending_and_presented_rubrics_use_existing_delivery_state():
+    from app.routes import ai_agent
+    rubric = {"approval_status": "proposed", "criteria": [{"label": "Cash flow", "weight": 1}]}
+    session = {"scoring_rubric": rubric}
+    assert not ai_agent._rubric_reply_needs_recovery(GROUNDED_REPLY, session, [])
+    rubric["presented_at"] = "2026-12-01T00:00:00Z"
+    existing = GROUNDED_REPLY.replace('"rubric_requirement":"new"', '"rubric_requirement":"existing"')
+    assert not ai_agent._rubric_reply_needs_recovery(existing, session, [])
+    assert ai_agent._rubric_reply_needs_recovery(GROUNDED_REPLY, session, [])
+    assert not ai_agent._rubric_reply_needs_recovery(SAFE_ALTERNATIVE, {}, [])
+
+
 # ── Billing: a cut-off call is recorded as failed, so it is not part of the charged attempt ──
 
 class _Recorder:
@@ -340,7 +515,8 @@ def test_gemini_cut_off_tool_requests_are_recorded_as_failed(monkeypatch):
     assert [c["outcome"] for c in recorder.calls] == ["failed", "succeeded"]
 
 
-def test_the_call_after_a_cut_off_opens_a_new_attempt_so_the_cut_off_is_absorbed():
+@pytest.mark.parametrize("unusable_draft", [False, True], ids=["cutoff", "rubric-repair"])
+def test_the_call_after_a_failed_delivery_opens_a_new_attempt(unusable_draft):
     """The existing Phase 12 rule: only the delivering attempt is charged; earlier attempts are absorbed."""
     from app.billing_runtime_ai import Phase12CallRecorder
 
@@ -363,13 +539,19 @@ def test_the_call_after_a_cut_off_opens_a_new_attempt_so_the_cut_off_is_absorbed
 
     ctx = Ctx()
     recorder = Phase12CallRecorder(ctx)
-    for outcome, error in (("succeeded", None), ("failed", anthropic_provider.TruncatedToolCall("cut off")),
-                           ("succeeded", None)):
+    failed = ("succeeded", None) if unusable_draft else ("failed", anthropic_provider.TruncatedToolCall("cut off"))
+    for index, (outcome, error) in enumerate((("succeeded", None), failed, ("succeeded", None))):
+        if unusable_draft and index == 2:
+            with observer.observing(recorder):
+                observer.retry_unusable_attempt()
         handle = recorder.before_call("anthropic", "m", {"max_output_tokens": 1500, "input_characters": 10})
         recorder.after_call(handle, outcome, input_tokens=10, output_tokens=1500, error=error)
 
     assert [(c["attempt_number"], c["outcome"], c["error_category"]) for c in ctx.recorded] == [
-        (1, "succeeded", None), (1, "failed", "TruncatedToolCall"), (2, "succeeded", None)]
+        (1, "succeeded", None),
+        (1, "succeeded", None) if unusable_draft else (1, "failed", "TruncatedToolCall"),
+        (2, "succeeded", None),
+    ]
     assert recorder.delivered_attempt == 2  # the cut-off call's attempt is not charged
 
 

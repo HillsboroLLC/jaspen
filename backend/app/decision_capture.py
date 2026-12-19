@@ -32,8 +32,8 @@ MEASURED_OUTCOME_STATUSES = frozenset({
 _CONTENT_LIMIT = 240
 
 
-def parse_choice_block(text):
-    """The choice card embedded in one assistant message, or None."""
+def choice_block_payload(text):
+    """Decode the assistant’s structured choice payload, including delivery metadata."""
     raw = str(text or '')
     start = raw.find(CHOICE_OPEN)
     if start < 0:
@@ -45,6 +45,12 @@ def parse_choice_block(text):
         parsed = json.loads(raw[start + len(CHOICE_OPEN):end].strip())
     except (TypeError, ValueError):
         return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def parse_choice_block(text):
+    """The choice card embedded in one assistant message, or None."""
+    parsed = choice_block_payload(text)
     if not isinstance(parsed, dict) or not isinstance(parsed.get('options'), list):
         return None
     options = []

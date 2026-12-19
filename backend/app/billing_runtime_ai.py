@@ -119,7 +119,8 @@ class Phase12CallRecorder:
     ``check_call(...)``, ``record_call(...)`` and ``now()``. The first request
     opens attempt 1. A request after a failed one (a fallback candidate or a
     retry) opens a new attempt; a request after a successful one is the next
-    tool iteration of the same attempt. ``delivered_attempt`` is the attempt of
+    tool iteration of the same attempt unless delivery rejects the preceding
+    draft and requests a replacement. ``delivered_attempt`` is the attempt of
     the last successful request.
     """
 
@@ -133,6 +134,10 @@ class Phase12CallRecorder:
         self.delivered_attempt = None
         self.recorded_calls = 0
         self._previous_input = None  # (prompt characters, exact input tokens) of the last reported call
+
+    def retry_unusable_attempt(self):
+        """A successful provider response could not deliver the requested result."""
+        self._new_attempt = True
 
     def before_call(self, provider, model, request):
         if self._attempt is None or self._new_attempt:
