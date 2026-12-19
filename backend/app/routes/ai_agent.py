@@ -5717,54 +5717,54 @@ def _tool_round_max_output_tokens(plan_cap):
     return max(int(plan_cap or 0), allowance)
 
 
-def _rubric_reply_needs_recovery(reply, session, actions, *, require_declaration=False):
+def _rubric_reply_needs_recovery(reply, session, actions):
     """Check declared rubric dependencies against the actual card or presented state."""
-    from ..decision_capture import CHOICE_OPEN, choice_block_payload
+    from ..decision_capture import choice_block_payload
 
     choice = choice_block_payload(reply)
-    requirement = choice.get("rubric_requirement") if choice else None
-    if requirement == "none":
+    if choice is None or choice.get("rubric_requirement") == "none":
         return False
 
-    rubric_action = next((
-        action for action in reversed(actions or [])
-        if action.get("tool") in {"set_scoring_rubric", "show_scoring_rubric"}
-    ), None)
-    failed_rubric = bool(rubric_action and not rubric_action["result"].get("ok"))
-    if choice is None and CHOICE_OPEN not in str(reply or "") and not failed_rubric and not require_declaration:
-        return False
-
-    if not failed_rubric:
-        for action in reversed(actions or []):
-            result = action.get("result") or {}
-            artifact = result.get("artifact") or {}
-            if artifact.get("type") == "rubric" and (artifact.get("data") or {}).get("criteria"):
-                return False
-        if _rubric_awaiting_presentation(session):
-            return False
-        rubric = (session or {}).get("scoring_rubric") or {}
-        if requirement != "new" and rubric.get("criteria") and (
-            rubric.get("presented_at") or rubric.get("criteria_summary_presented_at")
-        ):
-            return False
-
-    # An undeclared choice with no visible rubric is unverified. Give the AI
-    # the chance to declare it unrelated or supply the missing rubric.
-    return True
+    new_rubric_available = _rubric_awaiting_presentation(session)
+    for action in actions or []:
+        artifact = (action.get("result") or {}).get("artifact") or {}
+        if artifact.get("type") == "rubric" and (artifact.get("data") or {}).get("criteria"):
+            new_rubric_available = True
+            break
+    rubric = (session or {}).get("scoring_rubric") or {}
+    existing_rubric_available = bool(rubric.get("criteria") and (
+        rubric.get("presented_at") or rubric.get("criteria_summary_presented_at")
+    ))
+    requirement = choice.get("rubric_requirement")
+    if requirement == "new":
+        return not new_rubric_available
+    if requirement == "existing":
+        return not existing_rubric_available
+    return not (new_rubric_available or existing_rubric_available)
 
 
-def _rubric_safe_reply(reply, session, actions, *, require_declaration=False):
-    if _rubric_reply_needs_recovery(reply, session, actions, require_declaration=require_declaration):
-        return ""
-    return reply
+def _rubric_safe_reply(reply, session, actions):
+    """Omit an unverified choice block while retaining the model's own prose."""
+    from ..decision_capture import CHOICE_OPEN, CHOICE_CLOSE
+
+    if not _rubric_reply_needs_recovery(reply, session, actions):
+        return reply
+    start = reply.index(CHOICE_OPEN)
+    end = reply.index(CHOICE_CLOSE, start) + len(CHOICE_CLOSE)
+    return (reply[:start] + reply[end:]).strip()
 
 
-def _rubric_stream_replaced(state):
-    return state.get("rubric_recovered") or any(
-        action.get("tool") in {"set_scoring_rubric", "show_scoring_rubric"}
-        and not (action.get("result") or {}).get("ok")
-        for action in state.get("actions") or []
-    )
+def _stream_delivered_reply(buffered, reply):
+    """Preserve tool events and replace text only when the delivered reply differs."""
+    streamed_text = "".join(event.get("text") or "" for event in buffered if event.get("type") == "delta")
+    if reply is None or streamed_text == reply:
+        yield from buffered
+        return
+    for event in buffered:
+        if event.get("type") != "delta":
+            yield event
+    if reply:
+        yield {"type": "delta", "text": reply}
 
 
 class _ToolRoundRecovery:
@@ -5837,7 +5837,6 @@ class _ToolRoundRecovery:
     def track_rubric_result(self, tool_name, result):
         if tool_name == "set_scoring_rubric" and isinstance(result, dict) and not result.get("ok"):
             self.failed_rubric_requests += 1
-            provider_observer.retry_unusable_attempt()
 
     def track_cutoff(self, tool_names, result, actions, mutations):
         for tool_name in tool_names:
@@ -12771,9 +12770,7 @@ def _generate_assistant_reply_anthropic(
             user_id=user_id,
             thread_id=thread_id,
         )
-        reply = _rubric_safe_reply(
-            reply, session, executed_actions, require_declaration=recovery.rubric_recovery_requested,
-        )
+        reply = _rubric_safe_reply(reply, session, executed_actions)
         usage = {
             "provider": "anthropic",
             "model": resolved_model_name,
@@ -12859,7 +12856,6 @@ def _stream_assistant_reply_events_anthropic(
     fallback_reply = ""
     state.update({
         "reply": fallback_reply,
-        "rubric_recovered": False,
         "usage": {"provider": "heuristic", "model": None, "input_tokens": 0, "output_tokens": 0, "total_tokens": 0},
         "actions": [],
         "mutations": [],
@@ -12996,7 +12992,6 @@ def _stream_assistant_reply_events_anthropic(
                     _anthropic_response_text(final_message), session, executed_actions, can_mutate,
                 )
                 if followup:
-                    state["rubric_recovered"] = True
                     streamed_reply_parts.clear()
                     messages.extend(followup)
                     budget_result = plan_context_request(
@@ -13361,9 +13356,7 @@ def _generate_assistant_reply_gemini(
                     user_id=user_id,
                     thread_id=thread_id,
                 )
-                reply = _rubric_safe_reply(
-                    reply, session, executed_actions, require_declaration=recovery.rubric_recovery_requested,
-                )
+                reply = _rubric_safe_reply(reply, session, executed_actions)
                 total_usage["provider"] = "gemini"
                 total_usage["model"] = model_name
                 total_usage["context_budget"] = with_provider_reported_tokens(
@@ -13521,7 +13514,6 @@ def _stream_assistant_reply_events_gemini(
     fallback_reply = ""
     state.update({
         "reply": fallback_reply,
-        "rubric_recovered": False,
         "usage": {"provider": "gemini", "model": None, "input_tokens": 0, "output_tokens": 0, "total_tokens": 0},
         "actions": [],
         "mutations": [],
@@ -13652,7 +13644,6 @@ def _stream_assistant_reply_events_gemini(
                     "".join(streamed_parts), session, executed_actions, can_mutate,
                 )
                 if followup:
-                    state["rubric_recovered"] = True
                     openai_messages.extend(followup)
                     continue
                 if not "".join(streamed_parts).strip() and not _has_successful_mutations(executed_mutations):
@@ -14574,16 +14565,11 @@ def _stream_assistant_reply_events_core(
         if isinstance(state, dict):
             original_reply = str(state.get("reply") or "")
             state["reply"] = _sanitize_assistant_numeric_claims(
-                _rubric_safe_reply(original_reply, session, state.get("actions"),
-                                   require_declaration=bool(state.get("rubric_recovered"))),
+                _rubric_safe_reply(original_reply, session, state.get("actions")),
                 user_message=user_message, session=session,
                 user_id=user_id, thread_id=thread_id, actions=state.get("actions"), project=project,
             )
-            if state["reply"] == original_reply and not _rubric_stream_replaced(state):
-                for payload in buffered:
-                    yield payload
-            elif state["reply"]:
-                yield {"type": "delta", "text": state["reply"]}
+        yield from _stream_delivered_reply(buffered, state.get("reply") if isinstance(state, dict) else None)
         if isinstance(state, dict) and isinstance(state.get("usage"), dict):
             state["usage"] = attach_governance(
                 state.get("usage"),
@@ -14641,21 +14627,15 @@ def _stream_assistant_reply_events_core(
             if isinstance(state, dict):
                 original_reply = str(state.get("reply") or "")
                 state["reply"] = _sanitize_assistant_numeric_claims(
-                    _rubric_safe_reply(original_reply, session, state.get("actions"),
-                                       require_declaration=bool(state.get("rubric_recovered"))),
+                    _rubric_safe_reply(original_reply, session, state.get("actions")),
                     user_message=user_message, session=session,
                     user_id=user_id, thread_id=thread_id, actions=state.get("actions"), project=project,
                 )
-            for payload in buffered:
-                yielded_any = yielded_any or (payload.get("type") == "delta" and bool(payload.get("text")))
-            if not isinstance(state, dict) or (
-                str(state.get("reply") or "") == original_reply and not _rubric_stream_replaced(state)
-            ):
-                for payload in buffered:
-                    yield payload
-            elif state.get("reply"):
-                yielded_any = True
-                yield {"type": "delta", "text": state["reply"]}
+            delivered_reply = state.get("reply") if isinstance(state, dict) else None
+            yielded_any = bool(delivered_reply) or any(
+                payload.get("type") == "delta" and bool(payload.get("text")) for payload in buffered
+            )
+            yield from _stream_delivered_reply(buffered, delivered_reply)
             if isinstance(state, dict) and (state.get("usage") or {}).get("provider") == "heuristic":
                 raise ValueError("invalid_response")
             if isinstance(state, dict) and isinstance(state.get("usage"), dict):

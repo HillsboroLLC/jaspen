@@ -315,10 +315,15 @@ SAFE_ALTERNATIVE = (
     '"rubric_requirement":"none"}\n[[/choice]]'
 )
 GROUNDED_REPLY = UNSAVED_RUBRIC_REPLY.replace('"allow_multi":false', '"allow_multi":false,"rubric_requirement":"new"')
+UNRELATED_CHOICE = SAFE_ALTERNATIVE.replace(',"rubric_requirement":"none"', '')
+SAFE_PROSE = "Cash flow and reliability are the main trade-offs. We can compare the options."
 
 
 @pytest.mark.parametrize("stream", [False, True], ids=["json", "stream"])
-@pytest.mark.parametrize("scenario", ["omitted", "normal", "invalid", "cutoff", "alternative", "failed_recovery", "unverified_recovery"])
+@pytest.mark.parametrize("scenario", [
+    "omitted", "normal", "invalid", "cutoff", "alternative", "failed_recovery", "unverified_recovery",
+    "unrelated_choice", "failed_prose", "recovered_prose", "rubric_unavailable",
+])
 def test_first_turn_rubric_delivery(client, app, db, team, monkeypatch, stream, scenario):
     from app.routes import ai_agent
     tools._install_scripted_model(monkeypatch, [])
@@ -339,6 +344,12 @@ def test_first_turn_rubric_delivery(client, app, db, team, monkeypatch, stream, 
         "alternative": [text(UNSAVED_RUBRIC_REPLY), text(SAFE_ALTERNATIVE)],
         "failed_recovery": [text(UNSAVED_RUBRIC_REPLY), rubric({"criteria": []}), text(SAFE_ALTERNATIVE)],
         "unverified_recovery": [text(UNSAVED_RUBRIC_REPLY), text(UNSAVED_RUBRIC_REPLY)],
+        "unrelated_choice": [text(UNRELATED_CHOICE), text(UNRELATED_CHOICE)],
+        "failed_prose": [rubric({"criteria": []}), text(SAFE_PROSE)],
+        "recovered_prose": [text(UNSAVED_RUBRIC_REPLY), text(SAFE_PROSE)],
+        "rubric_unavailable": [tools._response([
+            tools._tool_block("show_scoring_rubric", {}, "missing-rubric"),
+        ], "tool_use"), text(SAFE_PROSE)],
     }
     script = scripts[scenario]
     expected = len(script)
@@ -383,12 +394,24 @@ def test_first_turn_rubric_delivery(client, app, db, team, monkeypatch, stream, 
         assert not session.get("scoring_rubric")
         assert "Use this rubric" not in reply
         assert "Adjust the rubric" not in reply
-        if scenario != "unverified_recovery":
+        assert reply.strip()
+        if scenario == "unverified_recovery":
+            assert reply == UNSAVED_RUBRIC_REPLY.split("[[choice]]")[0].strip()
+        elif scenario == "unrelated_choice":
+            assert reply == UNRELATED_CHOICE.split("[[choice]]")[0].strip()
+        elif scenario in {"failed_prose", "recovered_prose", "rubric_unavailable"}:
+            assert reply == SAFE_PROSE
+        else:
             assert "Compare the options" in reply
+        assert not any(
+            "This reply didn't finish" in str(m.get("artifact") or "")
+            for m in session["chat_history"]
+        )
     if stream:
         streamed = "".join(str(event.get("text") or "") for event in events if event.get("type") == "delta")
         # Only the verified final answer, never the discarded proposal, reaches the stream.
         assert streamed.count("Use this rubric") <= (1 if cards else 0)
+        assert streamed.strip() == reply.strip()
     if scenario in {"invalid", "cutoff"}:
         results = [item for msg in calls[1]["messages"] for item in
                    (msg["content"] if isinstance(msg.get("content"), list) else [])
@@ -444,11 +467,31 @@ def test_pending_and_presented_rubrics_use_existing_delivery_state():
     rubric = {"approval_status": "proposed", "criteria": [{"label": "Cash flow", "weight": 1}]}
     session = {"scoring_rubric": rubric}
     assert not ai_agent._rubric_reply_needs_recovery(GROUNDED_REPLY, session, [])
-    rubric["presented_at"] = "2026-12-01T00:00:00Z"
     existing = GROUNDED_REPLY.replace('"rubric_requirement":"new"', '"rubric_requirement":"existing"')
+    assert ai_agent._rubric_reply_needs_recovery(existing, session, [])
+    rubric["presented_at"] = "2026-12-01T00:00:00Z"
     assert not ai_agent._rubric_reply_needs_recovery(existing, session, [])
     assert ai_agent._rubric_reply_needs_recovery(GROUNDED_REPLY, session, [])
+    card = {"tool": "set_scoring_rubric", "result": {"ok": True, "artifact": ai_agent._rubric_card(rubric)}}
+    assert not ai_agent._rubric_reply_needs_recovery(GROUNDED_REPLY, {}, [card])
     assert not ai_agent._rubric_reply_needs_recovery(SAFE_ALTERNATIVE, {}, [])
+    failed = {"tool": "set_scoring_rubric", "result": {"ok": False, "code": "invalid_rubric"}}
+    assert not ai_agent._rubric_reply_needs_recovery(existing, session, [failed])
+    assert not ai_agent._rubric_reply_needs_recovery(SAFE_PROSE, {}, [failed])
+
+
+def test_stream_replaces_only_text_and_preserves_tool_events():
+    from app.routes import ai_agent
+    tool_use = {"type": "tool_use", "tool": "set_scoring_rubric"}
+    tool_result = {"type": "tool_result", "tool": "set_scoring_rubric", "ok": False}
+    draft = [{"type": "delta", "text": UNSAVED_RUBRIC_REPLY}, tool_use, tool_result,
+             {"type": "delta", "text": SAFE_PROSE}]
+    assert list(ai_agent._stream_delivered_reply(draft, SAFE_PROSE)) == [
+        tool_use, tool_result, {"type": "delta", "text": SAFE_PROSE},
+    ]
+    answer = [tool_use, tool_result, {"type": "delta", "text": SAFE_PROSE}]
+    assert list(ai_agent._stream_delivered_reply(answer, SAFE_PROSE)) == answer
+    assert list(ai_agent._stream_delivered_reply(draft, "")) == [tool_use, tool_result]
 
 
 # ── Billing: a cut-off call is recorded as failed, so it is not part of the charged attempt ──
@@ -515,10 +558,11 @@ def test_gemini_cut_off_tool_requests_are_recorded_as_failed(monkeypatch):
     assert [c["outcome"] for c in recorder.calls] == ["failed", "succeeded"]
 
 
-@pytest.mark.parametrize("unusable_draft", [False, True], ids=["cutoff", "rubric-repair"])
-def test_the_call_after_a_failed_delivery_opens_a_new_attempt(unusable_draft):
-    """The existing Phase 12 rule: only the delivering attempt is charged; earlier attempts are absorbed."""
+@pytest.mark.parametrize("delivery", ["cutoff", "rubric-repair", "failed-rubric-save"])
+def test_delivery_attempts_for_rubric_and_cutoff_recovery(delivery):
+    """A tool failure within a delivered turn differs from discarding a provider draft."""
     from app.billing_runtime_ai import Phase12CallRecorder
+    from app.routes import ai_agent
 
     class Ctx:
         def __init__(self):
@@ -539,20 +583,26 @@ def test_the_call_after_a_failed_delivery_opens_a_new_attempt(unusable_draft):
 
     ctx = Ctx()
     recorder = Phase12CallRecorder(ctx)
-    failed = ("succeeded", None) if unusable_draft else ("failed", anthropic_provider.TruncatedToolCall("cut off"))
+    failed = ("failed", anthropic_provider.TruncatedToolCall("cut off")) if delivery == "cutoff" else ("succeeded", None)
     for index, (outcome, error) in enumerate((("succeeded", None), failed, ("succeeded", None))):
-        if unusable_draft and index == 2:
+        if delivery == "rubric-repair" and index == 2:
             with observer.observing(recorder):
                 observer.retry_unusable_attempt()
+        elif delivery == "failed-rubric-save" and index == 2:
+            recovery = ai_agent._ToolRoundRecovery(1500)
+            with observer.observing(recorder):
+                recovery.track_rubric_result("set_scoring_rubric", {"ok": False, "code": "invalid_rubric"})
+            assert recovery.failed_rubric_requests == 1
         handle = recorder.before_call("anthropic", "m", {"max_output_tokens": 1500, "input_characters": 10})
         recorder.after_call(handle, outcome, input_tokens=10, output_tokens=1500, error=error)
 
+    delivering_attempt = 1 if delivery == "failed-rubric-save" else 2
     assert [(c["attempt_number"], c["outcome"], c["error_category"]) for c in ctx.recorded] == [
         (1, "succeeded", None),
-        (1, "succeeded", None) if unusable_draft else (1, "failed", "TruncatedToolCall"),
-        (2, "succeeded", None),
+        (1, "failed", "TruncatedToolCall") if delivery == "cutoff" else (1, "succeeded", None),
+        (delivering_attempt, "succeeded", None),
     ]
-    assert recorder.delivered_attempt == 2  # the cut-off call's attempt is not charged
+    assert recorder.delivered_attempt == delivering_attempt
 
 
 # ── Request limits ──
