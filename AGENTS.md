@@ -10,16 +10,20 @@ If a task conflicts with either, stop and ask. Don't resolve it yourself.
 
 The AI owns the conversation, the user's intent, and the judgment. The code owns the numbers, the truth, permissions, and money. Don't add keyword or phrase-matching rules that decide what a user meant. If code needs intent, have the AI state it explicitly (for example through a tool call) and check that.
 
-## Root-cause engineering standard
+## Connected changes: no patchwork
 
-- Trace an issue through its authoritative data model, persistence, API, transformation, component, and styles before editing it. Fix the responsible implementation directly; do not add compensating display logic or competing state.
-- Reuse the existing abstraction when it owns the behavior. Avoid duplicate helpers, redundant fallbacks, unnecessary conditionals, appended CSS overrides, and new architecture when the existing design can be corrected.
-- Add focused regression coverage for the underlying behavior, then review the final diff for dead code, redundancy, accidental scope expansion, and backward-compatibility risks.
+Every change must be cohesive and comprehensive. This applies to every task, including small fixes and corrections, without Lydia having to ask.
+
+- **Before editing, follow the connections.** Trace the behavior through its authoritative data model, persistence, API, transformation, component and styles. Find what calls the code you're changing, what it calls, every other place that does the same job (other AI providers, streaming and non-streaming, chat and workspace, reports and exports), and its tests. Follow only what is connected; don't audit the whole app.
+- **Fix the cause once, in the shared place.** Reuse or extend the implementation that owns the behavior. Don't add compensating display logic, competing state, duplicate helpers, redundant fallbacks, unnecessary conditionals, appended CSS overrides, a special case for one symptom, or new architecture when the existing design can be corrected. Remove what the change replaces.
+- **After editing, walk the connections again.** Check that each connected piece still makes sense with the change and that nothing that worked before is lost. Add focused regression coverage for the underlying behavior and its neighbors, not only the reported case. Review the final diff for dead code, redundancy, accidental scope expansion, and backward-compatibility risks.
+- **What counts as in scope:** connected code that must change for this fix to be complete and consistent is part of the task. Unrelated problems are not: list them, don't fix them. If completing the fix would change approved behavior or grow well beyond the request, stop and ask Lydia.
 - If the affected area contains overlapping, contradictory, or accumulated patchwork, **stop before modifying it**. Report the exact files and functions, the conflicting behavior, dependencies and risks, and what a coherent correction would require. Mark it for review and wait for approval; do not refactor, work around, disable, move, or delete it. Independent tasks may continue only when they do not touch that area.
+- **Report it:** name the connections you checked, what you changed in each, and anything connected that you left alone and why.
 
 ## Working rules
 
-- **Scope:** do only the assigned task. List anything else you notice in your report; don't fix it.
+- **Scope:** do only the assigned task, completely, including the connected code it needs (see "Connected changes"). List unrelated problems in your report; don't fix them.
 - **Protect approved behavior.** Before changing anything, check what already-approved behavior it could affect. These must keep working:
   - a blank session starts clean (Balanced is the only default; no kit, data source, or carried-over context);
   - workflow steps advance only on real events;
