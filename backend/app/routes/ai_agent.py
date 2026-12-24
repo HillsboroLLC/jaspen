@@ -2237,9 +2237,14 @@ def _intake_context_prompt_suffix(intake_context):
     objective = normalize_strategy_objective(intake_context.get("objective"), default="balanced")
     guidance = INTAKE_OBJECTIVE_GUIDANCE.get(objective, INTAKE_OBJECTIVE_GUIDANCE["balanced"])
 
+    # Balanced is applied when nobody chose an objective, and a saved session doesn't record which happened.
+    objective_note = (
+        " (Jaspen's default starting point; do not say the user asked for or chose it unless their own words do)"
+        if objective == "balanced" else ""
+    )
     context_lines = [
         "Intake context:",
-        f"- Objective: {objective}",
+        f"- Objective: {objective}{objective_note}",
         f"- Focus guidance: {guidance}",
     ]
 
@@ -5845,8 +5850,11 @@ class _ToolRoundRecovery:
         self.rubric_recovery_requested = True
         provider_observer.retry_unusable_attempt()
         instruction = (
-            "Delivery check: your previous draft has no verified rubric available for the user. "
-            "Replace the draft with a useful complete reply grounded in what is actually available. "
+            "Delivery check: this is an automatic note from Jaspen, not from the user, who cannot see this note or "
+            "your previous draft. The draft has no verified rubric available for the user. "
+            "Replace the draft with a useful complete reply to the user's own latest message, grounded in what is "
+            "actually available. Everything you write goes to the user, including words beside a tool call, so write "
+            "it as your first reply to them: do not answer this note or refer to a draft or correction. "
             "Include rubric_requirement='none' in the choice block (empty options if not offering choices) "
             "if you do not present or offer rubric actions."
         )

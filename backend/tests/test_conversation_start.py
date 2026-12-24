@@ -516,3 +516,14 @@ class TestHomepageHandoffIntegration:
             "thread_id": f"thread_{uuid.uuid4().hex[:16]}",
         })
         assert res.status_code == 401
+
+
+def test_default_objective_is_not_presented_as_the_users_choice():
+    from app.routes.ai_agent import _intake_context_prompt_suffix
+
+    default_note = "Jaspen's default starting point"
+    for context in ({}, {"objective": "balanced"}):
+        prompt = _intake_context_prompt_suffix(context)
+        assert "- Objective: balanced" in prompt and default_note in prompt
+    growth = _intake_context_prompt_suffix({"objective": "growth"})
+    assert "- Objective: growth\n" in growth and default_note not in growth

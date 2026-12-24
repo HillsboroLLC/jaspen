@@ -852,7 +852,9 @@ def test_words_with_saved_work(app, db, team, monkeypatch, provider, stream, sce
         assert reply == ""
     if scenario == "corrective":
         assert GROUNDED_REPLY not in reply
-        assert "Delivery check:" in str(calls[2]["messages"])
+        note = str(calls[2]["messages"])
+        assert "Delivery check:" in note
+        assert "not from the user" in note and "cannot see this note or your previous draft" in note
 
 
 @pytest.mark.parametrize("stream", [False, True], ids=["json", "stream"])
