@@ -716,6 +716,8 @@ MORE_WORDS = "Cash flow also matters."
 CHOICE_ONLY = SAFE_ALTERNATIVE[SAFE_ALTERNATIVE.index("[[choice]]"):]
 OLD_CHOICE = CHOICE_ONLY.replace("Compare the options", "Wait")
 INTRO_LINE = "Here is what I would settle first:"
+OPTION_A = "**Option A**\n\n**Strengths**\n\n- Fast to start\n\n**Risks**\n\n- Hiring\n\n---"
+OPTION_B = "**Option B**\n\n**Strengths**\n\n- Lower cost\n\n**Risks**\n\n- Hiring\n\n---"
 
 
 def _install_reply_rounds(monkeypatch, rounds):
@@ -855,17 +857,17 @@ def test_words_with_saved_work(app, db, team, monkeypatch, provider, stream, sce
 
 @pytest.mark.parametrize("stream", [False, True], ids=["json", "stream"])
 @pytest.mark.parametrize("provider", ["anthropic", "gemini"])
-@pytest.mark.parametrize("first_words,second_save", [
-    (SAVED_WORDS, False), (SAVED_WORDS, True), (INTRO_LINE, False),
-], ids=["rubric", "second_save", "intro"])
+@pytest.mark.parametrize("first_words,second_words", [
+    (SAVED_WORDS, None), (SAVED_WORDS, MORE_WORDS), (INTRO_LINE, None), (OPTION_A, OPTION_B),
+], ids=["rubric", "second_save", "intro", "same_subheadings"])
 def test_saved_rubric_words_reach_payload_and_history(
-    client, app, db, team, monkeypatch, provider, stream, first_words, second_save,
+    client, app, db, team, monkeypatch, provider, stream, first_words, second_words,
 ):
     from app.routes import ai_agent
 
     rounds = [(first_words, [("set_scoring_rubric", RUBRIC_CRITERIA)])]
-    if second_save:
-        rounds.append((MORE_WORDS, [("set_option_attributes", COMPLETE)]))
+    if second_words:
+        rounds.append((second_words, [("set_option_attributes", COMPLETE)]))
     rounds.append((CHOICE_ONLY, []))
     expected_calls = len(rounds)
     calls = _install_reply_rounds(monkeypatch, rounds)
@@ -885,7 +887,7 @@ def test_saved_rubric_words_reach_payload_and_history(
     payload = events[-1] if stream else response.get_json()
     assert response.status_code == 200, payload
     assert len(calls) == expected_calls
-    expected = [first_words, MORE_WORDS, CHOICE_ONLY] if second_save else [first_words, CHOICE_ONLY]
+    expected = [first_words, second_words, CHOICE_ONLY] if second_words else [first_words, CHOICE_ONLY]
     assert payload["reply"] == "\n\n".join(expected)
     if stream:
         assert "".join(event.get("text", "") for event in events if event["type"] == "delta") == payload["reply"]
@@ -893,6 +895,49 @@ def test_saved_rubric_words_reach_payload_and_history(
     assert [m["content"] for m in history if m["role"] == "assistant" and not m.get("artifact")] == [payload["reply"]]
     assert sum(m.get("artifact", {}).get("type") == "rubric" for m in history) == 1
     assert sum(m.get("artifact", {}).get("type") == "rubric" for m in payload["artifact_messages"]) == 1
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["json", "stream"])
+@pytest.mark.parametrize("provider", ["anthropic", "gemini"])
+def test_ordinary_reply_keeps_repeated_headings(client, app, db, team, monkeypatch, provider, stream):
+    from app.routes import ai_agent
+
+    comparison = "\n\n".join([OPTION_A, OPTION_B, CHOICE_ONLY])
+    _install_reply_rounds(monkeypatch, [(comparison, [])])
+    real_plan = ai_agent._conversation_route_plan
+
+    def plan(*args, **kwargs):
+        result = real_plan(*args, **kwargs)
+        result["routes"] = [{**result["routes"][0], "provider": provider}]
+        return result
+
+    monkeypatch.setattr(ai_agent, "_conversation_route_plan", plan)
+    thread_id = "thread_" + uuid.uuid4().hex[:16]
+    response = client.post(tools.START_URL + ("?stream=1" if stream else ""),
+                           headers=tools._headers(app, team["owner"]),
+                           json={"thread_id": thread_id, "message": RUBRIC_OPENING})
+    events = _sse_events(response) if stream else []
+    payload = events[-1] if stream else response.get_json()
+    assert payload["reply"] == comparison
+    if stream:
+        assert "".join(event.get("text", "") for event in events if event["type"] == "delta") == comparison
+    history = UserSession.query.filter_by(session_id=thread_id).one().payload["chat_history"]
+    assert [m["content"] for m in history if m["role"] == "assistant" and not m.get("artifact")] == [comparison]
+
+
+@pytest.mark.parametrize("kept,closing,expected", [
+    ([OPTION_A], OPTION_A + "\n\n" + CHOICE_ONLY, OPTION_A + "\n\n" + CHOICE_ONLY),
+    ([OPTION_A + "\n\n" + CHOICE_ONLY], OPTION_A + "\n\n" + OPTION_B, OPTION_A + "\n\n" + CHOICE_ONLY + "\n\n" + OPTION_B),
+    ([SAVED_WORDS, SAVED_WORDS + "\n\n" + MORE_WORDS], MORE_WORDS + "\n" + CHOICE_ONLY,
+     "\n\n".join([SAVED_WORDS, MORE_WORDS, CHOICE_ONLY])),
+    ([], SAVED_WORDS + "\n\n" + SAVED_WORDS, SAVED_WORDS + "\n\n" + SAVED_WORDS),
+], ids=["restated", "restated_then_more", "partly_new_round", "one_message"])
+def test_only_a_whole_repeated_message_is_removed(kept, closing, expected):
+    from app.routes.ai_agent import _ToolRoundRecovery
+
+    recovery = _ToolRoundRecovery(1000)
+    recovery.kept_words = kept
+    assert recovery.delivered_words(closing) == expected
 
 
 def test_numeric_guard_preserves_choice_json(app, db, team):

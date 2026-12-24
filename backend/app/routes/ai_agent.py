@@ -5804,31 +5804,32 @@ class _ToolRoundRecovery:
         if any(_is_mutation_tool(action["tool"]) and action["result"].get("ok") for action in actions):
             self.kept_words.append(text)
 
+    @staticmethod
+    def _prose_paragraphs(text):
+        """Paragraph spans outside choice blocks, at their offsets in the original text."""
+        prose = _CHOICE_BLOCK_RE.sub(lambda block: "\n" * len(block.group()), text)
+        return list(re.finditer(r"\S(?:.*?\S)??(?=[ \t]*\n\s*\n|\s*\Z)", prose, re.S))
+
+    def _without_restated_rounds(self, text, earlier_rounds):
+        """Remove a whole message restated from another round. Fragments such as headings always stay."""
+        for earlier in earlier_rounds:
+            said = [paragraph.group() for paragraph in self._prose_paragraphs(earlier)]
+            spans = self._prose_paragraphs(text)
+            words = [paragraph.group() for paragraph in spans]
+            if not said or not words:
+                continue
+            short, long = (words, said) if len(words) <= len(said) else (said, words)
+            at = next((i for i in range(len(long) - len(short) + 1) if long[i:i + len(short)] == short), None)
+            if at is None:
+                continue
+            for span in reversed(spans if short is words else spans[at:at + len(said)]):
+                before, after = text[:span.start()].rstrip(), text[span.end():].lstrip()
+                text = "\n\n".join(part for part in (before, after) if part)
+        return text.strip()
+
     def delivered_words(self, closing=""):
-        seen = set()
-
-        def unique_prose(prose):
-            paragraphs = []
-            for paragraph in prose.split("\n\n"):
-                key = paragraph.strip()
-                if key and key in seen:
-                    continue
-                if key:
-                    seen.add(key)
-                paragraphs.append(paragraph)
-            return "\n\n".join(paragraphs)
-
-        # Compare prose across every delivered round, preserving structured blocks verbatim.
-        rounds = []
-        for text in [*self.kept_words, str(closing or "")]:
-            parts = []
-            start = 0
-            for block in _CHOICE_BLOCK_RE.finditer(text):
-                parts.append(unique_prose(text[start:block.start()]))
-                parts.append(block.group())
-                start = block.end()
-            parts.append(unique_prose(text[start:]))
-            rounds.append("".join(parts).strip())
+        texts = [*self.kept_words, str(closing or "")]
+        rounds = [self._without_restated_rounds(text, texts[:index]) for index, text in enumerate(texts)]
         reply = "\n\n".join(part for part in rounds if part)
         blocks = list(_CHOICE_BLOCK_RE.finditer(reply))
         for block in reversed(blocks[:-1]):
