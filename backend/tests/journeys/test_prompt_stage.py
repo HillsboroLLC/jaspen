@@ -276,3 +276,19 @@ def test_a_proposed_rubric_is_not_described_as_in_force(client, app, db, team, m
     _send(client, app, team, _seed(team, rubric=proposed))
     system = capture.requests[0]["system"]
     assert '"status":"proposed"' in system and "in force" not in system
+
+
+def test_every_instruction_says_to_save_proposed_criteria_first():
+    """The prompt and the tool description agree, so a proposal is saved before it is offered."""
+    prompt = _ai()._system_prompt_prefix({})
+    contract = prompt[prompt.index("FIRST-TURN DECISION CONTRACT"):prompt.index("PRESENT YOUR SHORTLIST")]
+    delivery = prompt[prompt.index("RUBRIC DELIVERY"):prompt.index("CUSTOM SCORING RUBRIC")]
+    closing = next(line for line in prompt.split("\n") if line.startswith("- Only call mutation tools"))
+    tool = next(t for t in _ai()._anthropic_tool_definitions(enable_mutation_tools=True)
+                if t["name"] == "set_scoring_rubric")
+
+    assert "before you introduce it or write the choice block" in contract
+    assert "a rubric you saved with set_scoring_rubric in this turn" in delivery
+    assert "a rubric proposed in this reply" not in delivery
+    assert "set_scoring_rubric is not limited by this rule" in closing
+    assert "whenever you propose criteria yourself" in tool["description"]

@@ -1018,3 +1018,19 @@ def test_heading_without_supported_body_is_removed(app, db, team, suffix):
             session={}, user_id=team["owner"].id, thread_id="none",
         )
     assert reply == ("Reliability matters." + suffix)
+
+
+@pytest.mark.parametrize("requirement,logged", [
+    ("new", "new"), ("existing", "existing"), (None, "missing"), ("private words", "other"),
+])
+def test_rubric_retry_is_logged_without_any_words(app, caplog, requirement, logged):
+    from app.routes.ai_agent import _ToolRoundRecovery
+
+    choice = {"question": "private words?", "options": [{"label": "private words"}]}
+    if requirement:
+        choice["rubric_requirement"] = requirement
+    reply = "private words\n[[choice]]\n" + json.dumps(choice) + "\n[[/choice]]"
+    with app.test_request_context(), caplog.at_level("WARNING"):
+        assert _ToolRoundRecovery(1000).rubric_followup(reply, {}, [], True)
+    entries = [r.getMessage() for r in caplog.records if "rubric retry" in r.getMessage()]
+    assert entries == [f"ai_agent rubric retry | requirement={logged} options=True can_save=True"]
