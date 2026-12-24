@@ -709,3 +709,221 @@ def test_request_limits_follow_the_billed_organizations_plan(app, db, team, monk
     monkeypatch.setattr("app.billing_runtime_readers.billed_plan_key", lambda user, **_k: "free")
     with app.test_request_context():
         assert ai_agent._plan_hourly_limit() == "20 per hour"
+
+
+SAVED_WORDS = "Reliability is the main uncertainty."
+MORE_WORDS = "Cash flow also matters."
+CHOICE_ONLY = SAFE_ALTERNATIVE[SAFE_ALTERNATIVE.index("[[choice]]"):]
+OLD_CHOICE = CHOICE_ONLY.replace("Compare the options", "Wait")
+
+
+def _install_reply_rounds(monkeypatch, rounds):
+    from app.routes import ai_agent
+
+    tools._install_scripted_model(monkeypatch, [])
+    monkeypatch.setattr(ai_agent, "_gemini_api_key", lambda: "test-key-not-real")
+    calls = []
+
+    def next_round(kwargs):
+        calls.append(kwargs)
+        step = rounds.pop(0)
+        if isinstance(step, Exception):
+            raise step
+        return step
+
+    def create(_client, *, model_name, stream=False, **kwargs):
+        if "decision recorder" in str(kwargs.get("system") or ""):
+            return tools._response([tools._text_block("")]), model_name
+        text, requests = next_round(kwargs)
+        blocks = [tools._text_block(text)] if text else []
+        blocks.extend(tools._tool_block(name, args, f"tool-{i}") for i, (name, args) in enumerate(requests))
+        response = tools._response(blocks, "tool_use" if requests else "end_turn")
+        return (_RubricStreamManager(response) if stream else response), model_name
+
+    def request(**kwargs):
+        text, requests = next_round(kwargs)
+        payload = _gemini("tool_calls" if requests else "stop", text=text)
+        if requests:
+            payload["choices"][0]["message"]["tool_calls"] = [
+                {"id": f"tool-{i}", "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}
+                for i, (name, args) in enumerate(requests)
+            ]
+        return _GeminiResponse(payload)
+
+    monkeypatch.setattr(ai_agent, "_anthropic_message_create", create)
+    monkeypatch.setattr(ai_agent, "_gemini_openai_request", request)
+    return calls
+
+
+@pytest.mark.parametrize("provider", ["anthropic", "gemini"])
+@pytest.mark.parametrize("stream", [False, True], ids=["json", "stream"])
+@pytest.mark.parametrize("scenario", ["rubric", "second_save", "lookup", "mixed_lookup", "failed_rubric", "mixed_failure", "background_note",
+                                      "ends_turn", "corrective", "two_choices", "duplicate",
+                                      "failure_one", "failure_two", "overflow", "credit_stop", "failed_scoring"])
+def test_words_with_saved_work(app, db, team, monkeypatch, provider, stream, scenario):
+    from app.routes import ai_agent
+    from tests.test_credit_stop_confirmation import SCORED, CONFIRMATION, _credit_stop
+
+    thread_id = "thread_" + uuid.uuid4().hex[:16]
+    _seed_project(team["owner"], team["org"], thread_id)
+    rubric = ("set_scoring_rubric", RUBRIC_CRITERIA)
+    facts = ("set_option_attributes", COMPLETE)
+    first = (SAVED_WORDS, [rubric])
+    closing = (CHOICE_ONLY, [])
+    scripts = {
+        "rubric": [first, closing],
+        "second_save": [first, (MORE_WORDS, [facts]), closing],
+        "lookup": [(SAVED_WORDS, [("get_readiness_snapshot", {})]), closing],
+        "mixed_lookup": [(SAVED_WORDS, [rubric, ("get_readiness_snapshot", {})]), closing],
+        "mixed_failure": [(SAVED_WORDS, [rubric, ("query_connector_data", {})]), closing],
+        "failed_rubric": [(SAVED_WORDS, [("set_scoring_rubric", {"criteria": []})]), closing],
+        "background_note": [(SAVED_WORDS, [rubric, ("record_decision_context", {})]), closing],
+        "ends_turn": [first, (MORE_WORDS, [("generate_execution_plan", {})])],
+        "corrective": [(SAVED_WORDS, [facts]), (GROUNDED_REPLY, []), (MORE_WORDS, [rubric]), closing],
+        "two_choices": [(SAVED_WORDS + "\n" + OLD_CHOICE + "\n" + MORE_WORDS, [rubric]), closing],
+        "duplicate": [(SAVED_WORDS + "\n\n" + MORE_WORDS, [rubric]), (SAVED_WORDS + "\n\n" + CHOICE_ONLY, [])],
+        "failure_one": [first, RuntimeError("provider down")],
+        "failure_two": [first, ("", [facts]), RuntimeError("provider down")],
+        "overflow": [first, ("", [facts]), ai_agent.ContextBudgetOverflow("context full")],
+        "credit_stop": [first, ("", [("generate_scorecard", {})]), _credit_stop()],
+        "failed_scoring": [first, (MORE_WORDS, [("generate_scorecard", {})]), closing],
+    }
+    rounds = scripts[scenario]
+    expected_calls = len(rounds)
+    calls = _install_reply_rounds(monkeypatch, rounds)
+    retries = []
+    retry = observer.retry_unusable_attempt
+
+    def record_retry():
+        retries.append(True)
+        return retry()
+
+    monkeypatch.setattr(observer, "retry_unusable_attempt", record_retry)
+    real = ai_agent._execute_local_tool
+
+    def execute(name, args, **kwargs):
+        if name == "query_connector_data":
+            return {"ok": False, "code": "not_connected"}, kwargs["mutations_this_turn"]
+        if name == "record_decision_context":
+            return {"ok": False, "code": "missing_quote"}, kwargs["mutations_this_turn"]
+        if name == "generate_execution_plan":
+            return {"ok": False, "ends_turn": True, "code": "credit_exhausted"}, kwargs["mutations_this_turn"]
+        if name == "generate_scorecard":
+            result = {"ok": False, "failure_state": True} if scenario == "failed_scoring" else SCORED
+            return result, kwargs["mutations_this_turn"]
+        return real(name, args, **kwargs)
+
+    monkeypatch.setattr(ai_agent, "_execute_local_tool", execute)
+    args = (RUBRIC_OPENING + " We need two technicians.", [], {}, {"model_type": "pluto", "llm_model": f"{provider}-test"})
+    with app.test_request_context():
+        if stream:
+            state = {}
+            events = list(getattr(ai_agent, f"_stream_assistant_reply_events_{provider}")(
+                *args, state=state, **_loop_kwargs(team, thread_id)))
+            reply, actions = state["reply"], state["actions"]
+            assert "".join(event.get("text", "") for event in events if event["type"] == "delta") == reply
+        else:
+            reply, _, actions, _, _ = getattr(ai_agent, f"_generate_assistant_reply_{provider}")(
+                *args, **_loop_kwargs(team, thread_id))
+    assert len(calls) == expected_calls and not rounds
+    assert len(retries) == (1 if scenario == "corrective" else 0)
+    if scenario in {"lookup", "mixed_failure", "failed_rubric", "corrective", "failed_scoring"}:
+        assert SAVED_WORDS not in reply
+    else:
+        assert reply.count(SAVED_WORDS) == 1
+    if scenario in {"second_save", "ends_turn", "corrective", "two_choices", "duplicate"}:
+        assert MORE_WORDS in reply
+    if scenario in {"rubric", "second_save", "background_note", "two_choices", "duplicate", "corrective"}:
+        assert reply.count("[[choice]]") == 1 and CHOICE_ONLY in reply
+        assert OLD_CHOICE not in reply
+    if scenario == "rubric":
+        assert sum(a["result"].get("artifact", {}).get("type") == "rubric" for a in actions) == 1
+    if scenario in {"second_save", "failure_two", "overflow", "corrective"}:
+        assert any(a["tool"] == "set_option_attributes" and a["result"]["ok"] for a in actions)
+    if scenario == "credit_stop":
+        assert CONFIRMATION in reply
+    if scenario == "failed_scoring":
+        assert reply == ""
+    if scenario == "corrective":
+        assert GROUNDED_REPLY not in reply
+        assert "Delivery check:" in str(calls[2]["messages"])
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["json", "stream"])
+@pytest.mark.parametrize("provider", ["anthropic", "gemini"])
+@pytest.mark.parametrize("second_save", [False, True])
+def test_saved_rubric_words_reach_payload_and_history(client, app, db, team, monkeypatch, provider, stream, second_save):
+    from app.routes import ai_agent
+
+    rounds = [(SAVED_WORDS, [("set_scoring_rubric", RUBRIC_CRITERIA)])]
+    if second_save:
+        rounds.append((MORE_WORDS, [("set_option_attributes", COMPLETE)]))
+    rounds.append((CHOICE_ONLY, []))
+    expected_calls = len(rounds)
+    calls = _install_reply_rounds(monkeypatch, rounds)
+    real_plan = ai_agent._conversation_route_plan
+
+    def plan(*args, **kwargs):
+        result = real_plan(*args, **kwargs)
+        result["routes"] = [{**result["routes"][0], "provider": provider}]
+        return result
+
+    monkeypatch.setattr(ai_agent, "_conversation_route_plan", plan)
+    thread_id = "thread_" + uuid.uuid4().hex[:16]
+    response = client.post(tools.START_URL + ("?stream=1" if stream else ""),
+                           headers=tools._headers(app, team["owner"]),
+                           json={"thread_id": thread_id, "message": RUBRIC_OPENING + " We need two technicians."})
+    events = _sse_events(response) if stream else []
+    payload = events[-1] if stream else response.get_json()
+    assert response.status_code == 200, payload
+    assert len(calls) == expected_calls
+    expected = [SAVED_WORDS, MORE_WORDS, CHOICE_ONLY] if second_save else [SAVED_WORDS, CHOICE_ONLY]
+    assert payload["reply"] == "\n\n".join(expected)
+    if stream:
+        assert "".join(event.get("text", "") for event in events if event["type"] == "delta") == payload["reply"]
+    history = UserSession.query.filter_by(session_id=thread_id).one().payload["chat_history"]
+    assert [m["content"] for m in history if m["role"] == "assistant" and not m.get("artifact")] == [payload["reply"]]
+    assert sum(m.get("artifact", {}).get("type") == "rubric" for m in history) == 1
+    assert sum(m.get("artifact", {}).get("type") == "rubric" for m in payload["artifact_messages"]) == 1
+
+
+def test_numeric_guard_preserves_choice_json(app, db, team):
+    from app.routes import ai_agent
+    from app.decision_capture import choice_block_payload
+
+    choice = {"question": "Takes 5 minutes. What next?", "options": [
+        {"label": "3 years", "description": "Takes 5 minutes. We can compare.", "exclusive": True},
+        {"label": "Use margin", "description": "Uses your 12% margin"},
+    ], "rubric_requirement": "none", "allow_multi": False, "allow_text": True}
+    raw = "[[choice]]\n" + json.dumps(choice) + "\n[[/choice]]"
+    with app.test_request_context():
+        def clean(text):
+            return ai_agent._sanitize_assistant_numeric_claims(
+                text, user_message="Bid at a 12% margin?", session={}, user_id=team["owner"].id, thread_id="none")
+
+        reply = clean("Hiring matters. Takes 5 minutes.\n" + raw)
+        expected = copy.deepcopy(choice)
+        expected["question"] = "What next?"
+        expected["options"][0].pop("description")
+        assert choice_block_payload(reply) == expected
+        assert reply.startswith("Hiring matters.")
+        assert "5 minutes" not in reply
+        valid = "[[choice]]\n" + json.dumps(expected, indent=2) + "\n[[/choice]]"
+        assert clean(valid) == valid
+
+
+
+def test_gate_guard_preserves_choice_json(app, db, team):
+    from app.routes import ai_agent
+    from app.decision_capture import choice_block_payload
+
+    choice = {"question": "The margin gate passed. What next?", "options": [
+        {"label": "Gate passed", "description": "The margin gate passed."},
+        {"label": "Wait", "description": "Review the evidence."},
+    ], "allow_text": True, "rubric_requirement": "none"}
+    raw = "[[choice]]\n" + json.dumps(choice) + "\n[[/choice]]"
+    with app.test_request_context():
+        reply = ai_agent._sanitize_gate_narration(raw, session={}, user_id=team["owner"].id, thread_id="none")
+    choice["question"] = "What next?"
+    choice["options"][0].pop("description")
+    assert choice_block_payload(reply) == choice

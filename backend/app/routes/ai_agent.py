@@ -5761,6 +5761,9 @@ def _stream_delivered_reply(buffered, reply):
         yield {"type": "delta", "text": reply}
 
 
+_CHOICE_BLOCK_RE = re.compile(r"\[\[choice\]\].*?\[\[/choice\]\]", re.S)
+
+
 class _ToolRoundRecovery:
     """Shared tool-round limits and cutoff recovery for all four provider loops.
 
@@ -5788,10 +5791,49 @@ class _ToolRoundRecovery:
         self.rubric_recovery_tool_used = False
         self.rubric_recovery_tool_allowed = False
         self.failed_rubric_requests = 0
+        self.kept_words = []
+
+    def keep_round(self, text, actions, tool_count):
+        if len(actions) != tool_count:
+            return
+        if any(action["tool"] != "record_decision_context"
+               and (action["result"].get("ok") is False
+                    or (_is_mutation_tool(action["tool"]) and not action["result"].get("ok")))
+               for action in actions):
+            return
+        if any(_is_mutation_tool(action["tool"]) and action["result"].get("ok") for action in actions):
+            self.kept_words.append(text)
+
+    def delivered_words(self, closing=""):
+        kept = "\n\n".join(part.strip() for part in self.kept_words if part.strip())
+        previous = {paragraph.strip() for prose in _CHOICE_BLOCK_RE.split(kept)
+                    for paragraph in prose.split("\n\n") if paragraph.strip()}
+        closing = str(closing or "").strip()
+        # Only compare prose paragraphs; the last choice block always wins.
+        if previous:
+            closing_parts = []
+            start = 0
+            for block in _CHOICE_BLOCK_RE.finditer(closing):
+                closing_parts.append("\n\n".join(
+                    paragraph for paragraph in closing[start:block.start()].split("\n\n")
+                    if paragraph.strip() not in previous))
+                closing_parts.append(block.group())
+                start = block.end()
+            closing_parts.append("\n\n".join(
+                paragraph for paragraph in closing[start:].split("\n\n")
+                if paragraph.strip() not in previous))
+            closing = "".join(closing_parts).strip()
+        reply = "\n\n".join(part for part in (kept, closing) if part)
+        blocks = list(_CHOICE_BLOCK_RE.finditer(reply))
+        for block in reversed(blocks[:-1]):
+            before, after = reply[:block.start()].rstrip(), reply[block.end():].lstrip()
+            reply = "\n\n".join(part for part in (before, after) if part)
+        return reply.strip()
 
     def rubric_followup(self, reply, session, actions, can_mutate):
         if not _rubric_reply_needs_recovery(reply, session, actions) or self.rubric_recovery_requested:
             return None
+        self.kept_words.clear()
         self.rubric_recovery_tool_allowed = bool(can_mutate and not self.words_only)
         self.rubric_recovery_requested = True
         provider_observer.retry_unusable_attempt()
@@ -12621,6 +12663,8 @@ def _generate_assistant_reply_anthropic(
     user_turn_count = _current_user_turn_count(chat_history)
     mutations_this_turn = 0
     response = None
+    closing_text = ""
+    recovery = _ToolRoundRecovery(max_tokens)
     resolved_model_name = model_name
 
     try:
@@ -12645,8 +12689,8 @@ def _generate_assistant_reply_anthropic(
         ))
 
         # Tool loop: allow Claude to call local readiness/data-contract tools.
-        recovery = _ToolRoundRecovery(max_tokens)
         while True:
+            closing_text = _anthropic_response_text(response)
             tool_blocks = anthropic_provider.tool_use_blocks(response.content)
             followup = None
             if not tool_blocks or recovery.words_only:
@@ -12660,6 +12704,7 @@ def _generate_assistant_reply_anthropic(
                 round_start = len(executed_actions)
             elif anthropic_provider.tool_call_truncated(response):
                 cut_off = recovery.cut_off()
+                closing_text = ""
                 if cut_off is None:
                     break
                 recovery.track_cutoff(
@@ -12722,6 +12767,9 @@ def _generate_assistant_reply_anthropic(
 
             if tool_blocks_to_run and _round_ends_turn(executed_actions[round_start:], len(tool_blocks)):
                 break  # the saved card ends the turn: no second provider call
+            if tool_blocks_to_run:
+                recovery.keep_round(closing_text, executed_actions[round_start:], len(tool_blocks))
+            closing_text = ""
             messages.extend(followup or anthropic_provider.tool_round_messages(response.content, tool_results))
             budget_result = plan_context_request(
                 system_prompt=base_system_prompt,
@@ -12757,7 +12805,7 @@ def _generate_assistant_reply_anthropic(
                 and not _round_ends_turn(executed_actions[-1:], 1)):
             raise ValueError("invalid_response")
         reply = _finalize_agent_reply(
-            _anthropic_response_text(response),
+            recovery.delivered_words(closing_text),
             fallback_reply,
             tool_confirmations,
             executed_actions=executed_actions,
@@ -12788,7 +12836,7 @@ def _generate_assistant_reply_anthropic(
         if _has_successful_mutations(executed_mutations):
             usage = dict(getattr(exc, "jaspen_usage", {}) or {})
             reply = _finalize_agent_reply(
-                _anthropic_response_text(response), fallback_reply, tool_confirmations,
+                recovery.delivered_words(closing_text), fallback_reply, tool_confirmations,
                 executed_actions=executed_actions, user_id=user_id, thread_id=thread_id,
             )
             return reply, usage, executed_actions, executed_mutations, undo_snapshot
@@ -12802,7 +12850,7 @@ def _generate_assistant_reply_anthropic(
                 thread_id,
             )
             reply = _finalize_agent_reply(
-                _credit_stop_reply(exc, _anthropic_response_text(response), executed_actions),
+                recovery.delivered_words(_credit_stop_reply(exc, closing_text, executed_actions)),
                 fallback_reply,
                 tool_confirmations,
                 executed_actions=executed_actions,
@@ -12937,7 +12985,6 @@ def _stream_assistant_reply_events_anthropic(
     resolved_model_name = model_name
     user_turn_count = _current_user_turn_count(chat_history)
     mutations_this_turn = 0
-    leak_detected = False
     final_message = None
 
     try:
@@ -12945,6 +12992,7 @@ def _stream_assistant_reply_events_anthropic(
         total_output_tokens += int(summary_usage.get("output_tokens", 0) or 0)
         recovery = _ToolRoundRecovery(max_tokens)
         while True:
+            streamed_reply_parts.clear()
             words_only = recovery.words_only
             manager, resolved_model_name = _anthropic_message_create(
                 client,
@@ -12957,18 +13005,11 @@ def _stream_assistant_reply_events_anthropic(
                 messages=messages,
                 **({"tool_choice": {"type": "none"}} if words_only else {}),
             )
-            round_text_start = len(streamed_reply_parts)
             with manager as stream:
                 for text in anthropic_provider.iter_text_deltas(stream):
                     if _scoring_outcome_card_action(executed_actions):
                         continue
-                    candidate_reply = "".join(streamed_reply_parts) + text
-                    if _check_response_for_leak(candidate_reply):
-                        leak_detected = True
-                        current_app.logger.warning("System prompt leak detected | user=%s thread=%s", user_id, thread_id)
-                        continue
                     streamed_reply_parts.append(text)
-                    yield {"type": "delta", "text": text}
                 final_message = stream.get_final_message()
 
             message_input_tokens, message_output_tokens = anthropic_provider.usage_counts(final_message)
@@ -12999,8 +13040,8 @@ def _stream_assistant_reply_events_anthropic(
                 if not _anthropic_response_text(final_message).strip() and not _has_successful_mutations(executed_mutations):
                     raise ValueError("invalid_response")
                 reply = _finalize_agent_reply(
-                    _anthropic_response_text(final_message) if not leak_detected else "",
-                    "".join(streamed_reply_parts).strip() or fallback_reply,
+                    recovery.delivered_words(_anthropic_response_text(final_message)),
+                    fallback_reply,
                     tool_confirmations,
                     executed_actions=executed_actions,
                     user_id=user_id,
@@ -13023,6 +13064,8 @@ def _stream_assistant_reply_events_anthropic(
                     "mutations": executed_mutations,
                     "undo_snapshot": undo_snapshot,
                 })
+                if reply:
+                    yield {"type": "delta", "text": reply}
                 return
 
             tool_results = []
@@ -13030,10 +13073,10 @@ def _stream_assistant_reply_events_anthropic(
             tool_blocks_to_run = tool_blocks
             if anthropic_provider.tool_call_truncated(final_message):
                 cut_off = recovery.cut_off()
+                streamed_reply_parts.clear()
                 if cut_off is None:
                     break
                 # The cut-off request is not run; its words are replaced by the next call's.
-                del streamed_reply_parts[round_text_start:]
                 recovery.track_cutoff(
                     [anthropic_provider.tool_use_call(block)[0] for block in tool_blocks],
                     cut_off, executed_actions, executed_mutations,
@@ -13091,7 +13134,11 @@ def _stream_assistant_reply_events_anthropic(
                 tool_results.append(anthropic_provider.tool_result_block(tool_use_id, _model_tool_result(result_payload)))
 
             if tool_blocks_to_run and _round_ends_turn(executed_actions[round_start:], len(tool_blocks)):
+                streamed_reply_parts = [_anthropic_response_text(final_message)]
                 break  # the saved card ends the turn: no second provider call
+            if tool_blocks_to_run:
+                recovery.keep_round(_anthropic_response_text(final_message), executed_actions[round_start:], len(tool_blocks))
+            streamed_reply_parts.clear()
             messages.extend(anthropic_provider.tool_round_messages(getattr(final_message, "content", None), tool_results))
             budget_result = plan_context_request(
                 system_prompt=base_system_prompt,
@@ -13105,7 +13152,7 @@ def _stream_assistant_reply_events_anthropic(
             messages = list(budget_result.messages)
             context_budget_manifest = budget_result.manifest
         reply = _finalize_agent_reply(
-            "" if leak_detected else "".join(streamed_reply_parts).strip(),
+            recovery.delivered_words("".join(streamed_reply_parts).strip()),
             fallback_reply,
             tool_confirmations,
             executed_actions=executed_actions,
@@ -13129,6 +13176,8 @@ def _stream_assistant_reply_events_anthropic(
             "mutations": executed_mutations,
             "undo_snapshot": undo_snapshot,
         })
+        if reply:
+            yield {"type": "delta", "text": reply}
     except (ContextBudgetConfigurationError, ContextBudgetOverflow) as exc:
         _attach_context_budget_interruption_usage(
             exc, provider="anthropic", model=resolved_model_name,
@@ -13139,11 +13188,11 @@ def _stream_assistant_reply_events_anthropic(
         )
         if _has_successful_mutations(executed_mutations):
             reply = _finalize_agent_reply(
-                "" if leak_detected else "".join(streamed_reply_parts).strip(),
+                recovery.delivered_words("".join(streamed_reply_parts).strip()),
                 fallback_reply, tool_confirmations, executed_actions=executed_actions,
                 user_id=user_id, thread_id=thread_id,
             )
-            if not streamed_reply_parts:
+            if reply:
                 yield {"type": "delta", "text": reply}
             state.update({
                 "reply": reply,
@@ -13163,15 +13212,15 @@ def _stream_assistant_reply_events_anthropic(
                 thread_id,
             )
             reply = _finalize_agent_reply(
-                _credit_stop_reply(
-                    exc, "" if leak_detected else "".join(streamed_reply_parts).strip(), executed_actions),
+                recovery.delivered_words(_credit_stop_reply(
+                    exc, "".join(streamed_reply_parts).strip(), executed_actions)),
                 fallback_reply,
                 tool_confirmations,
                 executed_actions=executed_actions,
                 user_id=user_id,
                 thread_id=thread_id,
             )
-            if not streamed_reply_parts:
+            if reply:
                 yield {"type": "delta", "text": reply}
             state.update({
                 "reply": reply,
@@ -13196,14 +13245,14 @@ def _stream_assistant_reply_events_anthropic(
         if allow_failover:
             raise
         fallback = _finalize_agent_reply(
-            "" if leak_detected else "".join(streamed_reply_parts).strip(),
+            recovery.delivered_words("".join(streamed_reply_parts).strip()),
             fallback_reply,
             tool_confirmations,
             executed_actions=executed_actions,
             user_id=user_id,
             thread_id=thread_id,
         )
-        if not streamed_reply_parts:
+        if fallback:
             yield {"type": "delta", "text": fallback}
         state.update({
             "reply": fallback,
@@ -13299,6 +13348,7 @@ def _generate_assistant_reply_gemini(
     try:
         recovery = _ToolRoundRecovery(max_tokens)
         while True:
+            assistant_text = ""
             words_only = recovery.words_only
             call_max_tokens = recovery.next_call()
             budget_result = plan_context_request(
@@ -13343,7 +13393,7 @@ def _generate_assistant_reply_gemini(
                 if not assistant_text and not _has_successful_mutations(executed_mutations):
                     raise ValueError("invalid_response")
                 reply = _finalize_agent_reply(
-                    assistant_text,
+                    recovery.delivered_words(assistant_text),
                     fallback_reply,
                     tool_confirmations,
                     executed_actions=executed_actions,
@@ -13365,6 +13415,7 @@ def _generate_assistant_reply_gemini(
             tool_calls_to_run = tool_calls
             if gemini_provider.tool_call_truncated(choice, message):
                 cut_off = recovery.cut_off()
+                assistant_text = ""
                 if cut_off is None:
                     openai_messages.pop()
                     break
@@ -13418,7 +13469,7 @@ def _generate_assistant_reply_gemini(
             if _round_ends_turn(executed_actions[round_start:], len(tool_calls)):
                 # The saved card ends the turn: no second provider call.
                 reply = _finalize_agent_reply(
-                    assistant_text, fallback_reply, tool_confirmations,
+                    recovery.delivered_words(assistant_text), fallback_reply, tool_confirmations,
                     executed_actions=executed_actions, user_id=user_id, thread_id=thread_id,
                 )
                 total_usage["provider"] = "gemini"
@@ -13428,6 +13479,8 @@ def _generate_assistant_reply_gemini(
                     total_input_tokens_across_calls=total_usage.get("input_tokens"),
                 )
                 return reply, total_usage, executed_actions, executed_mutations, undo_snapshot
+            recovery.keep_round(assistant_text, executed_actions[round_start:], len(tool_calls))
+            assistant_text = ""
     except (ContextBudgetConfigurationError, ContextBudgetOverflow) as exc:
         _attach_context_budget_interruption_usage(
             exc, provider="gemini", model=model_name,
@@ -13439,7 +13492,7 @@ def _generate_assistant_reply_gemini(
         )
         if _has_successful_mutations(executed_mutations):
             reply = _finalize_agent_reply(
-                assistant_text, fallback_reply, tool_confirmations,
+                recovery.delivered_words(assistant_text), fallback_reply, tool_confirmations,
                 executed_actions=executed_actions, user_id=user_id, thread_id=thread_id,
             )
             return (
@@ -13463,7 +13516,7 @@ def _generate_assistant_reply_gemini(
                 total_input_tokens_across_calls=total_usage.get("input_tokens"),
             )
             reply = _finalize_agent_reply(
-                _credit_stop_reply(exc, assistant_text, executed_actions),
+                recovery.delivered_words(_credit_stop_reply(exc, assistant_text, executed_actions)),
                 fallback_reply,
                 tool_confirmations,
                 executed_actions=executed_actions,
@@ -13613,12 +13666,7 @@ def _stream_assistant_reply_events_gemini(
                 if text:
                     if _scoring_outcome_card_action(executed_actions):
                         continue
-                    candidate_reply = "".join(streamed_parts) + text
-                    if _check_response_for_leak(candidate_reply):
-                        current_app.logger.warning("System prompt leak detected | user=%s thread=%s", user_id, thread_id)
-                        continue
                     streamed_parts.append(text)
-                    yield {"type": "delta", "text": text}
                 for tool_delta in gemini_provider.delta_tool_calls(delta):
                     gemini_provider.merge_tool_call_delta(tool_calls_by_index, tool_delta)
 
@@ -13643,7 +13691,7 @@ def _stream_assistant_reply_events_gemini(
                 if not "".join(streamed_parts).strip() and not _has_successful_mutations(executed_mutations):
                     raise ValueError("invalid_response")
                 reply = _finalize_agent_reply(
-                    "".join(streamed_parts).strip(),
+                    recovery.delivered_words("".join(streamed_parts)),
                     fallback_reply,
                     tool_confirmations,
                     executed_actions=executed_actions,
@@ -13663,12 +13711,15 @@ def _stream_assistant_reply_events_gemini(
                     "mutations": executed_mutations,
                     "undo_snapshot": undo_snapshot,
                 })
+                if state["reply"]:
+                    yield {"type": "delta", "text": state["reply"]}
                 return
 
             openai_messages.append(gemini_provider.assistant_tool_call_message("".join(streamed_parts) or None, tool_calls))
             round_start = len(executed_actions)
             if stopped in {"length", "max_tokens"}:
                 cut_off = recovery.cut_off()
+                streamed_parts.clear()
                 if cut_off is None:
                     openai_messages.pop()
                     break
@@ -13725,7 +13776,7 @@ def _stream_assistant_reply_events_gemini(
                 # The saved card ends the turn: no second provider call.
                 state.update({
                     "reply": _finalize_agent_reply(
-                        "".join(streamed_parts).strip(), fallback_reply, tool_confirmations,
+                        recovery.delivered_words("".join(streamed_parts)), fallback_reply, tool_confirmations,
                         executed_actions=executed_actions, user_id=user_id, thread_id=thread_id,
                     ),
                     "usage": {
@@ -13739,7 +13790,11 @@ def _stream_assistant_reply_events_gemini(
                     "mutations": executed_mutations,
                     "undo_snapshot": undo_snapshot,
                 })
+                if state["reply"]:
+                    yield {"type": "delta", "text": state["reply"]}
                 return
+            recovery.keep_round("".join(streamed_parts), executed_actions[round_start:], len(tool_calls))
+            streamed_parts.clear()
     except (ContextBudgetConfigurationError, ContextBudgetOverflow) as exc:
         _attach_context_budget_interruption_usage(
             exc, provider="gemini", model=model_name,
@@ -13751,10 +13806,10 @@ def _stream_assistant_reply_events_gemini(
         )
         if _has_successful_mutations(executed_mutations):
             reply = _finalize_agent_reply(
-                "".join(streamed_parts).strip(), fallback_reply, tool_confirmations,
+                recovery.delivered_words("".join(streamed_parts)), fallback_reply, tool_confirmations,
                 executed_actions=executed_actions, user_id=user_id, thread_id=thread_id,
             )
-            if not streamed_parts:
+            if reply:
                 yield {"type": "delta", "text": reply}
             state.update({
                 "reply": reply,
@@ -13775,14 +13830,14 @@ def _stream_assistant_reply_events_gemini(
                 thread_id,
             )
             reply = _finalize_agent_reply(
-                _credit_stop_reply(exc, "".join(streamed_parts).strip(), executed_actions),
+                recovery.delivered_words(_credit_stop_reply(exc, "".join(streamed_parts).strip(), executed_actions)),
                 fallback_reply,
                 tool_confirmations,
                 executed_actions=executed_actions,
                 user_id=user_id,
                 thread_id=thread_id,
             )
-            if not streamed_parts:
+            if reply:
                 yield {"type": "delta", "text": reply}
             state.update({
                 "reply": reply,
@@ -13803,7 +13858,7 @@ def _stream_assistant_reply_events_gemini(
 
     state.update({
         "reply": _finalize_agent_reply(
-            "".join(streamed_parts).strip(),
+            recovery.delivered_words("".join(streamed_parts)),
             fallback_reply,
             tool_confirmations,
             executed_actions=executed_actions,
@@ -13823,6 +13878,8 @@ def _stream_assistant_reply_events_gemini(
         "mutations": executed_mutations,
         "undo_snapshot": undo_snapshot,
     })
+    if state["reply"]:
+        yield {"type": "delta", "text": state["reply"]}
 
 
 def _conversation_routing_signals(user_message, chat_history, *, attachments=None,
@@ -14028,7 +14085,51 @@ def _canonical_gate_results(session=None, actions=None, user_id=None, thread_id=
     return gates
 
 
+def _sanitize_choice_text(text, sanitize):
+    """Apply prose guards to choice fields without parsing JSON as sentences."""
+    from ..decision_capture import CHOICE_OPEN, CHOICE_CLOSE, choice_block_payload
+
+    blocks = list(_CHOICE_BLOCK_RE.finditer(text))
+    if not blocks or any(choice_block_payload(block.group()) is None for block in blocks):
+        return None
+
+    def sanitize_span(span):
+        cleaned = sanitize(span.strip())
+        if cleaned == span.strip():
+            return span
+        return re.match(r"^\s*", span).group() + cleaned + re.search(r"\s*$", span).group()
+
+    parts = []
+    start = 0
+    for block in blocks:
+        parts.append(sanitize_span(text[start:block.start()]))
+        raw = block.group()
+        payload = choice_block_payload(raw)
+        original = choice_block_payload(raw)
+        if isinstance(payload.get("question"), str):
+            question = sanitize(payload["question"])
+            if question != payload["question"].strip():
+                payload["question"] = question
+        if isinstance(payload.get("options"), list):
+            for option in payload["options"]:
+                if isinstance(option, dict) and isinstance(option.get("description"), str):
+                    description = sanitize(option["description"])
+                    if description == option["description"].strip():
+                        continue
+                    option.pop("description")
+        parts.append(raw if payload == original else
+                     CHOICE_OPEN + "\n" + json.dumps(payload, ensure_ascii=False) + "\n" + CHOICE_CLOSE)
+        start = block.end()
+    parts.append(sanitize_span(text[start:]))
+    return "".join(parts).strip()
+
+
 def _sanitize_gate_narration(text, *, session=None, actions=None, user_id=None, thread_id=None, project=None):
+    choice_reply = _sanitize_choice_text(str(text or ""), lambda prose: _sanitize_gate_narration(
+        prose, session=session, actions=actions, user_id=user_id, thread_id=thread_id, project=project,
+    ))
+    if choice_reply is not None:
+        return choice_reply
     gates = _canonical_gate_results(session, actions, user_id, thread_id, project=project)
     claim_re = re.compile(
         r"\b(?:gate|mandatory requirement)\b.*\b(?:passes?|passed|fails?|failed|met|not met|unknown)\b"
@@ -14085,6 +14186,12 @@ def _sanitize_assistant_numeric_claims(reply, *, user_message="", session=None, 
     text = str(reply or "").strip()
     if not text:
         return text
+    choice_reply = _sanitize_choice_text(text, lambda prose: _sanitize_assistant_numeric_claims(
+        prose, user_message=user_message, session=session, user_id=user_id,
+        thread_id=thread_id, actions=actions, project=project,
+    ))
+    if choice_reply is not None:
+        return choice_reply
     sources = [str(user_message or ""), _thread_user_corpus(user_id, thread_id, project=project)]
     # Persisted rubrics are application-owned state. Render their normalized
     # weights in the same percent form shown to users so the prose guard keeps
