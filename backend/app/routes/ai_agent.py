@@ -5805,25 +5805,31 @@ class _ToolRoundRecovery:
             self.kept_words.append(text)
 
     def delivered_words(self, closing=""):
-        kept = "\n\n".join(part.strip() for part in self.kept_words if part.strip())
-        previous = {paragraph.strip() for prose in _CHOICE_BLOCK_RE.split(kept)
-                    for paragraph in prose.split("\n\n") if paragraph.strip()}
-        closing = str(closing or "").strip()
-        # Only compare prose paragraphs; the last choice block always wins.
-        if previous:
-            closing_parts = []
+        seen = set()
+
+        def unique_prose(prose):
+            paragraphs = []
+            for paragraph in prose.split("\n\n"):
+                key = paragraph.strip()
+                if key and key in seen:
+                    continue
+                if key:
+                    seen.add(key)
+                paragraphs.append(paragraph)
+            return "\n\n".join(paragraphs)
+
+        # Compare prose across every delivered round, preserving structured blocks verbatim.
+        rounds = []
+        for text in [*self.kept_words, str(closing or "")]:
+            parts = []
             start = 0
-            for block in _CHOICE_BLOCK_RE.finditer(closing):
-                closing_parts.append("\n\n".join(
-                    paragraph for paragraph in closing[start:block.start()].split("\n\n")
-                    if paragraph.strip() not in previous))
-                closing_parts.append(block.group())
+            for block in _CHOICE_BLOCK_RE.finditer(text):
+                parts.append(unique_prose(text[start:block.start()]))
+                parts.append(block.group())
                 start = block.end()
-            closing_parts.append("\n\n".join(
-                paragraph for paragraph in closing[start:].split("\n\n")
-                if paragraph.strip() not in previous))
-            closing = "".join(closing_parts).strip()
-        reply = "\n\n".join(part for part in (kept, closing) if part)
+            parts.append(unique_prose(text[start:]))
+            rounds.append("".join(parts).strip())
+        reply = "\n\n".join(part for part in rounds if part)
         blocks = list(_CHOICE_BLOCK_RE.finditer(reply))
         for block in reversed(blocks[:-1]):
             before, after = reply[:block.start()].rstrip(), reply[block.end():].lstrip()
@@ -14093,8 +14099,8 @@ def _sanitize_choice_text(text, sanitize):
     if not blocks or any(choice_block_payload(block.group()) is None for block in blocks):
         return None
 
-    def sanitize_span(span):
-        cleaned = sanitize(span.strip())
+    def sanitize_span(span, *, choice_follows=False):
+        cleaned = sanitize(span.strip(), choice_follows=choice_follows)
         if cleaned == span.strip():
             return span
         return re.match(r"^\s*", span).group() + cleaned + re.search(r"\s*$", span).group()
@@ -14102,18 +14108,18 @@ def _sanitize_choice_text(text, sanitize):
     parts = []
     start = 0
     for block in blocks:
-        parts.append(sanitize_span(text[start:block.start()]))
+        parts.append(sanitize_span(text[start:block.start()], choice_follows=True))
         raw = block.group()
         payload = choice_block_payload(raw)
         original = choice_block_payload(raw)
         if isinstance(payload.get("question"), str):
-            question = sanitize(payload["question"])
+            question = sanitize(payload["question"], choice_field=True)
             if question != payload["question"].strip():
                 payload["question"] = question
         if isinstance(payload.get("options"), list):
             for option in payload["options"]:
                 if isinstance(option, dict) and isinstance(option.get("description"), str):
-                    description = sanitize(option["description"])
+                    description = sanitize(option["description"], choice_field=True)
                     if description == option["description"].strip():
                         continue
                     option.pop("description")
@@ -14125,7 +14131,7 @@ def _sanitize_choice_text(text, sanitize):
 
 
 def _sanitize_gate_narration(text, *, session=None, actions=None, user_id=None, thread_id=None, project=None):
-    choice_reply = _sanitize_choice_text(str(text or ""), lambda prose: _sanitize_gate_narration(
+    choice_reply = _sanitize_choice_text(str(text or ""), lambda prose, **_: _sanitize_gate_narration(
         prose, session=session, actions=actions, user_id=user_id, thread_id=thread_id, project=project,
     ))
     if choice_reply is not None:
@@ -14176,7 +14182,10 @@ def _sanitize_gate_narration(text, *, session=None, actions=None, user_id=None, 
     return "\n".join(out_lines).strip()
 
 
-def _sanitize_assistant_numeric_claims(reply, *, user_message="", session=None, user_id=None, thread_id=None, actions=None, project=None):
+def _sanitize_assistant_numeric_claims(
+    reply, *, user_message="", session=None, user_id=None, thread_id=None, actions=None, project=None,
+    choice_follows=False, choice_field=False,
+):
     """Remove prose sentences containing numbers absent from canonical inputs.
 
     Criterion judgments and scorecard arithmetic are rendered from artifacts.
@@ -14186,9 +14195,9 @@ def _sanitize_assistant_numeric_claims(reply, *, user_message="", session=None, 
     text = str(reply or "").strip()
     if not text:
         return text
-    choice_reply = _sanitize_choice_text(text, lambda prose: _sanitize_assistant_numeric_claims(
+    choice_reply = _sanitize_choice_text(text, lambda prose, **choice_context: _sanitize_assistant_numeric_claims(
         prose, user_message=user_message, session=session, user_id=user_id,
-        thread_id=thread_id, actions=actions, project=project,
+        thread_id=thread_id, actions=actions, project=project, **choice_context,
     ))
     if choice_reply is not None:
         return choice_reply
@@ -14264,7 +14273,7 @@ def _sanitize_assistant_numeric_claims(reply, *, user_message="", session=None, 
         return sentence.rstrip("*_ ").endswith(":") or bool(re.match(r"^#{1,6}\s", sentence))
 
     for position, unit in enumerate(flat):
-        if unit is None or not unit[1] or not is_heading(unit[0]):
+        if choice_field or unit is None or not unit[1] or not is_heading(unit[0]):
             continue
         end = position + 1
         while end < len(flat) and flat[end] is None:
@@ -14276,6 +14285,9 @@ def _sanitize_assistant_numeric_claims(reply, *, user_message="", session=None, 
             if following[1]:
                 has_body = True
                 break
+        else:
+            # The choice block is the body of the last heading in this span.
+            has_body = choice_follows
         if not has_body:
             unit[1] = False
 

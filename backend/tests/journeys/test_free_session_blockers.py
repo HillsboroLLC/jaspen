@@ -715,6 +715,7 @@ SAVED_WORDS = "Reliability is the main uncertainty."
 MORE_WORDS = "Cash flow also matters."
 CHOICE_ONLY = SAFE_ALTERNATIVE[SAFE_ALTERNATIVE.index("[[choice]]"):]
 OLD_CHOICE = CHOICE_ONLY.replace("Compare the options", "Wait")
+INTRO_LINE = "Here is what I would settle first:"
 
 
 def _install_reply_rounds(monkeypatch, rounds):
@@ -758,7 +759,7 @@ def _install_reply_rounds(monkeypatch, rounds):
 @pytest.mark.parametrize("provider", ["anthropic", "gemini"])
 @pytest.mark.parametrize("stream", [False, True], ids=["json", "stream"])
 @pytest.mark.parametrize("scenario", ["rubric", "second_save", "lookup", "mixed_lookup", "failed_rubric", "mixed_failure", "background_note",
-                                      "ends_turn", "corrective", "two_choices", "duplicate",
+                                      "ends_turn", "corrective", "two_choices", "duplicate", "repeat_saved",
                                       "failure_one", "failure_two", "overflow", "credit_stop", "failed_scoring"])
 def test_words_with_saved_work(app, db, team, monkeypatch, provider, stream, scenario):
     from app.routes import ai_agent
@@ -782,6 +783,7 @@ def test_words_with_saved_work(app, db, team, monkeypatch, provider, stream, sce
         "corrective": [(SAVED_WORDS, [facts]), (GROUNDED_REPLY, []), (MORE_WORDS, [rubric]), closing],
         "two_choices": [(SAVED_WORDS + "\n" + OLD_CHOICE + "\n" + MORE_WORDS, [rubric]), closing],
         "duplicate": [(SAVED_WORDS + "\n\n" + MORE_WORDS, [rubric]), (SAVED_WORDS + "\n\n" + CHOICE_ONLY, [])],
+        "repeat_saved": [first, (SAVED_WORDS + "\n\n" + MORE_WORDS, [facts]), closing],
         "failure_one": [first, RuntimeError("provider down")],
         "failure_two": [first, ("", [facts]), RuntimeError("provider down")],
         "overflow": [first, ("", [facts]), ai_agent.ContextBudgetOverflow("context full")],
@@ -831,15 +833,17 @@ def test_words_with_saved_work(app, db, team, monkeypatch, provider, stream, sce
         assert SAVED_WORDS not in reply
     else:
         assert reply.count(SAVED_WORDS) == 1
-    if scenario in {"second_save", "ends_turn", "corrective", "two_choices", "duplicate"}:
+    if scenario in {"second_save", "ends_turn", "corrective", "two_choices", "duplicate", "repeat_saved"}:
         assert MORE_WORDS in reply
-    if scenario in {"rubric", "second_save", "background_note", "two_choices", "duplicate", "corrective"}:
+    if scenario in {"rubric", "second_save", "background_note", "two_choices", "duplicate", "repeat_saved", "corrective"}:
         assert reply.count("[[choice]]") == 1 and CHOICE_ONLY in reply
         assert OLD_CHOICE not in reply
     if scenario == "rubric":
         assert sum(a["result"].get("artifact", {}).get("type") == "rubric" for a in actions) == 1
-    if scenario in {"second_save", "failure_two", "overflow", "corrective"}:
+    if scenario in {"second_save", "repeat_saved", "failure_two", "overflow", "corrective"}:
         assert any(a["tool"] == "set_option_attributes" and a["result"]["ok"] for a in actions)
+    if scenario == "repeat_saved":
+        assert reply == "\n\n".join([SAVED_WORDS, MORE_WORDS, CHOICE_ONLY])
     if scenario == "credit_stop":
         assert CONFIRMATION in reply
     if scenario == "failed_scoring":
@@ -851,11 +855,15 @@ def test_words_with_saved_work(app, db, team, monkeypatch, provider, stream, sce
 
 @pytest.mark.parametrize("stream", [False, True], ids=["json", "stream"])
 @pytest.mark.parametrize("provider", ["anthropic", "gemini"])
-@pytest.mark.parametrize("second_save", [False, True])
-def test_saved_rubric_words_reach_payload_and_history(client, app, db, team, monkeypatch, provider, stream, second_save):
+@pytest.mark.parametrize("first_words,second_save", [
+    (SAVED_WORDS, False), (SAVED_WORDS, True), (INTRO_LINE, False),
+], ids=["rubric", "second_save", "intro"])
+def test_saved_rubric_words_reach_payload_and_history(
+    client, app, db, team, monkeypatch, provider, stream, first_words, second_save,
+):
     from app.routes import ai_agent
 
-    rounds = [(SAVED_WORDS, [("set_scoring_rubric", RUBRIC_CRITERIA)])]
+    rounds = [(first_words, [("set_scoring_rubric", RUBRIC_CRITERIA)])]
     if second_save:
         rounds.append((MORE_WORDS, [("set_option_attributes", COMPLETE)]))
     rounds.append((CHOICE_ONLY, []))
@@ -877,7 +885,7 @@ def test_saved_rubric_words_reach_payload_and_history(client, app, db, team, mon
     payload = events[-1] if stream else response.get_json()
     assert response.status_code == 200, payload
     assert len(calls) == expected_calls
-    expected = [SAVED_WORDS, MORE_WORDS, CHOICE_ONLY] if second_save else [SAVED_WORDS, CHOICE_ONLY]
+    expected = [first_words, MORE_WORDS, CHOICE_ONLY] if second_save else [first_words, CHOICE_ONLY]
     assert payload["reply"] == "\n\n".join(expected)
     if stream:
         assert "".join(event.get("text", "") for event in events if event["type"] == "delta") == payload["reply"]
@@ -927,3 +935,39 @@ def test_gate_guard_preserves_choice_json(app, db, team):
     choice["question"] = "What next?"
     choice["options"][0].pop("description")
     assert choice_block_payload(reply) == choice
+
+
+
+@pytest.mark.parametrize("case", ["intro_colon", "md_heading", "question_colon", "desc_colon"])
+def test_choice_introductions_and_fields_preserved(app, db, team, case):
+    from app.routes import ai_agent
+
+    choice = {"question": "What next?", "options": [
+        {"label": "Yes", "description": "Go on"}, {"label": "No"},
+    ], "allow_text": True, "rubric_requirement": "none"}
+    prose = "Reliability matters."
+    if case == "intro_colon":
+        prose += "\n\n" + INTRO_LINE
+    elif case == "md_heading":
+        prose += "\n\n## Next step"
+    elif case == "question_colon":
+        choice["question"] = "Pick the one that matters most:"
+    elif case == "desc_colon":
+        choice["options"][0]["description"] = "Best when speed matters:"
+    reply = prose + "\n\n[[choice]]\n" + json.dumps(choice, indent=2) + "\n[[/choice]]"
+    with app.test_request_context():
+        assert ai_agent._sanitize_assistant_numeric_claims(
+            reply, session={}, user_id=team["owner"].id, thread_id="none",
+        ) == reply
+
+
+@pytest.mark.parametrize("suffix", ["", "\n\n## Next step\n\n" + CHOICE_ONLY])
+def test_heading_without_supported_body_is_removed(app, db, team, suffix):
+    from app.routes import ai_agent
+
+    with app.test_request_context():
+        reply = ai_agent._sanitize_assistant_numeric_claims(
+            "Reliability matters.\n\n## Payback\nTakes 5 minutes." + suffix,
+            session={}, user_id=team["owner"].id, thread_id="none",
+        )
+    assert reply == ("Reliability matters." + suffix)
