@@ -276,3 +276,16 @@ def test_a_proposed_rubric_is_not_described_as_in_force(client, app, db, team, m
     _send(client, app, team, _seed(team, rubric=proposed))
     system = capture.requests[0]["system"]
     assert '"status":"proposed"' in system and "in force" not in system
+
+
+def test_the_rubric_instructions_keep_the_rules_production_relies_on():
+    """The card shows the rubric. Text that types it out is cut by the number check."""
+    prompt = _ai()._system_prompt_prefix({})
+    rules = next(line for line in prompt.split("\n") if line.startswith("CUSTOM SCORING RUBRIC"))
+    assert "never write out a rubric yourself" in rules
+    assert "never recreate the shown rubric through set_scoring_rubric" in rules
+    assert "do not replace them with a generic or Decision Kit rubric" in rules
+    assert "allowed on the first turn" in rules
+    # The approval flow added after production stays.
+    assert "approve_presented_rubric with the presented rubric version" in rules
+    assert "leave the approval request to the card" in rules
