@@ -727,7 +727,7 @@ _H2B_FUNCTIONS = {
     "analyze_project", "delete_score_entry", "scorecard_assistant", "execution_assistant",
     "adopt_analysis_for_thread", "get_scorecard_for_workspace", "scorecard_display_overrides",
     "_build_execution_plan", "_resolve_thread_baseline", "_find_scorecard_carrier",
-    "_canonical_thread_peers", "_rename_snapshot_in_session", "_delete_snapshot_from_session",
+    "_canonical_thread_scorecards", "_rename_snapshot_in_session", "_delete_snapshot_from_session",
     "_set_selected_snapshot_in_session", "_persist_scenario_snapshot_to_session",
     "_load_thread_conversation", "_load_thread_ai_insights", "_thread_user_corpus",
     "_thread_levers_for_scenario_ai", "_register_execution_plan_artifact",

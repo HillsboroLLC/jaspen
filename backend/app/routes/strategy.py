@@ -1723,6 +1723,32 @@ def _find_snapshot_by_id(snapshot_state, snapshot_id, fallback_thread_id=None):
     return None
 
 
+def _current_scorecards(user_id, thread_id, session, thread_data):
+    """The project's scorecards as the page shows them, and which is selected.
+
+    The one rule for which version of a card is current: its scorecard row, or
+    the project's own copy when it has none. The bundle sends this list, and
+    every write that says which version it was made on is checked against it.
+    """
+    peers = _thread_peer_scorecards(
+        user_id, thread_id, legacy_session=session, legacy_thread_data=thread_data,
+    )
+    result = session.get('result') if isinstance(session, dict) and isinstance(session.get('result'), dict) else {}
+    first = peers[0] if peers else None
+    selected_id = str(
+        result.get('selected_scorecard_id')
+        or (thread_data or {}).get('adopted_scenario_id')
+        or (first or {}).get('id')
+        or ''
+    ).strip() or None
+    return {
+        'baseline': first,
+        'snapshots': peers,
+        'selected_id': selected_id,
+        'selected_snapshot': next((card for card in peers if _snapshot_identity(card) == selected_id), first),
+    }
+
+
 def _assert_scorecard_write_fresh(
     snapshot_state,
     resolved_thread_id,
@@ -2018,13 +2044,18 @@ def _rename_snapshot_in_session(
     native_row = _thread_scorecard_row(
         user_id, resolved_thread_id, snapshot_id, path='snapshot_rename',
     )
+    next_label = str(label or '').strip()
+    if not next_label:
+        return None
+
+    def rename(card):
+        # A scenario's label names the what-if version, not the option it was scored as.
+        return {**card, 'label': next_label} if card.get('scenario_id') else renamed_scorecard(card, next_label)
+
     if not isinstance(session, dict):
         if native_row is None:
             return None
-        next_label = str(label or '').strip()
-        if not next_label:
-            return None
-        native_payload = renamed_scorecard(native_row.to_peer_dict(), next_label)
+        native_payload = rename(native_row.to_peer_dict())
         upsert_scorecard(
             user_id=_card_author_id(native_row, user_id),
             thread_id=resolved_thread_id,
@@ -2041,14 +2072,6 @@ def _rename_snapshot_in_session(
             'selected_scorecard_id': str(snapshot_id),
         }
 
-    next_label = str(label or '').strip()
-    if not next_label:
-        return None
-
-    def rename(card):
-        # A scenario's label names the what-if version, not the option it was scored as.
-        return {**card, 'label': next_label} if card.get('scenario_id') else renamed_scorecard(card, next_label)
-
     def rename_stored(card):
         # On the project's own copy of a card, project_name belongs to the project rename, which stamps every
         # card. Writing it here too makes two different edits collide.
@@ -2056,8 +2079,9 @@ def _rename_snapshot_in_session(
 
     result_payload = session.get('result') if isinstance(session.get('result'), dict) else {}
     snapshot_state = _scorecard_snapshot_state(result_payload, resolved_thread_id) if result_payload else None
+    current = _current_scorecards(user_id, resolved_thread_id, session, all_data.get(resolved_thread_id))
     _assert_scorecard_write_fresh(
-        snapshot_state,
+        current,
         resolved_thread_id,
         expected_selected_scorecard_id=expected_selected_scorecard_id,
         expected_snapshot_id=expected_snapshot_id,
@@ -2066,6 +2090,7 @@ def _rename_snapshot_in_session(
     snapshots = snapshot_state['snapshots'] if snapshot_state else []
     next_snapshots = []
     renamed_snapshot = None
+    renames_baseline = False
 
     for snapshot in snapshots:
         if not isinstance(snapshot, dict):
@@ -2073,17 +2098,15 @@ def _rename_snapshot_in_session(
         candidate_id = str(snapshot.get('id') or snapshot.get('analysis_id') or '').strip()
         if candidate_id == str(snapshot_id or '').strip():
             renamed_snapshot = rename(snapshot)
-            if not renamed_snapshot.get('isBaseline'):
+            renames_baseline = bool(snapshot.get('isBaseline'))
+            if not renames_baseline:
                 next_snapshots.append(rename_stored(snapshot))
         elif not snapshot.get('isBaseline'):
             next_snapshots.append(snapshot)
 
-    if not renamed_snapshot and native_row is not None:
-        renamed_snapshot = renamed_scorecard(native_row.to_peer_dict(), next_label)
-    if not renamed_snapshot:
-        return None
-
     if native_row is not None:
+        # The row is the current card; the project's copy may predate a fresh score or an edit.
+        renamed_snapshot = rename(native_row.to_peer_dict())
         upsert_scorecard(
             user_id=_card_author_id(native_row, user_id),
             thread_id=resolved_thread_id,
@@ -2092,13 +2115,15 @@ def _rename_snapshot_in_session(
             session_id=native_row.session_id,
             source='peer_rename',
         )
+    if not renamed_snapshot:
+        return None
 
     baseline_snapshot = snapshot_state.get('baseline') if snapshot_state and isinstance(snapshot_state.get('baseline'), dict) else None
     baseline_scorecard = (
         result_payload.get('_baseline_scorecard') if isinstance(result_payload.get('_baseline_scorecard'), dict) else None
     ) or baseline_snapshot or result_payload or None
 
-    if renamed_snapshot.get('isBaseline') and isinstance(baseline_scorecard, dict):
+    if renames_baseline and isinstance(baseline_scorecard, dict):
         baseline_scorecard = rename_stored(
             baseline_card(result_payload) if baseline_scorecard is result_payload.get('_baseline_scorecard')
             else baseline_scorecard
@@ -2168,6 +2193,14 @@ def _delete_snapshot_from_session(
 
     result_payload = session.get('result') if isinstance(session.get('result'), dict) else {}
     snapshot_state = _scorecard_snapshot_state(result_payload, resolved_thread_id) if result_payload else None
+    current = _current_scorecards(user_id, resolved_thread_id, session, all_data.get(resolved_thread_id))
+    _assert_scorecard_write_fresh(
+        current,
+        resolved_thread_id,
+        expected_selected_scorecard_id=expected_selected_scorecard_id,
+        expected_snapshot_id=expected_snapshot_id,
+        expected_snapshot_revision=expected_snapshot_revision,
+    )
     if not snapshot_state:
         if native_row is None:
             return None
@@ -2183,13 +2216,6 @@ def _delete_snapshot_from_session(
             ),
             'selected_scorecard_id': None,
         }
-    _assert_scorecard_write_fresh(
-        snapshot_state,
-        resolved_thread_id,
-        expected_selected_scorecard_id=expected_selected_scorecard_id,
-        expected_snapshot_id=expected_snapshot_id,
-        expected_snapshot_revision=expected_snapshot_revision,
-    )
 
     target_id = str(snapshot_id or '').strip()
     baseline_snapshot = snapshot_state.get('baseline') if isinstance(snapshot_state.get('baseline'), dict) else None
@@ -2272,8 +2298,9 @@ def _set_selected_snapshot_in_session(
     snapshot_state = _scorecard_snapshot_state(result_payload, resolved_thread_id) if result_payload else None
     if not snapshot_state:
         return None
+    current = _current_scorecards(user_id, resolved_thread_id, session, all_data.get(resolved_thread_id))
     _assert_scorecard_write_fresh(
-        snapshot_state,
+        current,
         resolved_thread_id,
         expected_selected_scorecard_id=expected_selected_scorecard_id,
         expected_snapshot_id=expected_snapshot_id,
@@ -2326,7 +2353,10 @@ def _set_selected_snapshot_in_session(
     if not persisted:
         raise RuntimeError('Failed to persist active snapshot selection.')
 
-    return _snapshot_meta_from_result(next_result, resolved_thread_id, snapshot=selected_snapshot)
+    return _snapshot_meta_from_result(
+        next_result, resolved_thread_id,
+        snapshot=_find_snapshot_by_id(current, target_id, resolved_thread_id) or selected_snapshot,
+    )
 
 
 def _load_thread_conversation(user_id, thread_id):
@@ -10723,25 +10753,12 @@ def get_thread_bundle(thread_id):
             merged_snapshots.append(_snap)
             _existing_snap_ids.add(_aid)
 
-        peer_scorecards = _thread_peer_scorecards(
-            user_id,
-            thread_id,
-            legacy_session=session,
-            legacy_thread_data=td,
-        )
-        if peer_scorecards:
-            merged_snapshots = peer_scorecards
-            selected_id = str(
-                (session_result or {}).get('selected_scorecard_id')
-                or td.get('adopted_scenario_id')
-                or peer_scorecards[0].get('id')
-                or ''
-            ).strip() or None
-            current_scorecard = next((
-                item for item in peer_scorecards
-                if str(item.get('id') or item.get('analysis_id') or '') == selected_id
-            ), peer_scorecards[0])
-            baseline = peer_scorecards[0]  # compatibility field; no baseline flag/meaning
+        current = _current_scorecards(user_id, thread_id, session, td)
+        if current['snapshots']:
+            merged_snapshots = current['snapshots']
+            selected_id = current['selected_id']
+            current_scorecard = current['selected_snapshot']
+            baseline = current['baseline']  # compatibility field; no baseline flag/meaning
         else:
             selected_id = snapshot_state['selected_id'] if snapshot_state else None
 
@@ -10798,16 +10815,11 @@ def get_thread_bundle(thread_id):
         return jsonify({'error': str(e)}), 500
 
 
-def _canonical_thread_peers(user_id, thread_id):
+def _canonical_thread_scorecards(user_id, thread_id):
     sessions = _thread_sessions(user_id, thread_id)
     _resolved, session = _resolve_session_entry(sessions, thread_id)
     all_data = _thread_scenarios(user_id, thread_id)
-    return _thread_peer_scorecards(
-        user_id,
-        thread_id,
-        legacy_session=session,
-        legacy_thread_data=all_data.get(thread_id, {}),
-    )
+    return _current_scorecards(user_id, thread_id, session, all_data.get(thread_id, {}))
 
 
 @strategy_bp.route('/threads/<thread_id>/scorecard-snapshots/<snapshot_id>', methods=['PATCH'])
@@ -10897,13 +10909,14 @@ def update_scorecard_snapshot(thread_id, snapshot_id):
             if not snapshot_meta:
                 return jsonify({'error': 'No changes requested'}), 400
 
-            peers = _canonical_thread_peers(user_id, thread_id)
+            current = _canonical_thread_scorecards(user_id, thread_id)
+            peers = current['snapshots']
             return jsonify({
                 'success': True,
                 'snapshot': snapshot_meta.get('snapshot'),
                 'scorecard_snapshots': peers,
                 'peer_scorecards': peers,
-                'selected_scorecard_id': snapshot_meta.get('selected_scorecard_id'),
+                'selected_scorecard_id': current['selected_id'],
             }), 200
 
         return run_project_write(_update)
@@ -11523,6 +11536,10 @@ def patch_thread_scorecard(thread_id):
 
     session_result = session.get('result') if isinstance(session.get('result'), dict) else {}
     snapshot_state = _scorecard_snapshot_state(session_result, resolved_thread_id)
+    current = _current_scorecards(
+        user_id, resolved_thread_id, session, _thread_scenarios(user_id, resolved_thread_id).get(resolved_thread_id),
+    )
+    current_selected = current['selected_snapshot'] or snapshot_state['selected_snapshot']
     expected_selected_scorecard_id = str(payload.get('expected_selected_scorecard_id') or '').strip() or None
     expected_snapshot_id = str(
         payload.get('expected_snapshot_id')
@@ -11537,7 +11554,7 @@ def patch_thread_scorecard(thread_id):
     ).strip() or None
     try:
         _assert_scorecard_write_fresh(
-            snapshot_state,
+            current,
             resolved_thread_id,
             expected_selected_scorecard_id=expected_selected_scorecard_id,
             expected_snapshot_id=expected_snapshot_id,
@@ -11549,18 +11566,16 @@ def patch_thread_scorecard(thread_id):
     base_scorecard = (
         payload.get('scorecard')
         if isinstance(payload.get('scorecard'), dict)
-        else snapshot_state['selected_snapshot']
+        else current_selected
     )
     base_scorecard = _normalize_scorecard_payload(base_scorecard)
     if not isinstance(base_scorecard, dict) or not base_scorecard:
         return jsonify({'error': 'No scorecard context is available for this thread'}), 400
 
     updated_scorecard = _merge_scorecard_patch(base_scorecard, patch)
-    current_selected = snapshot_state['selected_snapshot'] or snapshot_state['baseline']
     current_selected_id = str(
         payload.get('selected_scorecard_id')
         or current_selected.get('id')
-        or snapshot_state['selected_id']
         or resolved_thread_id
     )
     edited_id = current_selected_id if current_selected_id.endswith('__edited') else f"{current_selected_id}__edited"
@@ -11654,13 +11669,14 @@ def delete_scorecard_snapshot(thread_id, snapshot_id):
             else:
                 db.session.commit()
 
-            peers = _canonical_thread_peers(user_id, thread_id)
+            current = _canonical_thread_scorecards(user_id, thread_id)
+            peers = current['snapshots']
             return jsonify({
                 'success': True,
                 'deleted_snapshot_id': snapshot_meta.get('deleted_snapshot_id'),
                 'scorecard_snapshots': peers,
                 'peer_scorecards': peers,
-                'selected_scorecard_id': snapshot_meta.get('selected_scorecard_id'),
+                'selected_scorecard_id': current['selected_id'],
             }), 200
 
         return run_project_write(_delete)

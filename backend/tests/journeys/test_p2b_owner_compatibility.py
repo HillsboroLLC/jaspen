@@ -65,10 +65,20 @@ APPROVED_DIFFERENCES = {
 _RENAMED_CARD = {"name": "Renamed", "project_name": "Renamed", "initiative_name": "Renamed"}
 # Except project_name on the project's own copies of the card: the project rename owns it there.
 _PROJECT_COPIES = {
-    "patch": ("updated_scorecard.project_name", "scorecard_snapshots.0.project_name",
-              "scorecard_snapshots.1.project_name"),
-    "bundle-after-edits": ("result._baseline_scorecard.project_name", "result.scorecard_snapshots.0.project_name",
-                           "result.scorecard_snapshots.1.project_name"),
+    "patch": ("scorecard_snapshots.0.project_name",),
+    "bundle-after-edits": ("result._baseline_scorecard.project_name", "result.scorecard_snapshots.0.project_name"),
+}
+# A rename changes nothing but the name, so the renamed card reads as it did in the first bundle. It used to be
+# replaced by the project's older copy, with every empty section filled in.
+_RENAMED_ROWS = {
+    "rename": ("snapshot", "peer_scorecards.0", "scorecard_snapshots.0"),
+    "bundle-after-edits": ("baseline_scorecard", "peer_scorecards.0", "scorecard_snapshots.0"),
+}
+# The edited copy starts from the current card, so it carries that card's own two extra fields.
+_EDITED_COPIES = {
+    "patch": ("updated_scorecard", "scorecard_snapshots.1"),
+    "bundle-after-edits": ("result.scorecard_snapshots.1", "current_scorecard", "peer_scorecards.1",
+                           "scorecard_snapshots.1"),
 }
 
 
@@ -91,6 +101,12 @@ def expected_responses(sequence):
         recorded = json.loads(body.replace("<now-ms>", '"<now-ms>"'))
         for path in _PROJECT_COPIES.get(key, ()):
             _set_path(document, path, _get_path(recorded, path))
+        for path in _RENAMED_ROWS.get(key, ()):
+            card = json.loads(expected["bundle"][1])["scorecard_snapshots"][0]
+            overrides = {**(card.get("display_overrides") or {}), "title": "Renamed"}
+            _set_path(document, path, {**card, **_RENAMED_CARD, "label": "Renamed", "display_overrides": overrides})
+        for path in _EDITED_COPIES.get(key, ()):
+            _get_path(document, path).update(evaluation_id=None, is_baseline=False)
         body = json.dumps(document, sort_keys=True, separators=(",", ":")) + "\n"
         expected[key] = [status, body.replace('"<now-ms>"', "<now-ms>")]
     return expected
