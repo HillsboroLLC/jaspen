@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const root = path.resolve(import.meta.dirname, '..');
-const sourceDirectory = path.join(root, 'docs/marketing/article-drafts');
+const sourceDirectory = path.join(root, 'docs/05_Article_Drafts');
 const outputDirectory = path.join(root, 'Voices/article-scripts');
 
 const articles = [

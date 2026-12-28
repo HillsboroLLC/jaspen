@@ -82,5 +82,5 @@ Dev setup complete. To run:
 Log in with:  dev@jaspen.local / jaspen-dev-password
 Admin user:   dev-admin@jaspen.local / jaspen-dev-password
 
-Full guide: docs/DEVELOPMENT.md
+Full guide: docs/02_Architecture_and_Setup/01_DEVELOPMENT.md
 EOF

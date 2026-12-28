@@ -155,7 +155,7 @@ def test_wrapper_check_validates_cutover_permissions_without_reading_values():
 
 
 def test_cutover_verifies_identity_switch_before_ssh_lockdown_without_reading_environment():
-    cutover = (REPO_ROOT / "docs" / "production-security-cutover.md").read_text(encoding="utf-8")
+    cutover = (REPO_ROOT / "docs" / "02_Architecture_and_Setup" / "04_production-security-cutover.md").read_text(encoding="utf-8")
     verification = cutover[cutover.index("## Fail-closed verification") : cutover.index("## Rollback")]
 
     assert "systemctl show" not in cutover
@@ -313,7 +313,7 @@ def test_deployment_artifacts_never_remove_runtime_customer_data():
     texts = [
         (REPO_ROOT / "deploy" / "production" / "jaspen-deploy").read_text(encoding="utf-8"),
         WORKFLOW_PATH.read_text(encoding="utf-8"),
-        (REPO_ROOT / "docs" / "production-security-cutover.md").read_text(encoding="utf-8"),
+        (REPO_ROOT / "docs" / "02_Architecture_and_Setup" / "04_production-security-cutover.md").read_text(encoding="utf-8"),
     ]
     for text in texts:
         assert not re.search(r"\bgit\s+(?:clean|rm)\b", text)

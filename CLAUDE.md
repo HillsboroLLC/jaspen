@@ -1,6 +1,11 @@
 # Jaspen: instructions for Claude
 
-Read `docs/JASPEN_PRODUCT_CONTRACT.md` and `docs/JASPEN_CONSTITUTION.md` before proposing or reviewing any change to Jaspen. The coding rules in `AGENTS.md` apply to you too.
+Before proposing or reviewing any change to Jaspen, read in this order:
+1. This file.
+2. `AGENTS.md`: the coding rules, which apply to you too.
+3. `docs/01_Foundation/01_JASPEN_CONSTITUTION.md`: the principles.
+4. `docs/01_Foundation/02_JASPEN_PRODUCT_CONTRACT.md`: how Jaspen behaves and how it's built.
+5. `docs/00_START_HERE.md`: the map of the numbered `docs/` folders. Use it to find the documents your task needs.
 
 ## How Lydia works with Claude on Jaspen
 
@@ -13,6 +18,10 @@ Read `docs/JASPEN_PRODUCT_CONTRACT.md` and `docs/JASPEN_CONSTITUTION.md` before 
   - what needs Lydia's decision.
 
   Check the code itself and run the tests; don't rely on an agent's report alone.
+- **Connected changes, no patchwork** (standing rule; Lydia should never have to repeat it). Follow "Connected changes" in `AGENTS.md` whenever you diagnose, write a Codex prompt, review, or edit:
+  - trace what is connected to the change, not the whole app;
+  - every Codex prompt names those connections and the shared place to fix the cause;
+  - every review checks the connected behavior, not just the reported case, and rejects duplicate rules and patches on patches.
 - **Lens for every change:** does it let the AI give the user its best, while code protects only the guardrails (numbers, truth, labels, permissions, billing, approved behavior)? Flag keyword rules, forced steps, and dead ends.
 - **Every Codex prompt includes a short usage block:**
   - one item per fresh session;
