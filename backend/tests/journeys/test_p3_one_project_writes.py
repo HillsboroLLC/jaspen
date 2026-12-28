@@ -999,3 +999,133 @@ def test_overlapping_renames_of_different_things_are_all_kept(
             assert card["jaspen_score"] == CARD["jaspen_score"]
     if "project" in (first, second):
         assert _row(tid).name == "New project"
+
+
+# ---------------------------------------------------------------------------
+# The first option of an older project: held in the project, with no scorecard row
+# ---------------------------------------------------------------------------
+
+def _older_project(test_user, db, tid, *, own_copy=True, **on_result):
+    base = {**CARD, "analysis_id": CARD["id"], "name": "Old base", "project_name": "Old base", "label": "Old base",
+            "isBaseline": True}
+    other = {**CARD, "id": "card-b", "analysis_id": "card-b", "name": "Option b", "project_name": "Option b"}
+    _seed(test_user, db, tid, cards=[base, other])
+    row = _row(tid)
+    payload = copy.deepcopy(row.payload)
+    payload["result"] = {**base, "scorecard_snapshots": [other], **on_result}
+    if own_copy:
+        payload["result"]["_baseline_scorecard"] = base
+    row.payload = payload
+    Scorecard.query.filter_by(thread_id=tid).delete()
+    db.session.commit()
+
+
+def _shown(client, headers, user, tid, card_id="planner-card"):
+    """(name, score) of one option as each surface reads it."""
+    from app.routes import ai_agent
+
+    page = client.get(f"/api/v1/strategy/threads/{tid}/scorecards/{card_id}", headers=headers).get_json()
+    card = page["scorecard"]
+    assert page["display_overrides"] == (card.get("display_overrides") or {})
+    listed = next(row for row in client.get("/api/v1/strategy/scores", headers=headers).get_json()["scores"]
+                  if row["snapshot_id"] == card_id)
+    with client.application.test_request_context(headers=headers):
+        ranked = ai_agent._execute_mutation_tool(
+            "generate_tradeoff_comparison", {}, user=user, user_id=user.id, thread_id=tid)["tradeoff"]["ranked"]
+    compared = next(item for item in ranked if item["id"] == card_id)
+    return {
+        "page": (card["project_name"], card["jaspen_score"]),
+        "page name": (card["name"], card["jaspen_score"]),
+        "scores": (listed["project_name"], listed["jaspen_score"]),
+        "tradeoff": (compared["name"], compared["score"]),
+    }
+
+
+@pytest.mark.parametrize("own_copy", [True, False], ids=["own-copy", "result-only"])
+def test_a_renamed_first_option_reads_the_same_everywhere(client, db, test_user, auth_headers, own_copy):
+    tid, score = "older-rename", CARD["jaspen_score"]
+    _older_project(test_user, db, tid, own_copy=own_copy)
+    assert set(_shown(client, auth_headers, test_user, tid).values()) == {("Old base", score)}
+
+    renamed = client.patch(f"/api/v1/strategy/threads/{tid}/scorecard-snapshots/planner-card",
+                           headers=auth_headers, json={"label": "New base"})
+    assert renamed.status_code == 200
+    assert set(_shown(client, auth_headers, test_user, tid).values()) == {("New base", score)}
+
+    assert client.patch(f"/api/v1/ai-agent/threads/{tid}", headers=auth_headers,
+                        json={"name": "New project"}).status_code == 200
+    assert _row(tid).name == "New project"
+    assert set(_shown(client, auth_headers, test_user, tid).values()) == {("New base", score)}
+
+
+def test_workspace_edits_of_the_first_option_survive_its_rename(client, db, test_user, auth_headers):
+    """Edits saved before (on the result) and after (on the project's copy of the card) both still show."""
+    tid = "older-edits"
+    _older_project(test_user, db, tid, display_overrides={"notes": "Before"},
+                   display_overrides_updated_at="2026-01-01T00:00:00")
+    page = f"/api/v1/strategy/threads/{tid}/scorecards/planner-card"
+    assert client.get(f"{page}/overrides", headers=auth_headers).get_json()["display_overrides"] == {"notes": "Before"}
+
+    assert client.patch(f"/api/v1/strategy/threads/{tid}/scorecard-snapshots/planner-card",
+                        headers=auth_headers, json={"label": "New base"}).status_code == 200
+    assert client.patch(f"{page}/overrides", headers=auth_headers,
+                        json={"display_overrides": {"accent_color": "#123456"}}).status_code == 200
+    overrides = client.get(f"{page}/overrides", headers=auth_headers).get_json()["display_overrides"]
+    assert overrides == {"notes": "Before", "title": "New base", "accent_color": "#123456"}
+    assert client.get(page, headers=auth_headers).get_json()["display_overrides"] == overrides
+    db.session.expire_all()
+    result = _row(tid).payload["result"]
+    assert [card["id"] for card in result["scorecard_snapshots"]] == ["card-b"]
+    assert result["_baseline_scorecard"]["project_name"] == "Old base"
+
+
+def test_a_chat_rename_of_the_first_option_reads_the_same_everywhere(client, db, test_user, auth_headers):
+    from app.routes import strategy as strategy_mod
+
+    tid = "older-chat"
+    _older_project(test_user, db, tid)
+    with client.application.test_request_context(headers=auth_headers):
+        strategy_mod.apply_scorecard_edit_in_place(
+            test_user.id, tid, "planner-card", lambda card: strategy_mod.renamed_scorecard(card, "Chat name"))
+    assert set(_shown(client, auth_headers, test_user, tid).values()) == {("Chat name", CARD["jaspen_score"])}
+
+
+def test_a_what_if_rename_changes_only_its_label(client, db, test_user, auth_headers):
+    tid = "older-what-if"
+    _older_project(test_user, db, tid)
+    row = _row(tid)
+    payload = copy.deepcopy(row.payload)
+    version = {**CARD, "id": "scn-1", "analysis_id": "scn-1", "scenario_id": "scn-1", "name": "Old base",
+               "project_name": "Old base", "label": "Version 1"}
+    payload["result"]["scorecard_snapshots"].append(version)
+    row.payload = payload
+    db.session.commit()
+    before = _shown(client, auth_headers, test_user, tid)
+    assert client.patch(f"/api/v1/strategy/threads/{tid}/scorecard-snapshots/scn-1", headers=auth_headers,
+                        json={"label": "Cheaper build"}).status_code == 200
+    db.session.expire_all()
+    stored = _row(tid).payload["result"]["scorecard_snapshots"][-1]
+    assert stored["label"] == "Cheaper build"
+    for key in ("name", "project_name", "initiative_name", "display_overrides", "jaspen_score"):
+        assert stored.get(key) == version.get(key), key
+    assert _shown(client, auth_headers, test_user, tid) == before
+
+
+def test_editing_a_first_option_stored_without_an_id_keeps_the_other_options(client, db, test_user, auth_headers):
+    from app.routes import strategy as strategy_mod
+
+    tid = "older-no-id"
+    _older_project(test_user, db, tid)
+    row = _row(tid)
+    payload = copy.deepcopy(row.payload)
+    for key in ("id", "analysis_id"):
+        payload["result"]["_baseline_scorecard"].pop(key)
+    row.payload = payload
+    db.session.commit()
+    with client.application.test_request_context(headers=auth_headers):
+        assert strategy_mod.apply_scorecard_edit_in_place(
+            test_user.id, tid, tid, lambda card: {**card, "executive_summary": "Edited"})
+    db.session.expire_all()
+    result = _row(tid).payload["result"]
+    assert result["_baseline_scorecard"]["executive_summary"] == "Edited"
+    assert [card["id"] for card in result["scorecard_snapshots"]] == ["card-b"]

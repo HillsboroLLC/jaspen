@@ -42,6 +42,43 @@ def _project_name(payload):
     ).strip() or 'Untitled scorecard'
 
 
+def stored_option_name(card):
+    """The option's name, read from the project's own copy of a card.
+
+    A card the user renamed carries that name as both its name and its title;
+    project_name on this copy is the project rename's.
+    """
+    overrides = card.get('display_overrides')
+    title = overrides.get('title') if isinstance(overrides, dict) else None
+    return title if title and title == card.get('name') else _project_name(card)
+
+
+def baseline_card(result):
+    """The project's own copy of its first option: ``_baseline_scorecard``, or
+    in older projects the result itself.
+
+    Workspace edits used to be saved on the result even when that copy existed.
+    Such an edit, if later than the copy's own, is carried over so it still shows.
+    """
+    card = result.get('_baseline_scorecard')
+    if not isinstance(card, dict) or not card:
+        return result
+    ids, result_ids = ({str(item.get(key)) for key in ('id', 'analysis_id') if item.get(key)}
+                       for item in (card, result))
+    if ids and result_ids and not ids & result_ids:
+        return card
+
+    def edited_later(key):
+        return str(result.get(key) or '') > str(card.get(key) or '')
+
+    if edited_later('updated_at'):
+        project_fields = ('_baseline_scorecard', 'scorecard_snapshots', 'selected_scorecard_id', 'project_name')
+        return {**card, **{key: value for key, value in result.items() if key not in project_fields}}
+    if edited_later('display_overrides_updated_at'):
+        return {**card, **{key: result.get(key) for key in ('display_overrides', 'display_overrides_updated_at')}}
+    return card
+
+
 def upsert_scorecard(
     *,
     user_id,
@@ -312,11 +349,7 @@ def _legacy_scorecards(session, thread_data, thread_id):
         payload['id'] = item_id
         payload['analysis_id'] = item_id
         payload['thread_id'] = str(thread_id)
-        overrides = payload.get('display_overrides')
-        title = overrides.get('title') if isinstance(overrides, dict) else None
-        # A card the user renamed carries that name as both its name and its title; the project's own copy
-        # keeps the project's name in project_name.
-        payload['project_name'] = title if title and title == payload.get('name') else _project_name(payload)
+        payload['project_name'] = stored_option_name(payload)
         payload['isBaseline'] = False
         payload['is_baseline'] = False
         payload.pop('delta_vs_baseline', None)

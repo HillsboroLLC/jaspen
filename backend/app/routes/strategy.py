@@ -39,8 +39,10 @@ from app.ai_runtime import (
 from app.scorecards import (
     COMPARISON_SESSION_LIMIT_MESSAGE,
     archive_scorecard,
+    baseline_card,
     collect_peer_scorecards,
     scorecard_limit_for,
+    stored_option_name,
     upsert_scorecard,
 )
 from app.evaluation_telemetry import (
@@ -2097,7 +2099,10 @@ def _rename_snapshot_in_session(
     ) or baseline_snapshot or result_payload or None
 
     if renamed_snapshot.get('isBaseline') and isinstance(baseline_scorecard, dict):
-        baseline_scorecard = rename_stored(baseline_scorecard)
+        baseline_scorecard = rename_stored(
+            baseline_card(result_payload) if baseline_scorecard is result_payload.get('_baseline_scorecard')
+            else baseline_scorecard
+        )
 
     next_result = {
         **result_payload,
@@ -11128,7 +11133,8 @@ def _find_scorecard_carrier(user_id, thread_id, scorecard_id):
     display_overrides on the right storage cell.
 
     kind = 'baseline' → container is the full sessions dict, key=session_key,
-                        carrier = the session dict (carrier['result'] holds it)
+                        carrier['result'] = the card baseline_card() resolves,
+                        saved back with _put_baseline_card
     kind = 'scenario' → container is the full scenarios all_data dict,
                         key=scenario_id, carrier = the scenario dict
                         (carrier['result'] holds the scorecard)
@@ -11157,12 +11163,15 @@ def _find_scorecard_carrier(user_id, thread_id, scorecard_id):
     # Baseline match: session.result has matching analysis_id OR scorecard_id == thread_id
     if isinstance(session, dict) and isinstance(session.get('result'), dict):
         res = session['result']
-        baseline_ids = {
-            str(res.get('analysis_id') or '').strip(),
-            str(res.get('id') or '').strip(),
-            str(thread_id or '').strip(),
-        }
+        card = baseline_card(res)
+        baseline_ids = {str(card.get('analysis_id') or '').strip(), str(card.get('id') or '').strip(),
+                        str(thread_id or '').strip()}
         if sid and sid in baseline_ids:
+            if card is res:
+                return ('baseline', sessions, _key or thread_id, session)
+            return ('baseline', sessions, _key or thread_id,
+                    {'result': {**card, 'project_name': stored_option_name(card)}})
+        if sid and sid in {str(res.get('analysis_id') or '').strip(), str(res.get('id') or '').strip()}:
             return ('baseline', sessions, _key or thread_id, session)
 
     # Variation match: scenario with matching scenario_id OR result.id/analysis_id
@@ -11245,7 +11254,7 @@ def update_scorecard_display_overrides(user_id, thread_id, scorecard_id, patch, 
         )
         db.session.commit()
     elif kind == 'baseline':
-        container[key]['result'] = result_blob
+        _put_baseline_card(container[key], result_blob)
         container[key]['timestamp'] = updated_at
         _save_one_session(user_id, container, key)
     elif kind == 'tradeoff':
@@ -11276,6 +11285,17 @@ def update_scorecard_display_overrides(user_id, thread_id, scorecard_id, patch, 
         'thread_id': str(thread_id),
         'kind': kind,
     }
+
+
+def _put_baseline_card(session, card):
+    """Put an edited baseline back on the copy _find_scorecard_carrier read."""
+    result = session['result']
+    if card is result:  # read from the result itself, and already edited in place
+        return
+    # project_name on this copy belongs to the project rename (see _rename_snapshot_in_session).
+    stored = baseline_card(result)
+    kept = {'project_name': stored['project_name']} if 'project_name' in stored else {}
+    session['result'] = {**result, '_baseline_scorecard': {**card, **kept}}
 
 
 def _save_one_session(user_id, sessions, key):
@@ -11344,10 +11364,10 @@ def apply_scorecard_edit_in_place(user_id, thread_id, scorecard_id, mutate_fn):
         )
         db.session.commit()
     elif kind == 'baseline':
-        # container is the sessions dict; carrier is the session, result_blob is
-        # session['result']. Ground the open idea so chat re-grounds correctly.
-        result_blob['selected_scorecard_id'] = card_id
-        container[key]['result'] = result_blob
+        # container is the sessions dict. Ground the open idea so chat
+        # re-grounds correctly.
+        _put_baseline_card(container[key], result_blob)
+        container[key]['result']['selected_scorecard_id'] = card_id
         container[key]['timestamp'] = now
         _save_one_session(user_id, container, key)
     elif kind == 'chat_artifact':
