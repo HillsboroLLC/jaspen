@@ -926,3 +926,76 @@ def test_retry_writes_its_change_once_and_later_saves_still_follow_it(app, db, t
     assert [m["content"] for m in row.payload["chat_history"]] == ["once"]
     assert row.payload["notes"] == {"after": "retry"}
     assert row.revision == start + 2
+
+
+# ---------------------------------------------------------------------------
+# Renames of different things at the same moment
+# ---------------------------------------------------------------------------
+
+_RENAMES = {
+    "card-a": ("strategy/threads/{tid}/scorecard-snapshots/card-a", {"label": "New A"}),
+    "card-b": ("strategy/threads/{tid}/scorecard-snapshots/card-b", {"label": "New B"}),
+    "baseline": ("strategy/threads/{tid}/scorecard-snapshots/planner-card", {"label": "New base"}),
+    "project": ("ai-agent/threads/{tid}", {"name": "New project"}),
+}
+
+
+@pytest.mark.parametrize("indexed", [True, False], ids=["indexed", "legacy"])
+@pytest.mark.parametrize("first, second", [
+    ("card-a", "card-b"), ("project", "card-a"), ("card-a", "project"),
+    ("project", "baseline"), ("baseline", "project"),
+])
+def test_overlapping_renames_of_different_things_are_all_kept(
+    app, client, db, test_user, auth_headers, monkeypatch, first, second, indexed,
+):
+    """``first`` is saved after ``second`` read the project and before it writes."""
+    from app.routes import strategy as strategy_mod
+
+    tid = "rt-renames"
+    base = {**CARD, "isBaseline": True}
+    cards = [base, *({**CARD, "id": f"card-{x}", "analysis_id": f"card-{x}", "project_name": f"Option {x}"}
+                     for x in "ab")]
+    _seed(test_user, db, tid, cards=cards)
+    row = _row(tid)
+    payload = copy.deepcopy(row.payload)
+    payload["result"].update(_baseline_scorecard=base, scorecard_snapshots=cards[1:])
+    row.payload = payload
+    if not indexed:
+        Scorecard.query.filter_by(thread_id=tid).delete()
+    db.session.commit()
+
+    def send(sender, what):
+        path, body = _RENAMES[what]
+        return sender.patch("/api/v1/" + path.format(tid=tid), headers=auth_headers, json=body)
+
+    # The first edit of a legacy list fills in every card's defaults; do that alone.
+    assert client.patch(f"/api/v1/strategy/threads/{tid}/scorecard-snapshots/card-a", headers=auth_headers,
+                        json={"label": "Warm-up"}).status_code == 200
+    # Both points come after the project was read and before anything is written.
+    target, name = (sessions_mod, "_write_one_project") if second == "project" else (
+        strategy_mod, "_assert_scorecard_write_fresh")
+    original, statuses = getattr(target, name), []
+
+    def interleaved(*args, **kwargs):
+        if not statuses:
+            statuses.append(None)
+            db.session.commit()  # ends the read, so SQLite lets the other request write
+            with app.app_context(), app.test_client() as other:
+                statuses[0] = send(other, first).status_code
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(target, name, interleaved)
+    response = send(client, second)
+    assert (statuses, response.status_code) == ([200], 200), response.get_json()
+
+    db.session.expire_all()
+    peers = {card["id"]: card for card in client.get(
+        f"/api/v1/strategy/threads/{tid}/bundle", headers=auth_headers).get_json()["peer_scorecards"]}
+    for what, card_id in (("card-a", "card-a"), ("card-b", "card-b"), ("baseline", "planner-card")):
+        if what in (first, second):
+            card, name = peers[card_id], _RENAMES[what][1]["label"]
+            assert {card["name"], card["project_name"], card["label"], card["initiative_name"],
+                    card["display_overrides"]["title"]} == {name}
+            assert card["jaspen_score"] == CARD["jaspen_score"]
+    if "project" in (first, second):
+        assert _row(tid).name == "New project"

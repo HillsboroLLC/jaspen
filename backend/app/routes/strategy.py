@@ -2047,6 +2047,11 @@ def _rename_snapshot_in_session(
         # A scenario's label names the what-if version, not the option it was scored as.
         return {**card, 'label': next_label} if card.get('scenario_id') else renamed_scorecard(card, next_label)
 
+    def rename_stored(card):
+        # On the project's own copy of a card, project_name belongs to the project rename, which stamps every
+        # card. Writing it here too makes two different edits collide.
+        return {**rename(card), **{key: card[key] for key in ('project_name',) if key in card}}
+
     result_payload = session.get('result') if isinstance(session.get('result'), dict) else {}
     snapshot_state = _scorecard_snapshot_state(result_payload, resolved_thread_id) if result_payload else None
     _assert_scorecard_write_fresh(
@@ -2065,10 +2070,9 @@ def _rename_snapshot_in_session(
             continue
         candidate_id = str(snapshot.get('id') or snapshot.get('analysis_id') or '').strip()
         if candidate_id == str(snapshot_id or '').strip():
-            updated = rename(snapshot)
-            renamed_snapshot = updated
-            if not updated.get('isBaseline'):
-                next_snapshots.append(updated)
+            renamed_snapshot = rename(snapshot)
+            if not renamed_snapshot.get('isBaseline'):
+                next_snapshots.append(rename_stored(snapshot))
         elif not snapshot.get('isBaseline'):
             next_snapshots.append(snapshot)
 
@@ -2093,7 +2097,7 @@ def _rename_snapshot_in_session(
     ) or baseline_snapshot or result_payload or None
 
     if renamed_snapshot.get('isBaseline') and isinstance(baseline_scorecard, dict):
-        baseline_scorecard = rename(baseline_scorecard)
+        baseline_scorecard = rename_stored(baseline_scorecard)
 
     next_result = {
         **result_payload,

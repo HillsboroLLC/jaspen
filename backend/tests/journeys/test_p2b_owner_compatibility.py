@@ -63,6 +63,13 @@ APPROVED_DIFFERENCES = {
 # Renaming a card renames the option everywhere it is shown or stored, not only in its label (E002 item 3),
 # so a later fresh score keeps the user's name. The recorded answers after the rename read accordingly.
 _RENAMED_CARD = {"name": "Renamed", "project_name": "Renamed", "initiative_name": "Renamed"}
+# Except project_name on the project's own copies of the card: the project rename owns it there.
+_PROJECT_COPIES = {
+    "patch": ("updated_scorecard.project_name", "scorecard_snapshots.0.project_name",
+              "scorecard_snapshots.1.project_name"),
+    "bundle-after-edits": ("result._baseline_scorecard.project_name", "result.scorecard_snapshots.0.project_name",
+                           "result.scorecard_snapshots.1.project_name"),
+}
 
 
 def expected_responses(sequence):
@@ -81,6 +88,9 @@ def expected_responses(sequence):
     for key in ("rename", "patch", "bundle-after-edits"):
         status, body = expected[key]
         document = json.loads(body.replace("<now-ms>", '"<now-ms>"'), object_hook=_rename)
+        recorded = json.loads(body.replace("<now-ms>", '"<now-ms>"'))
+        for path in _PROJECT_COPIES.get(key, ()):
+            _set_path(document, path, _get_path(recorded, path))
         body = json.dumps(document, sort_keys=True, separators=(",", ":")) + "\n"
         expected[key] = [status, body.replace('"<now-ms>"', "<now-ms>")]
     return expected

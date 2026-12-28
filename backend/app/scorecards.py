@@ -312,7 +312,11 @@ def _legacy_scorecards(session, thread_data, thread_id):
         payload['id'] = item_id
         payload['analysis_id'] = item_id
         payload['thread_id'] = str(thread_id)
-        payload['project_name'] = _project_name(payload)
+        overrides = payload.get('display_overrides')
+        title = overrides.get('title') if isinstance(overrides, dict) else None
+        # A card the user renamed carries that name as both its name and its title; the project's own copy
+        # keeps the project's name in project_name.
+        payload['project_name'] = title if title and title == payload.get('name') else _project_name(payload)
         payload['isBaseline'] = False
         payload['is_baseline'] = False
         payload.pop('delta_vs_baseline', None)
