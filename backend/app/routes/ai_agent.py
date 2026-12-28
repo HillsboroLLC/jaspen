@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 from limits import RateLimitItemPerDay, RateLimitItemPerHour
 import base64
 import copy
+import functools
 import hashlib
 import io
 import json
@@ -282,6 +283,7 @@ from .sessions import (
 from app.orgs import active_membership_for_user, can_edit_projects
 from app.scenarios_store import ScenariosData
 from app.session_access import (
+    LostRace,
     RevisionConflict,
     SessionAccessError,
     require_can_create_session,
@@ -1670,21 +1672,33 @@ def _rubric_awaiting_presentation(session):
     )
 
 
+def _newest_rubric_message(chat_history):
+    return next((
+        message for message in reversed(chat_history)
+        if isinstance(message, dict) and isinstance(message.get("artifact"), dict)
+        and message["artifact"].get("type") == "rubric"
+    ), None)
+
+
 def _update_rubric_card(chat_history, card):
     """Put ``card`` in place of the conversation's newest rubric card when both show the same version.
 
     Changes ``chat_history`` itself. Returns False, changing nothing, when the newest rubric card shows
     another version (or there is none), so the card still has to be shown.
     """
-    for index in range(len(chat_history) - 1, -1, -1):
-        message = chat_history[index]
-        artifact = message.get("artifact") if isinstance(message, dict) else None
-        if isinstance(artifact, dict) and artifact.get("type") == "rubric":
-            if (artifact.get("data") or {}).get("version") != card["data"]["version"]:
-                return False
-            chat_history[index] = {**message, "artifact": card}
-            return True
-    return False
+    message = _newest_rubric_message(chat_history)
+    if message is None or (message["artifact"].get("data") or {}).get("version") != card["data"]["version"]:
+        return False
+    index = next(i for i in range(len(chat_history) - 1, -1, -1) if chat_history[i] is message)
+    chat_history[index] = {**message, "artifact": card}
+    return True
+
+
+def _session_decision_kit(session):
+    return (
+        get_decision_kit(session.get("decision_kit"), session.get("decision_kit_version"))
+        if session.get("decision_kit") else None
+    )
 
 
 def _approve_stored_rubric(session, *, version):
@@ -1699,10 +1713,7 @@ def _approve_stored_rubric(session, *, version):
     rubric = session.get("scoring_rubric") if isinstance(session, dict) else None
     if not isinstance(rubric, dict) or not isinstance(rubric.get("criteria"), list) or not rubric.get("criteria"):
         return "rubric_not_found", None, None
-    kit = (
-        get_decision_kit(session.get("decision_kit"), session.get("decision_kit_version"))
-        if session.get("decision_kit") else None
-    )
+    kit = _session_decision_kit(session)
     if version != rubric_version(rubric):
         return "rubric_changed", rubric, _rubric_card(rubric, kit=kit)
     if rubric_is_approved(rubric):
@@ -4436,9 +4447,7 @@ def _guard_mutation_tool(
         if rubric_is_scoring_authorized(rubric):
             session["scoring_with_proposed_rubric"] = True
         elif explicit_score and not rubric.get("revision_of") and rubric.get("presented_at") and not session.get("scoring_with_proposed_rubric"):
-            rubric["approved_by_user_at"] = _iso_now()
-            rubric["approval_status"] = "approved"
-            rubric["source"] = "user"
+            _approve_stored_rubric(session, version=rubric_version(rubric))
         elif explicit_score and not rubric.get("revision_of") and rubric.get("source") == "jaspen_proposed" and not session.get("scoring_with_proposed_rubric"):
             rubric["scoring_authorized_by"] = "explicit_score_request"
             rubric["scoring_authorized_at"] = _iso_now()
@@ -5758,6 +5767,8 @@ def _rubric_reply_needs_recovery(reply, session, actions):
     choice = choice_block_payload(reply)
     if choice is None or choice.get("rubric_requirement") == "none":
         return False
+    if choice.get("rubric_requirement") == "existing" and _successful_scoring_action(actions):
+        return False  # the scorecard just delivered shows the criteria it was scored on
     return not _rubric_available(session, actions)
 
 
@@ -5800,7 +5811,95 @@ def _stream_delivered_reply(buffered, reply):
 
 
 _DISCARDED_DRAFT = "discarded_draft"
+_FAILED_CORRECTION = "failed_correction"
 _CHOICE_BLOCK_RE = re.compile(r"\[\[choice\]\].*?\[\[/choice\]\]", re.S)
+
+
+class _TurnDelivery:
+    """What a turn delivers, decided in one place for every provider, JSON and streamed.
+
+    A first draft that needs correcting is held, not thrown away, while its one corrective call runs. The
+    corrected reply replaces it only when it is usable: if that call fails in any way (an outage, a credit
+    stop, a limit, an empty or cut-off reply), the held draft is delivered. Whichever response is not
+    delivered is listed in ``discarded``, so Jaspen absorbs it (``_absorb_discarded_drafts``).
+    """
+
+    def __init__(self):
+        self.discarded = []
+        self.held = None
+        self.stopped_by = None  # the failure a provider loop ended on after saving work
+
+    def discard(self, provider_round, outcome):
+        provider_round["outcome"] = outcome
+        self.discarded.append(provider_round)
+
+    def deliver(self, run, **context):
+        """Run one provider loop and return the turn's (reply, usage, actions, mutations, undo_snapshot)."""
+        start, error = len(self.discarded), None
+        try:
+            reply, usage, actions, mutations, undo_snapshot = run()
+            reply = _deliverable_reply(reply, actions=actions, **context)
+        except Exception as exc:
+            if self.held is None:
+                raise
+            error, reply, usage, undo_snapshot = exc, "", {}, None
+        failed_call = []
+        if self.held is not None:
+            held, rounds = self.held, self.held["rounds"]
+            draft = rounds[held["index"]]
+            if reply and not usage.get("degraded") and not held["correction_cut_short"]:
+                self.discard(draft, _DISCARDED_DRAFT)
+            else:
+                actions, mutations = held["actions"], held["mutations"]
+                held["propose_criteria"]()
+                reply = _deliverable_reply(_finalize_agent_reply(
+                    held["reply"], "", [], executed_actions=actions,
+                    user_id=context["user_id"], thread_id=context["thread_id"],
+                ), actions=actions, **context)
+                if error is not None and not reply:
+                    self.discard(draft, _DISCARDED_DRAFT)
+                    self.held = None  # nothing to deliver after all: the next provider starts clean
+                    raise error
+                provider_observer.deliver_previous_attempt()
+                for item in rounds[held["index"] + 1:]:
+                    if "outcome" not in item:
+                        self.discard(item, _FAILED_CORRECTION)
+                usage = {"provider": draft["provider"], "model": draft["model"], **{
+                    key: int((held["summary_usage"] or {}).get(key) or 0) + sum(item[key] for item in rounds)
+                    for key in ("input_tokens", "output_tokens", "total_tokens")
+                }}
+                if held["context_budget"] is not None:
+                    usage["context_budget"] = with_provider_reported_tokens(
+                        held["context_budget"], draft["input_tokens"],
+                        total_input_tokens_across_calls=usage["input_tokens"],
+                    )
+                error = error or self.stopped_by
+                failed_call = self._failed_call(error, draft)
+                current_app.logger.warning(
+                    "ai_agent correction failed, draft delivered | error=%s", type(error).__name__ if error else None)
+        usage = _absorb_discarded_drafts(usage, self.discarded[start:])
+        if failed_call:
+            usage["discarded_drafts"] = [*(usage.get("discarded_drafts") or []), *failed_call]
+        return reply, usage, actions, mutations, undo_snapshot
+
+    @staticmethod
+    def _failed_call(error, draft):
+        """Evidence of a corrective request the provider failed; none when it never reached the provider."""
+        from app.billing_runtime_ai import is_credit_stop
+
+        # An "invalid_response" did answer: that response is already among the rounds.
+        if (error is None or is_credit_stop(error) or str(error) == "invalid_response"
+                or isinstance(error, (ContextBudgetConfigurationError, ContextBudgetOverflow))):
+            return []
+        classification = _classify_provider_error(error)
+        return [{
+            "provider": draft["provider"], "model": draft["model"], "outcome": classification["reason"],
+            "status_code": classification.get("status_code"),
+            **_failed_attempt_cost_fields(
+                error, model=draft["model"], estimated_input_tokens=draft["input_tokens"],
+                estimated_output_tokens=draft["output_tokens"], estimate_method="held_draft_usage",
+            ),
+        }]
 
 
 class _ToolRoundRecovery:
@@ -5815,12 +5914,9 @@ class _ToolRoundRecovery:
 
     It also makes the one check before a reply is delivered. A draft that depends on a rubric nobody saved gets
     one corrective call within the same bounds; on the user's first reply, so does a draft that leaves needed
-    criteria unsaved or unstated, or holds a figure Jaspen can't trace. There is at most one such call in the
-    turn, whichever provider answers. If the AI says the decision needs criteria and they are still not saved,
-    the standard starter criteria are saved as Jaspen's proposal.
-
-    Each response that is thrown away is marked in ``provider_rounds`` and listed in ``discarded_drafts``, so
-    Jaspen absorbs it (``_absorb_discarded_drafts``). ``turn`` holds the turn's tool arguments.
+    criteria unsaved, or holds a figure Jaspen can't trace. Criteria are needed unless the AI says they are not
+    or the turn already scored. If they are still not saved, the standard starter criteria are saved as Jaspen's
+    proposal. ``delivery`` holds the draft while it is corrected; ``turn`` holds the turn's tool arguments.
     """
 
     RESULT = {
@@ -5830,19 +5926,19 @@ class _ToolRoundRecovery:
                   "was saved. Send a complete request; split a long one into smaller calls."),
     }
 
-    def __init__(self, plan_cap, *, turn=None, mutations=None, provider_rounds=None, discarded_drafts=None):
+    def __init__(self, plan_cap, *, turn=None, mutations=None, provider_rounds=None, delivery=None,
+                 summary_usage=None):
         self.plan_cap = int(plan_cap or 0)
         self.turn = turn or {}
         self.mutations = mutations if mutations is not None else []
         self.provider_rounds = provider_rounds if provider_rounds is not None else []
-        self.discarded_drafts = discarded_drafts if discarded_drafts is not None else []
+        self.delivery = delivery if delivery is not None else _TurnDelivery()
+        self.summary_usage = summary_usage
         self.first_reply = bool(turn) and turn["user_turn_count"] <= 1
-        self.needs_criteria = None  # what the AI last said about this decision; None until it says
+        self.needs_criteria = True  # until the AI says otherwise; silence never drops the criteria
         self.count = 0
         self.rounds = 0
         self.rubric_recovery_requested = False
-        # An earlier provider's draft in this turn may already have used the one corrective call.
-        self.retry_spent = any(draft["outcome"] == _DISCARDED_DRAFT for draft in self.discarded_drafts)
         self.rubric_recovery_tool_used = False
         self.rubric_recovery_tool_allowed = False
         self.failed_rubric_requests = 0
@@ -5892,44 +5988,53 @@ class _ToolRoundRecovery:
             reply = "\n\n".join(part for part in (before, after) if part)
         return reply.strip()
 
-    def _discard_round(self, outcome):
-        if self.provider_rounds:
-            self.provider_rounds[-1]["outcome"] = outcome
-            self.discarded_drafts.append(self.provider_rounds[-1])
-
-    def _note_needs_criteria(self, choice, actions):
-        """Keep the AI's latest explicit word on whether this decision needs criteria. Never inferred from prose."""
-        if isinstance(choice.get("needs_criteria"), bool):
-            self.needs_criteria = choice["needs_criteria"]
-        elif choice.get("rubric_requirement") in ("new", "existing") or (
-                self.needs_criteria is None and any(a.get("tool") == "set_scoring_rubric" for a in actions)):
-            self.needs_criteria = True
-
-    def rubric_followup(self, reply, session, actions, can_mutate):
+    def rubric_followup(self, reply, session, actions, can_mutate, *, stop_reason=None, context_budget=None):
         """The messages for the one corrective call, or None when this reply is the one to deliver."""
         from ..decision_capture import choice_block_payload
 
+        words = self.delivered_words(reply)
+        if _scoring_outcome_card_action(actions) or not (words or _has_successful_mutations(self.mutations)):
+            return None  # the card replaces the words, or there is no reply at all
+        cut_short = str(stop_reason or "").strip().lower() in {"max_tokens", "length"}
         choice = choice_block_payload(reply) or {}
         needs_rubric = _rubric_reply_needs_recovery(reply, session, actions)
-        untraceable = []
+        criteria_open, untraceable = False, []
         if self.first_reply:
-            if can_mutate and not _rubric_available(session, actions):
-                self._note_needs_criteria(choice, actions)
-                needs_rubric = needs_rubric or self.needs_criteria is not False
-            if not self.retry_spent:
+            if _successful_scoring_action(actions) or _collect_session_scorecards(session):
+                needs_rubric = False  # scored at once, as asked; criteria wait for the user
+            elif can_mutate and not _rubric_available(session, actions):
+                criteria_open = True
+                if isinstance(choice.get("needs_criteria"), bool):
+                    self.needs_criteria = choice["needs_criteria"]
+                elif choice.get("rubric_requirement") in ("new", "existing"):
+                    self.needs_criteria = True
+                needs_rubric = needs_rubric or self.needs_criteria
+            if not self.rubric_recovery_requested:
                 _sanitize_assistant_numeric_claims(
-                    self.delivered_words(reply), session=session, actions=actions, untraceable=untraceable,
+                    words, session=session, actions=actions, untraceable=untraceable,
                     **{key: self.turn[key] for key in ("user_message", "user_id", "thread_id", "project")},
                 )
-        if self.retry_spent or not (needs_rubric or untraceable):
-            if self.first_reply and can_mutate and self.needs_criteria and str(reply or "").strip():
+
+        def propose_criteria():
+            if criteria_open and self.needs_criteria:
                 self._propose_starter_criteria(session, actions)
+
+        if self.rubric_recovery_requested or not (needs_rubric or untraceable):
+            if self.delivery.held is not None:
+                self.delivery.held["correction_cut_short"] = cut_short and not self.delivery.held["cut_short"]
+            if words:
+                propose_criteria()
             return None
+        self.delivery.held = {
+            "reply": words, "cut_short": cut_short, "correction_cut_short": False,
+            "rounds": self.provider_rounds, "index": len(self.provider_rounds) - 1,
+            "summary_usage": self.summary_usage, "context_budget": context_budget,
+            "actions": actions, "mutations": self.mutations, "propose_criteria": propose_criteria,
+        }
         # The corrected reply replaces everything written so far, so nothing is delivered twice.
         self.kept_words.clear()
         self.rubric_recovery_tool_allowed = bool(needs_rubric and can_mutate and not self.words_only)
-        self.rubric_recovery_requested = self.retry_spent = True
-        self._discard_round(_DISCARDED_DRAFT)
+        self.rubric_recovery_requested = True
         provider_observer.retry_unusable_attempt()
         # Count how often a draft needs correcting. Never log the reply's or the user's words.
         if needs_rubric:
@@ -6019,7 +6124,8 @@ class _ToolRoundRecovery:
     def cut_off(self):
         """Record one cut-off response; the payload to return for each of its tool requests (``None`` once
         recovery is spent: stop the loop)."""
-        self._discard_round("tool_input_cut_off")
+        if self.provider_rounds:
+            self.delivery.discard(self.provider_rounds[-1], "tool_input_cut_off")
         if self.count >= 2:
             return None
         self.count += 1
@@ -6227,7 +6333,7 @@ def _execute_local_tool_inner(tool_name, tool_input, *, readiness, user, user_id
             code="presented_rubric_required",
         ), mutations_this_turn
 
-    from ..decision_state import rubric_is_scoring_authorized
+    from ..decision_state import rubric_is_approved, rubric_is_scoring_authorized
     score_rubric_version = None
     if tool_name in {"generate_scorecard", "queue_scorecards"} and isinstance(session, dict):
         rubric = session.get("scoring_rubric")
@@ -6241,7 +6347,11 @@ def _execute_local_tool_inner(tool_name, tool_input, *, readiness, user, user_id
             if not isinstance(durable, dict) or rubric_version(durable.get("scoring_rubric")) != score_rubric_version:
                 return _tool_error("The rubric changed before scoring.", code="rubric_changed"), mutations_this_turn
             if durable.get("scoring_rubric") != rubric:
-                durable["scoring_rubric"] = rubric
+                if rubric_is_approved(rubric) and _approve_stored_rubric(
+                        durable, version=score_rubric_version)[0] in {"approved", "already_approved"}:
+                    session["scoring_rubric"] = rubric = durable["scoring_rubric"]
+                else:
+                    durable["scoring_rubric"] = rubric
                 for field in ("scoring_intent", "scoring_with_proposed_rubric"):
                     if field in session:
                         durable[field] = session[field]
@@ -11375,7 +11485,9 @@ def _execute_mutation_tool(tool_name, tool_input, *, user, user_id, thread_id, v
         # Only honor an explicit rescore request — don't silently overwrite the
         # open idea just because one is on screen.
         if rescore_id:
-            from .strategy import OverridesSaveFailed, apply_scorecard_edit_in_place
+            from .strategy import (
+                OverridesSaveFailed, apply_scorecard_edit_in_place, scorecard_display_name, scorecard_option_name,
+            )
 
             def _do_rescore(existing):
                 if (
@@ -11384,7 +11496,7 @@ def _execute_mutation_tool(tool_name, tool_input, *, user, user_id, thread_id, v
                 ):
                     return None
                 keep_id = str(existing.get("id") or existing.get("analysis_id") or rescore_id)
-                keep_name = (
+                keep_name = scorecard_display_name(existing) if requested_name == scorecard_option_name(existing) else (
                     scorecard_title if str(tool_input.get("name") or "").strip()
                     else (existing.get("name") or existing.get("project_name") or requested_name)
                 )
@@ -11764,19 +11876,10 @@ def _execute_mutation_tool(tool_name, tool_input, *, user, user_id, thread_id, v
         updated_open_card = None
         if view_active_scorecard_id:
             try:
-                from .strategy import apply_scorecard_edit_in_place
+                from .strategy import apply_scorecard_edit_in_place, renamed_scorecard
 
                 def _rename_open_card(card):
-                    merged = dict(card)
-                    merged["name"] = next_name
-                    merged["project_name"] = next_name
-                    merged["label"] = next_name
-                    merged["initiative_name"] = next_name
-                    _ov = merged.get("display_overrides")
-                    _ov = dict(_ov) if isinstance(_ov, dict) else {}
-                    _ov["title"] = next_name
-                    merged["display_overrides"] = _ov
-                    return merged
+                    return renamed_scorecard(card, next_name)
 
                 updated_open_card = apply_scorecard_edit_in_place(
                     user_id, thread_id, view_active_scorecard_id, _rename_open_card
@@ -11968,14 +12071,8 @@ def _execute_mutation_tool(tool_name, tool_input, *, user, user_id, thread_id, v
             # no stale cosmetic override shadows the new title. A rename never
             # touches jaspen_score/dimensions.
             if new_name:
-                merged["name"] = new_name
-                merged["project_name"] = new_name
-                merged["label"] = new_name
-                merged["initiative_name"] = new_name
-                _ov = merged.get("display_overrides")
-                _ov = dict(_ov) if isinstance(_ov, dict) else {}
-                _ov["title"] = new_name
-                merged["display_overrides"] = _ov
+                from .strategy import renamed_scorecard
+                merged = renamed_scorecard(merged, new_name)
             # Apply a brand accent color to the open card (display_overrides.accent_color
             # → rendered._accent_color → the score ring + accents + exports).
             if new_accent:
@@ -12734,7 +12831,7 @@ def _generate_assistant_reply_anthropic(
     disable_mutations=False,
     allow_failover=False,
     project=None,
-    discarded_drafts=None,
+    delivery=None,
 ):
     fallback_reply = ""
     api_key = _anthropic_api_key()
@@ -12818,7 +12915,7 @@ def _generate_assistant_reply_anthropic(
     closing_text = ""
     recovery = _ToolRoundRecovery(
         max_tokens, mutations=executed_mutations, provider_rounds=completed_provider_rounds,
-        discarded_drafts=discarded_drafts, turn=dict(
+        delivery=delivery, summary_usage=summary_usage, turn=dict(
             readiness=readiness, user=user, user_id=user_id, thread_id=thread_id, project=project,
             user_turn_count=user_turn_count, view_context=view_context, user_message=user_message,
         ),
@@ -12854,6 +12951,7 @@ def _generate_assistant_reply_anthropic(
             if not tool_blocks or recovery.words_only:
                 followup = recovery.rubric_followup(
                     _anthropic_response_text(response), session, executed_actions, can_mutate,
+                    stop_reason=getattr(response, "stop_reason", None), context_budget=context_budget_manifest,
                 )
                 if followup is None:
                     break
@@ -13002,6 +13100,7 @@ def _generate_assistant_reply_anthropic(
     except Exception as exc:
         current_app.logger.exception("ai_agent anthropic generation failed")
         if _has_successful_mutations(executed_mutations):
+            recovery.delivery.stopped_by = exc
             current_app.logger.warning(
                 "ai_agent anthropic generation stopped after successful mutations; skipping failover | user=%s thread=%s",
                 user_id,
@@ -13051,7 +13150,7 @@ def _stream_assistant_reply_events_anthropic(
     disable_mutations=False,
     allow_failover=False,
     project=None,
-    discarded_drafts=None,
+    delivery=None,
 ):
     state = state if isinstance(state, dict) else {}
     fallback_reply = ""
@@ -13151,7 +13250,7 @@ def _stream_assistant_reply_events_anthropic(
         total_output_tokens += int(summary_usage.get("output_tokens", 0) or 0)
         recovery = _ToolRoundRecovery(
             max_tokens, mutations=executed_mutations, provider_rounds=completed_provider_rounds,
-            discarded_drafts=discarded_drafts, turn=dict(
+            delivery=delivery, summary_usage=summary_usage, turn=dict(
                 readiness=readiness, user=user, user_id=user_id, thread_id=thread_id, project=project,
                 user_turn_count=user_turn_count, view_context=view_context, user_message=user_message,
             ),
@@ -13190,6 +13289,7 @@ def _stream_assistant_reply_events_anthropic(
             if not tool_blocks or words_only:
                 followup = recovery.rubric_followup(
                     _anthropic_response_text(final_message), session, executed_actions, can_mutate,
+                    stop_reason=getattr(final_message, "stop_reason", None), context_budget=context_budget_manifest,
                 )
                 if followup:
                     streamed_reply_parts.clear()
@@ -13371,6 +13471,7 @@ def _stream_assistant_reply_events_anthropic(
     except Exception as exc:
         current_app.logger.exception("ai_agent anthropic streaming failed")
         if _has_successful_mutations(executed_mutations):
+            recovery.delivery.stopped_by = exc
             current_app.logger.warning(
                 "ai_agent anthropic stream stopped after successful mutations; skipping failover | user=%s thread=%s",
                 user_id,
@@ -13444,7 +13545,7 @@ def _generate_assistant_reply_gemini(
     disable_mutations=False,
     allow_failover=False,
     project=None,
-    discarded_drafts=None,
+    delivery=None,
 ):
     if not _gemini_api_key():
         raise RuntimeError("GEMINI_API_KEY not configured")
@@ -13514,7 +13615,7 @@ def _generate_assistant_reply_gemini(
     try:
         recovery = _ToolRoundRecovery(
             max_tokens, mutations=executed_mutations, provider_rounds=completed_provider_rounds,
-            discarded_drafts=discarded_drafts, turn=dict(
+            delivery=delivery, summary_usage=summary_usage, turn=dict(
                 readiness=readiness, user=user, user_id=user_id, thread_id=thread_id, project=project,
                 user_turn_count=user_turn_count, view_context=view_context, user_message=user_message,
             ),
@@ -13558,7 +13659,10 @@ def _generate_assistant_reply_gemini(
             assistant_text = gemini_provider.message_text(message)
 
             if not tool_calls or words_only:
-                followup = recovery.rubric_followup(assistant_text, session, executed_actions, can_mutate)
+                followup = recovery.rubric_followup(
+                    assistant_text, session, executed_actions, can_mutate,
+                    stop_reason=gemini_provider.finish_reason(choice), context_budget=context_budget_manifest,
+                )
                 if followup:
                     openai_messages.extend(followup)
                     continue
@@ -13675,6 +13779,7 @@ def _generate_assistant_reply_gemini(
     except Exception as exc:
         current_app.logger.exception("ai_agent gemini generation failed")
         if _has_successful_mutations(executed_mutations):
+            recovery.delivery.stopped_by = exc
             total_usage.update(degraded=True, error_code="narration_failed")
             current_app.logger.warning(
                 "ai_agent gemini generation stopped after successful mutations; skipping failover | user=%s thread=%s",
@@ -13725,7 +13830,7 @@ def _stream_assistant_reply_events_gemini(
     disable_mutations=False,
     allow_failover=False,
     project=None,
-    discarded_drafts=None,
+    delivery=None,
 ):
     if not _gemini_api_key():
         raise RuntimeError("GEMINI_API_KEY not configured")
@@ -13803,7 +13908,7 @@ def _stream_assistant_reply_events_gemini(
     try:
         recovery = _ToolRoundRecovery(
             max_tokens, mutations=executed_mutations, provider_rounds=completed_provider_rounds,
-            discarded_drafts=discarded_drafts, turn=dict(
+            delivery=delivery, summary_usage=summary_usage, turn=dict(
                 readiness=readiness, user=user, user_id=user_id, thread_id=thread_id, project=project,
                 user_turn_count=user_turn_count, view_context=view_context, user_message=user_message,
             ),
@@ -13863,6 +13968,7 @@ def _stream_assistant_reply_events_gemini(
             if not tool_calls or words_only:
                 followup = recovery.rubric_followup(
                     "".join(streamed_parts), session, executed_actions, can_mutate,
+                    stop_reason=stopped, context_budget=context_budget_manifest,
                 )
                 if followup:
                     openai_messages.extend(followup)
@@ -14002,6 +14108,7 @@ def _stream_assistant_reply_events_gemini(
     except Exception as exc:
         current_app.logger.exception("ai_agent gemini streaming failed")
         if _has_successful_mutations(executed_mutations):
+            recovery.delivery.stopped_by = exc
             total_usage.update(degraded=True, error_code="narration_failed")
             current_app.logger.warning(
                 "ai_agent gemini stream stopped after successful mutations; skipping failover | user=%s thread=%s",
@@ -14246,9 +14353,9 @@ _NUMBER_WORDS.update({word: 10 * tens for tens, word in enumerate(
 _UNIT_WORDS = "|".join(list(_NUMBER_WORDS)[1:10])
 _UNDER_HUNDRED = (rf"(?:(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)[- ](?:{_UNIT_WORDS})"
                   rf"|{'|'.join(sorted(_NUMBER_WORDS, key=len, reverse=True))})")
-_UNDER_THOUSAND = rf"(?:(?:{_UNDER_HUNDRED}|an?) hundred(?: (?:and )?{_UNDER_HUNDRED})?|{_UNDER_HUNDRED})"
+_UNDER_THOUSAND = rf"(?:(?:{_UNDER_HUNDRED}|an?) dozen|(?:{_UNDER_HUNDRED}|an?) hundred(?: (?:and )?{_UNDER_HUNDRED})?|{_UNDER_HUNDRED})"
 _NUMBER_WORDS_RE = re.compile(
-    rf"\b(?:(?:(?:{_UNDER_THOUSAND}|an?) (?:thousand|million|billion))"
+    rf"\b(?<!half )(?:(?:(?:{_UNDER_THOUSAND}|an?) (?:thousand|million|billion))"
     rf"(?: (?:and )?{_UNDER_THOUSAND} (?:thousand|million|billion))*(?: (?:and )?{_UNDER_THOUSAND})?|{_UNDER_THOUSAND})\b",
     re.I,
 )
@@ -14262,8 +14369,8 @@ def _figure_value(match):
 def _worded_value(words):
     total = current = 0
     for word in re.findall(r"[a-z]+", words.lower()):
-        if word == "hundred":
-            current = (current or 1) * 100
+        if word in ("hundred", "dozen"):
+            current = (current or 1) * (100 if word == "hundred" else 12)
         elif word in _FIGURE_SCALES:
             total, current = total + (current or 1) * _FIGURE_SCALES[word], 0
         else:
@@ -14276,20 +14383,34 @@ def _counted_words(text):
     return {word.rstrip("s")[:5] for word in _claim_words(" ".join(re.findall(r"[a-z]+", text.lower())[:3]))}
 
 
-def _same_measure(claim, value, after_claim, after_words):
-    """Whether a figure written in words counts the same thing as the claim, so "one of us" never backs "1 year"."""
-    if claim.group().endswith("%") or re.match(r"\s*per ?cent\b", after_claim, re.I):
-        return bool(re.match(r"\s*(?:per ?cent|%)", after_words, re.I))
-    if claim.group().startswith("$"):
-        return value >= 1000 or bool(re.match(r"\s*(?:dollars?|bucks)\b", after_words, re.I))
-    if value == 1 and re.match(r"\s*(?:of|or|another|and)\b", after_words, re.I):
+def _same_measure(sentence, claim, text, match):
+    """Whether two figures of equal value also measure the same thing, so "three thousand customers" never backs
+    "$3,000" and "one of us" never backs "1 year"."""
+    def unit(words, figure):
+        after = words[figure.end():]
+        if figure.group().endswith("%") or re.match(r"\s*per ?cent\b", after, re.I):
+            return "%"
+        if figure.group().startswith("$") or re.match(r"\s*(?:dollars?|bucks)\b", after, re.I):
+            return "$"
+        return None
+
+    measured = unit(sentence, claim)
+    if measured or unit(text, match):
+        return measured == unit(text, match)
+    after = text[match.end():]
+    one = _figure_value(claim) == 1
+    if one and re.match(r"\s*(?:of|or|another|and)\b", after, re.I):
         return False
-    counted = _counted_words(after_claim)
-    return bool(counted & _counted_words(after_words)) or (not counted and value != 1)
+    counted, stated = _counted_words(sentence[claim.end():]), _counted_words(after)
+    return bool(counted & stated) or not (counted or stated or one)
 
 
-def _numeric_claim_supported(sentence, claim, sources, user_sources=()):
-    """Whether ``claim`` (a match in ``sentence``) appears in a source, or in the user's own words as words."""
+def _numeric_claim_supported(sentence, claim, sources, user_sources=(), counts=()):
+    """Whether ``claim`` (a match in ``sentence``) appears in a source, in the user's own words as words, or as a
+    count Jaspen holds (``counts``, such as "3 criteria")."""
+    if any(_figure_value(match) == _figure_value(claim) and _same_measure(sentence, claim, count, match)
+           for count in counts for match in _NUMERIC_CLAIM_RE.finditer(count)):
+        return True
     sentence_words = _claim_words(sentence)
     if not sentence_words:
         return False
@@ -14303,17 +14424,29 @@ def _numeric_claim_supported(sentence, claim, sources, user_sources=()):
     for source in sources:
         text = str(source or "")
         for match in _NUMERIC_CLAIM_RE.finditer(text):
+            # The same digits, or the same amount written another way ("$80k" and "$80,000").
             if (_numeric_token(match.group()) == _numeric_token(claim.group())
-                    or math.isclose(_figure_value(match), value)) and in_context(text, match):
+                    or math.isclose(_figure_value(match), value) and _same_measure(sentence, claim, text, match)
+                    ) and in_context(text, match):
                 return True
     for source in user_sources:
         text = str(source or "")
         for match in _NUMBER_WORDS_RE.finditer(text):
-            if (math.isclose(_worded_value(match.group()), value)
-                    and _same_measure(claim, value, sentence[claim.end():], text[match.end():])
+            if (math.isclose(_worded_value(match.group()), value) and _same_measure(sentence, claim, text, match)
                     and in_context(text, match)):
                 return True
     return False
+
+
+def _held_counts(session, cards, choice_options=0):
+    """The counts Jaspen itself holds: options, criteria and scorecards in the project, and this reply's choices."""
+    session = session if isinstance(session, dict) else {}
+    registry = session.get("option_registry") if isinstance(session.get("option_registry"), dict) else {}
+    rubric = session.get("scoring_rubric") if isinstance(session.get("scoring_rubric"), dict) else {}
+    return [f"{count} {held}" for count, held in (
+        (len(registry), "options"), (len(cards), "options"), (choice_options, "options"),
+        (len(rubric.get("criteria") or []), "criteria"), (len(cards), "scorecards"),
+    ) if count]
 
 
 def _canonical_gate_results(session=None, actions=None, user_id=None, thread_id=None, project=None):
@@ -14428,7 +14561,7 @@ def _sanitize_gate_narration(text, *, session=None, actions=None, user_id=None, 
 
 def _sanitize_assistant_numeric_claims(
     reply, *, user_message="", session=None, user_id=None, thread_id=None, actions=None, project=None,
-    choice_follows=False, choice_field=False, untraceable=None, keep_sentences=False,
+    choice_follows=False, choice_field=False, choice_options=0, untraceable=None, keep_sentences=False,
 ):
     """Remove prose sentences containing numbers absent from canonical inputs.
 
@@ -14443,8 +14576,11 @@ def _sanitize_assistant_numeric_claims(
     text = str(reply or "").strip()
     if not text:
         return text
+    from ..decision_capture import choice_block_payload
+
+    choice_options = choice_options or len((choice_block_payload(text) or {}).get("options") or [])
     choice_reply = _sanitize_choice_text(text, lambda prose, **choice_context: _sanitize_assistant_numeric_claims(
-        prose, user_message=user_message, session=session, user_id=user_id,
+        prose, user_message=user_message, session=session, user_id=user_id, choice_options=choice_options,
         thread_id=thread_id, actions=actions, project=project, untraceable=untraceable,
         keep_sentences=keep_sentences, **choice_context,
     ))
@@ -14480,6 +14616,7 @@ def _sanitize_assistant_numeric_claims(
         sources.append(json.dumps(cards, default=str))
     except Exception:
         cards = []
+    counts = _held_counts(session, cards, choice_options)
 
     def _traceable(sentence):
         """The sentence to deliver: itself, itself with labels for untraceable figures, or None."""
@@ -14501,7 +14638,7 @@ def _sanitize_assistant_numeric_claims(
             and not directly_supplied
         )
         invented = {claim.start() for claim in claims
-                    if not _numeric_claim_supported(sentence, claim, sources, sources[:2])}
+                    if not _numeric_claim_supported(sentence, claim, sources, sources[:2], counts)}
         question = sentence.rstrip("*_\"') ").endswith("?")
         if not invented and (question or not invented_math):
             return sentence
@@ -14754,12 +14891,14 @@ def _generate_assistant_reply_core(
         view_context=view_context, attachments=attachments,
     )
     routing_signals = route_plan["signals"]
-    discarded_drafts = []
+    delivery = _TurnDelivery()
+    guards = dict(user_message=user_message, session=session, user_id=user_id, thread_id=thread_id, project=project)
     if attachments:
         legacy_routes, decision = route_plan["legacy_routes"], route_plan["decision"]
         selected_route = route_plan["routes"][0]
         routed_selection = {**(model_selection or {}), "llm_model": selected_route["model"]}
-        result = _generate_assistant_reply_anthropic(
+        reply, usage, actions, mutations, undo_snapshot = delivery.deliver(functools.partial(
+            _generate_assistant_reply_anthropic,
             user_message,
             chat_history,
             readiness,
@@ -14772,18 +14911,13 @@ def _generate_assistant_reply_core(
             intake_context=intake_context,
             view_context=view_context,
             attachments=attachments,
-            disable_mutations=disable_mutations, project=project, discarded_drafts=discarded_drafts,
-        )
-        reply, usage, actions, mutations, undo_snapshot = result
+            disable_mutations=disable_mutations, project=project, delivery=delivery,
+        ), **guards)
         usage = attach_governance(
-            _absorb_discarded_drafts(usage, discarded_drafts),
+            usage,
             decision=decision,
             legacy_routes=legacy_routes,
             operation_type="conversation",
-        )
-        reply = _deliverable_reply(
-            reply, user_message=user_message, session=session,
-            user_id=user_id, thread_id=thread_id, actions=actions, project=project,
         )
         return reply, usage, actions, mutations, undo_snapshot
     legacy_routes, routes = route_plan["legacy_routes"], route_plan["routes"]
@@ -14793,10 +14927,11 @@ def _generate_assistant_reply_core(
     for route in routes:
         routed_selection = {**(model_selection or {}), "llm_model": route["model"]}
         started_at = time.monotonic()
-        route_start = len(discarded_drafts)
+        route_start = len(delivery.discarded)
         try:
             if route["provider"] == "gemini":
-                result = _generate_assistant_reply_gemini(
+                run = functools.partial(
+                    _generate_assistant_reply_gemini,
                     user_message,
                     chat_history,
                     readiness,
@@ -14810,10 +14945,11 @@ def _generate_assistant_reply_core(
                     view_context=view_context,
                     attachments=attachments,
                     disable_mutations=disable_mutations,
-                    allow_failover=True, project=project, discarded_drafts=discarded_drafts,
+                    allow_failover=True, project=project, delivery=delivery,
                 )
             else:
-                result = _generate_assistant_reply_anthropic(
+                run = functools.partial(
+                    _generate_assistant_reply_anthropic,
                     user_message,
                     chat_history,
                     readiness,
@@ -14827,14 +14963,14 @@ def _generate_assistant_reply_core(
                     view_context=view_context,
                     attachments=attachments,
                     disable_mutations=disable_mutations,
-                    allow_failover=True, project=project, discarded_drafts=discarded_drafts,
+                    allow_failover=True, project=project, delivery=delivery,
                 )
 
-            reply, usage, actions, mutations, undo_snapshot = result
+            reply, usage, actions, mutations, undo_snapshot = delivery.deliver(run, **guards)
             if (usage or {}).get("provider") == "heuristic":
                 raise ValueError("invalid_response")
             usage = _attach_failover_usage(
-                _absorb_discarded_drafts(usage, discarded_drafts[route_start:]),
+                usage,
                 attempted_providers=failover_log,
                 final_provider=route["provider"],
                 final_model=route["model"],
@@ -14853,10 +14989,6 @@ def _generate_assistant_reply_core(
                     route["model"],
                     len(failover_log),
                 )
-            reply = _deliverable_reply(
-                reply, user_message=user_message, session=session,
-                user_id=user_id, thread_id=thread_id, actions=actions, project=project,
-            )
             return reply, usage, actions, mutations, undo_snapshot
         except (ContextBudgetConfigurationError, ContextBudgetOverflow) as exc:
             # Keep earlier real failures and any completed calls carried by
@@ -14873,7 +15005,7 @@ def _generate_assistant_reply_core(
             raise
         except Exception as exc:
             last_error = exc
-            failover_log.extend(discarded_drafts[route_start:])
+            failover_log.extend(delivery.discarded[route_start:])
             _raise_credit_stop_without_failover(exc, failover_log)
             elapsed_ms = int((time.monotonic() - started_at) * 1000)
             classification = _classify_provider_error(exc)
@@ -14919,6 +15051,22 @@ def _generate_assistant_reply_core(
     ) from last_error
 
 
+def _settle_streamed_turn(events, state, delivery, **guards):
+    """Run a streamed provider loop to its end and put what the turn delivers in ``state``; its events."""
+    buffered = []
+
+    def run():
+        for event in events:
+            buffered.append(event)
+        return tuple(state.get(key) for key in _STREAM_RESULT_KEYS)
+
+    state.update(zip(_STREAM_RESULT_KEYS, delivery.deliver(run, **guards)))
+    return buffered
+
+
+_STREAM_RESULT_KEYS = ("reply", "usage", "actions", "mutations", "undo_snapshot")
+
+
 def _stream_assistant_reply_events_core(
     user_message,
     chat_history,
@@ -14937,6 +15085,7 @@ def _stream_assistant_reply_events_core(
     disable_mutations=False,
     project=None,
 ):
+    state = state if isinstance(state, dict) else {}
     if isinstance(session, dict):
         session.pop("_fact_update_failure", None)
     route_plan = _conversation_route_plan(
@@ -14944,12 +15093,13 @@ def _stream_assistant_reply_events_core(
         view_context=view_context, attachments=attachments,
     )
     routing_signals = route_plan["signals"]
-    discarded_drafts = []
+    delivery = _TurnDelivery()
+    guards = dict(user_message=user_message, session=session, user_id=user_id, thread_id=thread_id, project=project)
     if attachments:
         legacy_routes, governance_decision = route_plan["legacy_routes"], route_plan["decision"]
         selected_route = route_plan["routes"][0]
         routed_selection = {**(model_selection or {}), "llm_model": selected_route["model"]}
-        buffered = list(_stream_assistant_reply_events_anthropic(
+        events = _stream_assistant_reply_events_anthropic(
             user_message,
             chat_history,
             readiness,
@@ -14963,18 +15113,13 @@ def _stream_assistant_reply_events_core(
             context_budget=context_budget,
             state=state,
             attachments=attachments,
-            disable_mutations=disable_mutations, project=project, discarded_drafts=discarded_drafts,
-        ))
-        if isinstance(state, dict):
-            original_reply = str(state.get("reply") or "")
-            state["reply"] = _deliverable_reply(
-                original_reply, user_message=user_message, session=session,
-                user_id=user_id, thread_id=thread_id, actions=state.get("actions"), project=project,
-            )
-        yield from _stream_delivered_reply(buffered, state.get("reply") if isinstance(state, dict) else None)
-        if isinstance(state, dict) and isinstance(state.get("usage"), dict):
+            disable_mutations=disable_mutations, project=project, delivery=delivery,
+        )
+        buffered = _settle_streamed_turn(events, state, delivery, **guards)
+        yield from _stream_delivered_reply(buffered, state.get("reply"))
+        if isinstance(state.get("usage"), dict):
             state["usage"] = attach_governance(
-                _absorb_discarded_drafts(state.get("usage"), discarded_drafts),
+                state.get("usage"),
                 decision=governance_decision,
                 legacy_routes=legacy_routes,
                 operation_type="conversation",
@@ -14988,7 +15133,7 @@ def _stream_assistant_reply_events_core(
         routed_selection = {**(model_selection or {}), "llm_model": route["model"]}
         yielded_any = False
         started_at = time.monotonic()
-        route_start = len(discarded_drafts)
+        route_start = len(delivery.discarded)
         try:
             if route["provider"] == "gemini":
                 generator = _stream_assistant_reply_events_gemini(
@@ -15006,7 +15151,7 @@ def _stream_assistant_reply_events_core(
                     state=state,
                     attachments=attachments,
                     disable_mutations=disable_mutations,
-                    allow_failover=True, project=project, discarded_drafts=discarded_drafts,
+                    allow_failover=True, project=project, delivery=delivery,
                 )
             else:
                 generator = _stream_assistant_reply_events_anthropic(
@@ -15024,16 +15169,10 @@ def _stream_assistant_reply_events_core(
                     state=state,
                     attachments=attachments,
                     disable_mutations=disable_mutations,
-                    allow_failover=True, project=project, discarded_drafts=discarded_drafts,
+                    allow_failover=True, project=project, delivery=delivery,
                 )
-            buffered = list(generator)
-            if isinstance(state, dict):
-                original_reply = str(state.get("reply") or "")
-                state["reply"] = _deliverable_reply(
-                    original_reply, user_message=user_message, session=session,
-                    user_id=user_id, thread_id=thread_id, actions=state.get("actions"), project=project,
-                )
-            delivered_reply = state.get("reply") if isinstance(state, dict) else None
+            buffered = _settle_streamed_turn(generator, state, delivery, **guards)
+            delivered_reply = state.get("reply")
             yielded_any = bool(delivered_reply) or any(
                 payload.get("type") == "delta" and bool(payload.get("text")) for payload in buffered
             )
@@ -15042,7 +15181,7 @@ def _stream_assistant_reply_events_core(
                 raise ValueError("invalid_response")
             if isinstance(state, dict) and isinstance(state.get("usage"), dict):
                 state["usage"] = _attach_failover_usage(
-                    _absorb_discarded_drafts(state.get("usage"), discarded_drafts[route_start:]),
+                    state.get("usage"),
                     attempted_providers=failover_log,
                     final_provider=route["provider"],
                     final_model=route["model"],
@@ -15074,7 +15213,7 @@ def _stream_assistant_reply_events_core(
             raise
         except Exception as exc:
                 last_error = exc
-                failover_log.extend(discarded_drafts[route_start:])
+                failover_log.extend(delivery.discarded[route_start:])
                 _raise_credit_stop_without_failover(exc, failover_log)
                 if yielded_any:
                     current_app.logger.error(
@@ -17443,6 +17582,8 @@ def _finish_conversation_turn(turn, req, *, reply, usage, actions, mutations, un
         )
 
     def apply_artifacts():
+        from ..decision_state import rubric_is_approved
+
         entries = _artifact_entries_from_actions(
             actions, user_message=req.user_message, user_id=user_id, thread_id=thread_id, reply=reply,
         )
@@ -17469,6 +17610,14 @@ def _finish_conversation_turn(turn, req, *, reply, usage, actions, mutations, un
                     "rubric": session["scoring_rubric"],
                     "artifact": card,
                 }}])
+
+        # Asking to score the shown criteria approves them, so their table says so too.
+        rubric = session.get("scoring_rubric")
+        shown = _newest_rubric_message(req.chat_history)
+        if rubric_is_approved(rubric) and shown and (shown["artifact"].get("data") or {}).get("status") == "proposed":
+            card = _rubric_card(rubric, kit=_session_decision_kit(session))
+            if shown["artifact"]["data"].get("version") == card["data"]["version"]:
+                entries.append(_artifact_chat_entry(card))
 
         # A rubric version may be returned by several actions in the same turn.
         # Keep its latest card (including approval status), while retaining any
@@ -19867,9 +20016,15 @@ def approve_thread_rubric(thread_id):
         if outcome != "approved":
             return outcome, rubric, card, session
         session["timestamp"] = _iso_now()
-        if not save_project_session(
-            user_id, session_key or thread_id, {**session, "base_revision": session.get("revision")},
-        ):
+        try:
+            saved = save_project_session(
+                user_id, session_key or thread_id, {**session, "base_revision": session.get("revision")},
+            )
+        except RevisionConflict as conflict:
+            # A chat turn saved since the read above. The caller asserted only the rubric's version, so read
+            # the project again: the approval still applies if that version is still the current one.
+            raise LostRace(conflict.expected_revision, conflict.current_revision, conflict.session_id) from conflict
+        if not saved:
             return "save_failed", rubric, card, session
         return outcome, rubric, card, session
 

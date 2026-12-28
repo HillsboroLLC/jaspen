@@ -7,8 +7,9 @@ def scoring_fingerprint(
     *, option_key, attributes, rubric, objective, decision_kit,
     decision_kit_version, evidence_corpus=None, facts_text=None,
     option_name=None, canonical_evidence=None, gates=None,
-    methodology_key=None, methodology_version=None, model_tier=None,
+    methodology_key=None, methodology_version=None, model_tier=None, schema_version=None,
 ):
+    """``schema_version`` compares with a card saved under an earlier schema (its own, for the same card)."""
     # Raw prose is intentionally excluded. The extraction layer must turn any
     # material semantic change into validated facts/evidence before scoring.
     state = canonical_decision_state(
@@ -25,4 +26,6 @@ def scoring_fingerprint(
         **({"methodology_version": methodology_version} if methodology_version is not None else {}),
         model_tier=model_tier,
     )
+    if schema_version is not None:
+        state["schema_version"] = schema_version
     return decision_state_fingerprint(state)

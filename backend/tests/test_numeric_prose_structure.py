@@ -4,9 +4,9 @@ import sys
 import pytest
 
 
-def _sanitize(reply, user_message):
+def _sanitize(reply, user_message, session=None):
     agent = sys.modules['app.routes.ai_agent']
-    return agent._sanitize_assistant_numeric_claims(reply, user_message=user_message, session={})
+    return agent._sanitize_assistant_numeric_claims(reply, user_message=user_message, session=session or {})
 
 
 USER = "We're choosing between a full-time content marketer at about $95K a year and an agency at $6K a month with a 6-month minimum."
@@ -80,10 +80,12 @@ FACTS = "We have three weeks and two technicians. Fuel is one of our costs."
     ("We are twenty-five people.", "All 25 people need training."),
     ("It costs a hundred dollars a month.", "At $100 a month, cost is small."),
     ("We can spend twenty-five thousand dollars.", "You can spend up to $25,000."),
-    ("We can spend two hundred and fifty thousand on this.", "You can spend $250,000."),
+    ("We can spend two hundred and fifty thousand dollars on this.", "You can spend $250,000."),
     ("Revenue is one million two hundred thousand dollars.", "Revenue of $1.2M gives you room."),
     ("Our budget is $80k.", "A budget of $80,000 is workable."),
     ("Our margin is ten percent.", "A 10% margin is thin."),
+    ("We have a dozen trucks.", "Your 12 trucks can cover it."),
+    ("We have two dozen technicians.", "All 24 technicians need training."),
 ])
 def test_the_users_own_figures_survive_in_words_or_digits(app, user, reply):
     assert _sanitize(reply, user) == reply
@@ -98,6 +100,11 @@ def test_the_users_own_figures_survive_in_words_or_digits(app, user, reply):
     ("We have twenty technicians and five trucks.", "The 25 technicians are ready."),
     ("We can spend twenty-five thousand dollars.", "You can spend $20,000."),
     ("We have three technicians.", "Three hundred firms pay technicians $300."),
+    ("We have three thousand customers and need a depot.", "A depot costs $3,000."),
+    ("We have three thousand customers and need a depot.", "A depot costs $3K."),
+    ("We have forty customers near the depot.", "A depot earns 40%."),
+    ("A depot costs three thousand dollars.", "A depot serves 3,000 customers."),
+    ("We have half a dozen trucks.", "Your 12 trucks can cover it."),
 ])
 def test_number_words_do_not_back_an_unrelated_figure(app, user, claim):
     assert _sanitize("Reliability matters. " + claim, user) == "Reliability matters."
@@ -119,3 +126,36 @@ def test_a_question_or_the_users_fact_stays_readable_without_the_figure(app, rep
 
 def test_an_invented_figure_is_still_refused(app):
     assert _sanitize("Reliability matters. Most firms earn 18%.", FACTS) == "Reliability matters."
+
+
+# ── Counts Jaspen itself holds ──
+
+COUNTED = {
+    "option_registry": {"a": {}, "b": {}},
+    "scoring_rubric": {"criteria": [{"key": key} for key in ("cost", "speed", "risk")]},
+}
+
+
+@pytest.mark.parametrize("reply", [
+    "Which of these 2 options matters more?", "Do you want to change any of the 3 criteria?",
+    "Your 2 options are judged on 3 criteria.",
+])
+def test_a_count_jaspen_holds_is_traceable(app, reply):
+    assert _sanitize(reply, "Help me choose.", session=COUNTED) == reply
+
+
+@pytest.mark.parametrize("reply,delivered", [
+    ("Which of these 4 options matters more?", "Which of these [unconfirmed figure] options matters more?"),
+    ("Is 3 weeks enough to compare the options?", "Is [unconfirmed figure] weeks enough to compare the options?"),
+    ("Do the options cost $2 more?", "Do the options cost [unconfirmed figure] more?"),
+])
+def test_a_held_count_backs_only_that_count(app, reply, delivered):
+    assert _sanitize(reply, "Help me choose.", session=COUNTED) == delivered
+
+
+def test_the_replys_own_choices_are_counted(app):
+    choice = '\n\n[[choice]]\n{"options":[{"label":"Partner"},{"label":"Depot"}],"rubric_requirement":"none"}\n[[/choice]]'
+    kept = _sanitize("Which of these 2 options fits better?" + choice, "Help me choose.")
+    assert kept.startswith("Which of these 2 options fits better?")
+    assert _sanitize("Which of these 3 options fits better?" + choice, "Help me choose.").startswith(
+        "Which of these [unconfirmed figure] options")

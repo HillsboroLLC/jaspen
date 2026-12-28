@@ -290,6 +290,89 @@ def test_the_users_own_approved_criteria_are_not_repeated_when_scoring_starts(cl
     assert _cards(thread_id) == before
 
 
+@pytest.mark.parametrize("stream", [False, True], ids=["json", "stream"])
+@pytest.mark.parametrize("tool", ["generate_scorecard", "queue_scorecards"])
+def test_asking_to_score_the_shown_criteria_approves_their_table_in_place(
+    client, app, db, team, monkeypatch, tool, stream,
+):
+    from app.routes import strategy
+    monkeypatch.setattr(strategy, "get_llm_client", lambda: object())
+    monkeypatch.setattr(strategy, "_generate_jaspen_scorecard", lambda *_a, **_k: (
+        {"jaspen_score": 61, "dimensions": {}},
+        {"provider": "test", "model": "claude-sonnet-5", "input_tokens": 1, "output_tokens": 1}))
+    thread_id = _seed(team)
+    version = _version(thread_id)
+    quote = {"user_request_quote": "Score Alpha now"}
+    value = ({"name": "Alpha", "idea_description": "Alpha", **quote} if tool == "generate_scorecard"
+             else {"ideas": [{"name": "Alpha"}], **quote})
+    payload = _chat(client, _headers(app, team["owner"]), monkeypatch, thread_id, "Score Alpha now", [(tool, value)],
+                    stream=stream)
+    assert payload["actions"][0]["result"]["ok"] is True, payload
+    assert _stored(thread_id).payload["scoring_rubric"]["approval_status"] == "approved"
+    assert _cards(thread_id) == [(2, version, "approved")]
+    [update] = [entry for entry in payload["artifact_messages"] if entry["artifact"]["type"] == "rubric"]
+    assert update["replace_existing"] is True
+
+
+# ── Approving by button while a chat turn is running ──
+
+@pytest.mark.parametrize("stream", [False, True], ids=["json", "stream"])
+def test_a_button_approval_during_a_turn_loses_nothing(client, app, db, team, monkeypatch, stream):
+    from app.routes import ai_agent
+    thread_id = _seed(team)
+    version = _version(thread_id)
+    headers = _headers(app, team["owner"])
+    before = [entry.get("content") for entry in _stored(thread_id).payload["chat_history"]]
+    clicked = []
+
+    real = ai_agent._completed_provider_round
+
+    def approve_meanwhile(**kwargs):  # the reply is written; the turn has not saved yet
+        if not clicked:
+            clicked.append(None)
+            _db.session.commit()  # SQLite locks the whole file; PostgreSQL would lock only the credit rows
+            with app.app_context(), app.test_client() as other:  # another request: its own session
+                clicked[0] = other.post(_approve_url(thread_id), headers=headers, json={"version": version})
+        return real(**kwargs)
+
+    monkeypatch.setattr(ai_agent, "_completed_provider_round", approve_meanwhile)
+    payload = _chat(client, headers, monkeypatch, thread_id, "Tell me more", [], stream=stream)
+
+    assert clicked[0].status_code == 200 and clicked[0].get_json()["approved"] is True
+    assert payload["reply"] == "Noted."
+    stored = _stored(thread_id).payload
+    assert stored["scoring_rubric"]["approval_status"] == "approved"
+    assert _cards(thread_id) == [(2, version, "approved")]
+    assert [entry.get("content") for entry in stored["chat_history"]] == [*before, "Tell me more", "Noted."]
+
+
+def test_a_turn_saved_during_a_button_approval_loses_nothing(client, app, db, team, monkeypatch):
+    from app.routes import ai_agent
+    thread_id = _seed(team)
+    version = _version(thread_id)
+    headers = _headers(app, team["owner"])
+    before = [entry.get("content") for entry in _stored(thread_id).payload["chat_history"]]
+    real, turns = ai_agent._approve_stored_rubric, []
+
+    def turn_meanwhile(session, **kwargs):  # the approval has read the project; it has not saved yet
+        result = real(session, **kwargs)
+        if not turns:
+            turns.append(None)
+            with app.app_context(), app.test_client() as other:  # another request: its own session
+                turns[0] = _chat(other, headers, monkeypatch, thread_id, "Tell me more", [])
+        return result
+
+    monkeypatch.setattr(ai_agent, "_approve_stored_rubric", turn_meanwhile)
+    response = client.post(_approve_url(thread_id), headers=headers, json={"version": version})
+
+    assert response.status_code == 200, response.get_json()
+    assert turns[0]["reply"] == "Noted."
+    stored = _stored(thread_id).payload
+    assert stored["scoring_rubric"]["approval_status"] == "approved"
+    assert _cards(thread_id) == [(2, version, "approved")]
+    assert [entry.get("content") for entry in stored["chat_history"]] == [*before, "Tell me more", "Noted."]
+
+
 def test_the_ai_sees_a_direct_approval_in_its_state(client, app, db, team, no_ai):
     from app.routes import ai_agent
     thread_id = _seed(team)

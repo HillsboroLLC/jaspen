@@ -12,7 +12,7 @@ import pytest
 
 from app import db as _db
 from app.ai_providers import observer
-from app.models import AIOperation, AIProviderAttempt, UsageEvent, User, UserSession
+from app.models import AIOperation, AIProviderAttempt, Scorecard, UsageEvent, User, UserSession
 from tests.journeys import test_turn_project_tools as tools
 from tests.journeys.test_conversation_turn_lifecycle import _settle_meter, _sse_events
 from tests.journeys.test_free_session_blockers import (
@@ -73,7 +73,8 @@ def _cards(payload):
     (stated(PROSE, True), stated(PROSE, True)),
     (stated(PROSE, True), PROSE),
     (stated(PROSE), stated(PROSE, requirement="new")),
-], ids=["unstated-then-needed", "none-but-needed", "needed-then-unstated", "none-then-new"])
+    (PROSE, PROSE),
+], ids=["unstated-then-needed", "none-but-needed", "needed-then-unstated", "none-then-new", "never-stated"])
 def test_needed_criteria_always_arrive_as_an_unapproved_proposal(
     client, app, db, team, monkeypatch, stream, provider, draft, retry,
 ):
@@ -119,8 +120,7 @@ def test_starter_criteria_can_be_approved_and_scored(client, app, db, team, monk
 @pytest.mark.parametrize("rounds", [
     [stated("Hello. What are you deciding?", False)],
     ["Hello. What are you deciding?", stated("Hello. What are you deciding?", False)],
-    ["Hello. What are you deciding?", "Hello. What are you deciding?"],
-], ids=["stated", "stated-on-retry", "never-stated"])
+], ids=["stated", "stated-on-retry"])
 def test_a_greeting_gets_no_criteria_table(client, app, db, team, monkeypatch, stream, provider, rounds):
     _routes(monkeypatch, provider)
     calls = _install_reply_rounds(monkeypatch, [(text, []) for text in rounds])
@@ -222,6 +222,7 @@ def _billed(client, app, db, team, monkeypatch, rounds, *, plan, stream, provide
     _settle_meter(owner)
     _routes(monkeypatch, *providers, model=MODEL)
     calls = _install_reply_rounds(monkeypatch, list(rounds))
+    _cut_off_reply(monkeypatch)
     before = tools._balance(owner)
     thread_id, payload = _start(client, app, owner, stream=stream)
     charged = before - tools._balance(owner)
@@ -269,19 +270,126 @@ def test_genuine_tool_work_before_a_discarded_draft_stays_charged(
     assert [a[0] for a in retried["attempts"]] == ["discarded_draft", "succeeded"]
 
 
-@pytest.mark.parametrize("stream", [False, True], ids=["json", "stream"])
-def test_a_draft_before_a_provider_failure_is_absorbed_and_not_retried_again(
-    client, app, db, team, monkeypatch, stream,
+# ── The held draft: what is delivered when the corrective call fails ──
+
+CUT = "Reliability and cash"
+SAVED = ("I saved your staffing need.", [("set_option_attributes", COMPLETE)])
+
+
+def _failed_correction(kind):
+    from app.routes import ai_agent
+    from tests.test_credit_stop_confirmation import _credit_stop
+    return {"outage": lambda: RuntimeError("503 overloaded"), "credit_stop": _credit_stop,
+            "context_limit": lambda: ai_agent.ContextBudgetOverflow("context full"),
+            "empty": lambda: ("", []), "cut_off": lambda: (CUT, [])}[kind]()
+
+
+def _cut_off_reply(monkeypatch):
+    """The provider reports that the scripted reply ``CUT`` ran out of room."""
+    from app.routes import ai_agent
+    create, request = ai_agent._anthropic_message_create, ai_agent._gemini_openai_request
+
+    def cut_create(client, **kwargs):
+        response, model = create(client, **kwargs)
+        message = response.stream.message if kwargs.get("stream") and hasattr(response, "stream") else response
+        if any(getattr(block, "text", None) == CUT for block in getattr(message, "content", None) or []):
+            message.stop_reason = "max_tokens"
+        return response, model
+
+    def cut_request(**kwargs):
+        response = request(**kwargs)
+        for choice in response.payload["choices"]:
+            if (choice.get("message") or {}).get("content") == CUT:
+                choice["finish_reason"] = "length"
+        return response
+
+    monkeypatch.setattr(ai_agent, "_anthropic_message_create", cut_create)
+    monkeypatch.setattr(ai_agent, "_gemini_openai_request", cut_request)
+
+
+@pytest.mark.parametrize("stream,provider", BOTH)
+@pytest.mark.parametrize("failover", [False, True], ids=["one-provider", "failover"])
+@pytest.mark.parametrize("saved", [False, True], ids=["nothing-saved", "facts-saved"])
+@pytest.mark.parametrize("kind", ["outage", "credit_stop", "context_limit", "empty", "cut_off"])
+def test_a_failed_correction_delivers_the_held_draft_once(
+    client, app, db, team, monkeypatch, stream, provider, failover, saved, kind,
 ):
-    bill = lambda rounds, providers: _billed(client, app, db, team, monkeypatch, rounds,  # noqa: E731
-                                             plan="essential", stream=stream, providers=providers)
-    alone = bill([(PROSE, []), (PROSE, [])], ("gemini",))
-    moved = bill([(PROSE, []), RuntimeError("503 overloaded"), (PROSE, [])], ("anthropic", "gemini"))
-    assert moved["calls"] == 3  # one corrective call in the whole turn
-    assert moved["charged"] == alone["charged"] and moved["tokens"] == alone["tokens"]
-    assert [a[:2] for a in moved["attempts"]][0] == ("discarded_draft", "anthropic")
-    assert [a[0] for a in moved["attempts"]].count("discarded_draft") == 1
-    assert moved["attempts"][-1][:2] == ("succeeded", "gemini")
+    other = {"anthropic": "gemini", "gemini": "anthropic"}[provider]
+    bill = lambda rounds: _billed(client, app, db, team, monkeypatch, rounds,  # noqa: E731
+                                  plan="essential", stream=stream, providers=(provider, other) if failover else (provider,))
+    before = [SAVED] if saved else []
+    alone = bill([*before, (stated(PROSE, False), [])])
+    draft = PROSE + " Can you hire within 30 days?"
+    held = bill([*before, (draft, []), _failed_correction(kind)])
+
+    words = f"{PROSE} Can you hire within {LABEL} days?"
+    assert held["payload"]["reply"] == (f"{SAVED[0]}\n\n{words}" if saved else words)
+    assert held["calls"] == len(before) + 2  # no other provider is asked
+    assert [card["status"] for card in _cards(held["payload"])] == ["proposed"]
+    # The draft is charged as the delivered reply, once; the failed attempt is Jaspen's.
+    assert (held["charged"], held["tokens"]) == (alone["charged"], alone["tokens"]) and held["charged"] > 0
+    assert [a for a in held["attempts"] if a[5]] == alone["attempts"]
+    assert len([a for a in held["attempts"] if not a[5]]) == (0 if kind in {"credit_stop", "context_limit"} else 1)
+    saved_tools = [m["tool"] for m in held["payload"]["mutations"] if m["success"]]
+    assert saved_tools == (["set_option_attributes"] if saved else []) + ["set_scoring_rubric"]
+
+
+@pytest.mark.parametrize("stream,provider", BOTH)
+def test_a_held_draft_loses_a_choice_nobody_can_use(client, app, db, team, monkeypatch, stream, provider):
+    """A held draft gets the same guards: buttons that depend on unsaved criteria are removed."""
+    _routes(monkeypatch, provider)
+    draft = PROSE + '\n\n[[choice]]\n{"options":[{"label":"Use this rubric"}],"rubric_requirement":"new"}\n[[/choice]]'
+    _install_reply_rounds(monkeypatch, [(draft, []), RuntimeError("503 overloaded")])
+    _thread, payload = _start(client, app, team["owner"], stream=stream)
+    assert payload["reply"].startswith(PROSE) and len(_cards(payload)) == 1
+
+
+@pytest.mark.parametrize("stream,provider", BOTH)
+def test_a_draft_that_needs_no_criteria_gets_none_when_its_correction_fails(
+    client, app, db, team, monkeypatch, stream, provider,
+):
+    _routes(monkeypatch, provider)
+    _install_reply_rounds(monkeypatch, [(stated(PROSE + " Is 30 days enough?", False), []), RuntimeError("503")])
+    _thread, payload = _start(client, app, team["owner"], stream=stream)
+    assert payload["reply"] == stated(f"{PROSE} Is {LABEL} days enough?", False) and _cards(payload) == []
+
+
+# ── Scoring in the first turn ──
+
+SCORE_NOW = "Should we open a depot or stay with our partner? Score it now."
+
+
+def _score(name, quote):
+    return "", [("generate_scorecard", {"name": name, "idea_description": name, "user_request_quote": quote})]
+
+
+@pytest.mark.parametrize("stream,provider", BOTH)
+@pytest.mark.parametrize("closing", [
+    stated(PROSE, True), PROSE, stated(PROSE, requirement="existing"),
+], ids=["needed", "unstated", "existing"])
+def test_scoring_at_once_brings_no_criteria_and_no_retry(
+    client, app, db, team, monkeypatch, stream, provider, closing,
+):
+    from tests.test_decision_flow_stabilization import modules
+    strategy, _agent = modules()
+    monkeypatch.setattr(strategy, "get_llm_client", lambda: object())
+    monkeypatch.setattr(strategy, "_generate_jaspen_scorecard", lambda *_a, **_k: (
+        {"jaspen_score": 61, "dimensions": {"fit": {"score": 61, "confidence": "medium"}}},
+        {"provider": "test", "model": MODEL, "input_tokens": 1, "output_tokens": 1}))
+    _routes(monkeypatch, provider)
+    calls = _install_reply_rounds(monkeypatch, [_score("Open a depot", "Score it now"), (closing, [])])
+    thread_id, payload = _start(client, app, team["owner"], stream=stream, message=SCORE_NOW)
+    assert len(calls) == 2 and payload["reply"] == closing
+    assert _cards(payload) == [] and [m["tool"] for m in payload["mutations"]] == ["generate_scorecard"]
+
+    _install_reply_rounds(monkeypatch, [_score("Stay with our partner", "score the other one too"), ("Done.", [])])
+    response = client.post("/api/v1/ai-agent/conversation/continue", headers=tools._headers(app, team["owner"]),
+                           json={"thread_id": thread_id, "message": "Please score the other one too"})
+    assert response.status_code == 200
+    _db.session.expire_all()
+    rubrics = [(card.data.get("scoring_rubric") or {}).get("criteria")
+               for card in Scorecard.query.filter_by(thread_id=thread_id)]
+    assert len(rubrics) == 2 and rubrics[0] == rubrics[1]  # both options judged on the same criteria
 
 
 def test_a_cut_off_request_is_absorbed_like_any_discarded_response(client, app, db, team, monkeypatch):
@@ -304,8 +412,11 @@ def test_a_cut_off_request_is_absorbed_like_any_discarded_response(client, app, 
     assert charges[0] == charges[1] > 0
 
 
-@pytest.mark.parametrize("draft", [PROSE, stated("Most firms earn 18%. " + PROSE, False)], ids=["unstated", "figure"])
-def test_modern_billing_settles_only_the_delivered_attempt(app, db, team, monkeypatch, draft):
+@pytest.mark.parametrize("draft,retry,delivered", [
+    (PROSE, stated(PROSE, False), 2), (stated("Most firms earn 18%. " + PROSE, False), stated(PROSE, False), 2),
+    (PROSE, "", 1), (PROSE, RuntimeError("503 overloaded"), 1),
+], ids=["unstated", "figure", "empty-correction", "failed-correction"])
+def test_modern_billing_settles_only_the_delivered_attempt(app, db, team, monkeypatch, draft, retry, delivered):
     """The corrective call opens a new Phase 12 attempt, so the discarded one stays Jaspen-absorbed as before."""
     from app.billing_runtime_ai import Phase12CallRecorder
     from app.routes import ai_agent
@@ -315,12 +426,16 @@ def test_modern_billing_settles_only_the_delivered_attempt(app, db, team, monkey
     ctx.record_call = lambda **kwargs: ctx.recorded.append((kwargs["attempt_number"], kwargs["outcome"]))
     recorder = Phase12CallRecorder(ctx)
     _routes(monkeypatch, "anthropic")
-    _install_reply_rounds(monkeypatch, [(draft, []), (stated(PROSE, False), [])])
+    _install_reply_rounds(monkeypatch, [(draft, []), retry if isinstance(retry, Exception) else (retry, [])])
     scripted = ai_agent._anthropic_message_create
 
     def observed(client, *, model_name, **kwargs):
         call = observer.announce("anthropic", model_name, max_output_tokens=10, input_chars=10)
-        result = scripted(client, model_name=model_name, **kwargs)
+        try:
+            result = scripted(client, model_name=model_name, **kwargs)
+        except RuntimeError:
+            call.report("failed")
+            raise
         call.report("succeeded", input_tokens=50, output_tokens=10)
         return result
 
@@ -331,7 +446,8 @@ def test_modern_billing_settles_only_the_delivered_attempt(app, db, team, monkey
         ai_agent._generate_assistant_reply_core(
             DECISION, [], {}, {"model_type": "pluto", "llm_model": MODEL}, session={"session_id": thread_id},
             user=team["owner"], user_id=team["owner"].id, thread_id=thread_id)
-    assert ctx.recorded == [(1, "succeeded"), (2, "succeeded")] and recorder.delivered_attempt == 2
+    second = "failed" if isinstance(retry, Exception) else "succeeded"
+    assert ctx.recorded == [(1, "succeeded"), (2, second)] and recorder.delivered_attempt == delivered
 
 
 def test_absorbing_a_draft_keeps_other_usage_and_runs_on_component_rounds():

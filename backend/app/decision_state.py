@@ -13,6 +13,7 @@ import uuid
 
 
 SCORING_STATE_SCHEMA_VERSION = 3
+OPTION_IDENTITY_SCHEMA_VERSION = 3  # the first whose fingerprint includes the option scored
 SCORING_METHODOLOGY_KEY = "jaspen-evidence-weighted-score"
 SCORING_METHODOLOGY_VERSION = "2"
 
@@ -402,8 +403,11 @@ def canonical_decision_state(
 def decision_state_fingerprint(state):
     # Named options match across threads; their local record keys can differ.
     # Earlier fingerprints omitted option identity, so they cannot establish
-    # that a stored judgment was made for this option.
+    # that a stored judgment was made for this option. They still compare for
+    # the same stored card.
     material_state = dict(state or {})
+    if int(material_state.get("schema_version") or 0) < OPTION_IDENTITY_SCHEMA_VERSION:
+        material_state.pop("option_identity", None)
     identity = material_state.get("option_identity")
     if isinstance(identity, dict) and identity.get("name"):
         material_state["option_identity"] = {"name": " ".join(identity["name"].casefold().split())}

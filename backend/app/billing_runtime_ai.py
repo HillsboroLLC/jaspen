@@ -131,13 +131,20 @@ class Phase12CallRecorder:
         self._call_index = 0
         self._component = "primary"
         self._new_attempt = False
+        self._rejected_attempt = None
         self.delivered_attempt = None
         self.recorded_calls = 0
         self._previous_input = None  # (prompt characters, exact input tokens) of the last reported call
 
     def retry_unusable_attempt(self):
         """A successful provider response could not deliver the requested result."""
+        self._rejected_attempt = self.delivered_attempt
         self._new_attempt = True
+
+    def deliver_previous_attempt(self):
+        """The replacement failed, so the response it was to replace is delivered and settled after all."""
+        if self._rejected_attempt is not None:
+            self.delivered_attempt = self.current_attempt = self._rejected_attempt
 
     def before_call(self, provider, model, request):
         if self._attempt is None or self._new_attempt:

@@ -975,6 +975,29 @@ def _compact_scorecard_title(value, fallback='Untitled Idea', max_words=SCORECAR
     return candidate or text
 
 
+def renamed_scorecard(card, name):
+    """The card under the user's new name, in every field that shows or stores it. A rename never moves the score."""
+    overrides = card.get('display_overrides') if isinstance(card.get('display_overrides'), dict) else {}
+    return {**card, 'name': name, 'project_name': name, 'label': name, 'initiative_name': name,
+            'display_overrides': {**overrides, 'title': name}}
+
+
+def scorecard_display_name(card):
+    overrides = card.get('display_overrides') if isinstance(card.get('display_overrides'), dict) else {}
+    return next((text for text in (
+        str(value or '').strip()
+        for value in (overrides.get('title'), card.get('name'), card.get('project_name'), card.get('label'))
+    ) if text), '')
+
+
+def scorecard_option_name(card):
+    """The option's name for its next score: the user's rename, or the full name behind a title Jaspen shortened."""
+    from ..decision_state import scorecard_scoring_name
+
+    shown, judged = scorecard_display_name(card), scorecard_scoring_name(card)
+    return judged if judged and shown in ('', judged, _compact_scorecard_title(judged)) else shown
+
+
 def _safe_int(value):
     parsed = _safe_float(value)
     if parsed is None:
@@ -1999,10 +2022,7 @@ def _rename_snapshot_in_session(
         next_label = str(label or '').strip()
         if not next_label:
             return None
-        native_payload = native_row.to_peer_dict()
-        native_payload['project_name'] = next_label
-        native_payload['name'] = next_label
-        native_payload['label'] = next_label
+        native_payload = renamed_scorecard(native_row.to_peer_dict(), next_label)
         upsert_scorecard(
             user_id=_card_author_id(native_row, user_id),
             thread_id=resolved_thread_id,
@@ -2023,6 +2043,10 @@ def _rename_snapshot_in_session(
     if not next_label:
         return None
 
+    def rename(card):
+        # A scenario's label names the what-if version, not the option it was scored as.
+        return {**card, 'label': next_label} if card.get('scenario_id') else renamed_scorecard(card, next_label)
+
     result_payload = session.get('result') if isinstance(session.get('result'), dict) else {}
     snapshot_state = _scorecard_snapshot_state(result_payload, resolved_thread_id) if result_payload else None
     _assert_scorecard_write_fresh(
@@ -2041,7 +2065,7 @@ def _rename_snapshot_in_session(
             continue
         candidate_id = str(snapshot.get('id') or snapshot.get('analysis_id') or '').strip()
         if candidate_id == str(snapshot_id or '').strip():
-            updated = {**snapshot, 'label': next_label}
+            updated = rename(snapshot)
             renamed_snapshot = updated
             if not updated.get('isBaseline'):
                 next_snapshots.append(updated)
@@ -2049,10 +2073,7 @@ def _rename_snapshot_in_session(
             next_snapshots.append(snapshot)
 
     if not renamed_snapshot and native_row is not None:
-        renamed_snapshot = native_row.to_peer_dict()
-        renamed_snapshot['project_name'] = next_label
-        renamed_snapshot['name'] = next_label
-        renamed_snapshot['label'] = next_label
+        renamed_snapshot = renamed_scorecard(native_row.to_peer_dict(), next_label)
     if not renamed_snapshot:
         return None
 
@@ -2072,7 +2093,7 @@ def _rename_snapshot_in_session(
     ) or baseline_snapshot or result_payload or None
 
     if renamed_snapshot.get('isBaseline') and isinstance(baseline_scorecard, dict):
-        baseline_scorecard = {**baseline_scorecard, 'label': next_label}
+        baseline_scorecard = rename(baseline_scorecard)
 
     next_result = {
         **result_payload,
@@ -7733,8 +7754,7 @@ def score_next_queued(thread_id):
             if target is None:
                 return jsonify({'error': 'That scorecard is no longer available.'}), 404
             target_id = str(target.get('id') or target.get('analysis_id') or '').strip()
-            from ..decision_state import scorecard_scoring_name
-            name = scorecard_scoring_name(target) or str(target.get('project_name') or target.get('name') or target.get('label') or '').strip()
+            name = scorecard_option_name(target)
             result = _execute_mutation_tool(
                 'generate_scorecard',
                 {
@@ -12681,6 +12701,7 @@ def recompute_decision_recommendation(thread_id, scorecard_id):
     from ..decision_fingerprint import scoring_fingerprint
     from ..decision_state import scorecard_scoring_name
     current_fp = scoring_fingerprint(
+        schema_version=(card.get('decision_state') or {}).get('schema_version'),
         option_key=card.get('option_key'), option_name=scorecard_scoring_name(card),
         attributes=card.get('attributes'), rubric=session.get('scoring_rubric'), objective=session.get('strategy_objective'),
         decision_kit=session.get('decision_kit'), decision_kit_version=session.get('decision_kit_version'),

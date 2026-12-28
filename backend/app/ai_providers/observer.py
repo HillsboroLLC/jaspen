@@ -51,6 +51,13 @@ def retry_unusable_attempt():
         callback()
 
 
+def deliver_previous_attempt():
+    """The delivery-level retry failed: the attempt before it is the one delivered."""
+    callback = getattr(current(), "deliver_previous_attempt", None)
+    if callback is not None:
+        callback()
+
+
 def input_characters(*parts):
     """Characters of a request's prompt material, for the observer's input bound."""
     total = 0

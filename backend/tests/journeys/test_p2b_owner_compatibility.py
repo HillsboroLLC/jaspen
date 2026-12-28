@@ -60,6 +60,32 @@ APPROVED_DIFFERENCES = {
     "plan-and-chat/wbs-reopen": {"revision": (10, 5)},
 }
 
+# Renaming a card renames the option everywhere it is shown or stored, not only in its label (E002 item 3),
+# so a later fresh score keeps the user's name. The recorded answers after the rename read accordingly.
+_RENAMED_CARD = {"name": "Renamed", "project_name": "Renamed", "initiative_name": "Renamed"}
+
+
+def expected_responses(sequence):
+    expected = json.loads(BASELINE.read_text())[sequence]
+    if sequence != "workspace":
+        return expected
+
+    def _rename(card):
+        # The result that holds the cards ("scorecard_snapshots") is not itself a card.
+        if str(card.get("name")).startswith("Vendor A ") and "scorecard_snapshots" not in card and card.get(
+                "display_overrides"):
+            card.update(_RENAMED_CARD)
+            card["display_overrides"]["title"] = "Renamed"
+        return card
+
+    for key in ("rename", "patch", "bundle-after-edits"):
+        status, body = expected[key]
+        document = json.loads(body.replace("<now-ms>", '"<now-ms>"'), object_hook=_rename)
+        body = json.dumps(document, sort_keys=True, separators=(",", ":")) + "\n"
+        expected[key] = [status, body.replace('"<now-ms>"', "<now-ms>")]
+    return expected
+
+
 _ISO = re.compile(r'"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?)"')
 _EPOCH_MS = re.compile(r'(?<![\d.])(1\d{12})(?![\d.])')
 
@@ -197,7 +223,7 @@ def test_owner_responses_match_p2a(client, team, sequence):
         BASELINE.write_text(json.dumps(recorded, indent=1, sort_keys=True) + "\n")
         pytest.skip("baseline recorded")
 
-    expected = json.loads(BASELINE.read_text())[sequence]
+    expected = expected_responses(sequence)
     assert sorted(actual) == sorted(expected)
     for key in sorted(expected):
         p2a_status, p2a_body = expected[key]

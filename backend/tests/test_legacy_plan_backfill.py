@@ -379,7 +379,7 @@ def test_owner_responses_after_the_backfill_match_p2b_apart_from_revisions(
 ):
     from tests.journeys import test_p2b_owner_compatibility as compat
 
-    expected = json.loads(compat.BASELINE.read_text())[sequence]
+    expected = compat.expected_responses(sequence)
 
     def _seed_then_backfill(thread_id, card_id, owner):
         _seed_populated_plan(thread_id, card_id, owner)

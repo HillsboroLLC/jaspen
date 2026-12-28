@@ -390,24 +390,20 @@ def test_first_turn_rubric_delivery(client, app, db, team, monkeypatch, stream, 
         assert cards[0] == ai_agent._rubric_card(session["scoring_rubric"])
         assert session["scoring_rubric"]["presented_at"]
         assert "Use this rubric" in reply
-    elif scenario == "failed_prose":
-        # The AI tried to save criteria, so this decision needs them: Jaspen proposes its starter criteria.
+    elif scenario not in {"alternative", "failed_recovery"}:
+        # Only an explicit "not needed" goes without criteria: Jaspen proposes its starter criteria.
         assert [card["data"]["status"] for card in cards] == ["proposed"]
-        assert reply == SAFE_PROSE
+        # A button that uses "this rubric" stays because the table it acts on is now saved and shown.
+        assert reply.strip() and ("Use this rubric" in reply) == (scenario == "unverified_recovery")
+        if "prose" in scenario or scenario == "rubric_unavailable":
+            assert reply == SAFE_PROSE
     else:
         assert cards == []
         assert not session.get("scoring_rubric")
         assert "Use this rubric" not in reply
         assert "Adjust the rubric" not in reply
         assert reply.strip()
-        if scenario == "unverified_recovery":
-            assert reply == UNSAVED_RUBRIC_REPLY.split("[[choice]]")[0].strip()
-        elif scenario == "unrelated_choice":
-            assert reply == UNRELATED_CHOICE.split("[[choice]]")[0].strip()
-        elif scenario in {"recovered_prose", "rubric_unavailable"}:
-            assert reply == SAFE_PROSE
-        else:
-            assert "Compare the options" in reply
+        assert "Compare the options" in reply
         assert not any(
             "This reply didn't finish" in str(m.get("artifact") or "")
             for m in session["chat_history"]

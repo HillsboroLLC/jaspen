@@ -1150,6 +1150,102 @@ def test_scoring_reuses_full_option_name_with_same_facts_after_reload(
     assert refreshed['decision_fingerprint'] == rescored['decision_fingerprint']
 
 
+FULL_NAME = 'Build a new regional distribution facility in Denver'
+
+
+@pytest.mark.parametrize('rename', ['card_menu', 'name', 'title', 'chat', 'none'])
+def test_score_fresh_scores_a_renamed_card_under_its_new_name(
+    app, client, db, test_user, auth_headers, monkeypatch, rename,
+):
+    """The user's rename is the option's name; a title Jaspen shortened still means its full name."""
+    strategy, agent = modules()
+    tid = f'renamed-{rename}'
+    seed_thread(test_user, tid)
+    mock_accounting(monkeypatch)
+    names = []
+
+    def score(*_args, **kwargs):
+        names.append(kwargs['option_name'])
+        return {'jaspen_score': 60, 'dimensions': {'fit': {'score': 60, 'confidence': 'medium'}}}, {
+            'provider': 'test', 'input_tokens': 1, 'output_tokens': 1}
+
+    monkeypatch.setattr(strategy, '_generate_jaspen_scorecard', score)
+    scored = agent._execute_mutation_tool('generate_scorecard', {
+        'name': FULL_NAME, 'idea_description': 'Open it.', 'attributes': {'cost': {'value': 1000, 'source': 'user'}},
+    }, user=test_user, user_id=test_user.id, thread_id=tid)
+    assert scored['ok'], scored
+    card_id, shortened = scored['scorecard']['id'], scored['scorecard']['name']
+    assert shortened != FULL_NAME
+    snapshot = f'/api/v1/strategy/threads/{tid}/scorecard-snapshots/{card_id}'
+    # Longer than Jaspen's own titles, so keeping the user's exact words is visible.
+    new = 'Our Denver flagship warehouse and regional training centre'
+    if rename == 'card_menu':
+        assert client.patch(snapshot, headers=auth_headers, json={'label': new}).status_code == 200
+    elif rename == 'name':
+        strategy.apply_scorecard_edit_in_place(test_user.id, tid, card_id, lambda card: {
+            **card, 'name': new, 'project_name': new, 'label': new})
+    elif rename == 'title':
+        strategy.update_scorecard_display_overrides(test_user.id, tid, card_id, {'title': new})
+    elif rename == 'chat':
+        strategy.apply_scorecard_edit_in_place(
+            test_user.id, tid, card_id, lambda card: strategy.renamed_scorecard(card, new))
+    db.session.commit()
+
+    for _ in range(2):  # and again, now that the new name is the one it was scored under
+        response = client.post(f'/api/v1/strategy/threads/{tid}/score-next', headers=auth_headers, json={
+            'force_fresh': True, 'scorecard_id': card_id})
+        assert response.status_code == 200 and response.get_json()['ok'], response.get_json()
+        db.session.expire_all()
+        card = db.session.get(Scorecard, card_id).data
+        shown = (card.get('display_overrides') or {}).get('title') or card['name']
+        assert shown == (shortened if rename == 'none' else new)
+        assert card['name'] == shown and card['project_name'] == shown
+    expected = FULL_NAME if rename == 'none' else new
+    assert names == [FULL_NAME, expected, expected]
+    assert Scorecard.query.filter_by(thread_id=tid).count() == 1
+
+
+@pytest.mark.parametrize('schema_version', [2, 3])
+@pytest.mark.parametrize('changed', [False, True], ids=['unchanged', 'changed'])
+def test_recompute_reports_changed_facts_only_when_they_changed(
+    app, client, db, test_user, auth_headers, monkeypatch, schema_version, changed,
+):
+    strategy, agent = modules()
+    from app.decision_state import decision_state_fingerprint
+    from app.routes.sessions import load_user_sessions, save_user_sessions
+    tid = f'recompute-{schema_version}-{changed}'
+    seed_thread(test_user, tid)
+    sessions = load_user_sessions(test_user.id)
+    sessions[tid]['scoring_rubric'] = {
+        'approval_status': 'approved', 'criteria': [{'key': 'fit', 'label': 'Fit', 'weight': 1.0}]}
+    assert save_user_sessions(test_user.id, sessions)
+    mock_accounting(monkeypatch)
+    monkeypatch.setattr(strategy, '_generate_jaspen_scorecard', lambda *_a, **_k: (
+        {'jaspen_score': 60, 'dimensions': {'fit': {'score': 60, 'confidence': 'medium'}}},
+        {'provider': 'test', 'input_tokens': 1, 'output_tokens': 1}))
+    scored = agent._execute_mutation_tool('generate_scorecard', {
+        'name': FULL_NAME, 'idea_description': 'Open it.', 'attributes': {'cost': {'value': 1000, 'source': 'user'}},
+    }, user=test_user, user_id=test_user.id, thread_id=tid)
+    assert scored['ok'], scored
+    row = db.session.get(Scorecard, scored['scorecard']['id'])
+    card = json.loads(json.dumps(row.data))
+    if schema_version == 2:  # as saved before the option's name was part of the fingerprint
+        state = {**card['decision_state'], 'schema_version': 2, 'option_identity': card['option_key']}
+        old = json.dumps({key: value for key, value in state.items() if key != 'option_identity'},
+                         sort_keys=True, separators=(',', ':'), ensure_ascii=True, default=str)
+        import hashlib
+        card.update(decision_state=state, decision_fingerprint=hashlib.sha256(old.encode()).hexdigest())
+        assert decision_state_fingerprint(state) == card['decision_fingerprint']
+    if changed:
+        card['attributes']['cost']['value'] = 2000
+    row.data = card
+    db.session.commit()
+
+    response = client.post(
+        f'/api/v1/strategy/threads/{tid}/scorecards/{row.id}/recommendation/recompute', headers=auth_headers)
+    assert response.status_code == (409 if changed else 200), response.get_json()
+
+
 def test_single_option_then_batch_reuses_a_without_reusing_it_for_b(
     app, client, db, test_user, auth_headers, monkeypatch,
 ):
