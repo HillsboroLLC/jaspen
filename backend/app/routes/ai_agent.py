@@ -11510,7 +11510,8 @@ def _execute_mutation_tool(tool_name, tool_input, *, user, user_id, thread_id, v
                     "thread_id": thread_id,
                     "name": keep_name,
                     "project_name": keep_name,
-                    "label": existing.get("label") or keep_name,
+                    # A label that only repeated the old name follows a rename; any other label is kept.
+                    "label": keep_name if existing.get("label") in (None, "", existing.get("name")) else existing["label"],
                     "isBaseline": bool(existing.get("isBaseline")),
                     "project_description": idea_description,
                     "option_key": existing.get("option_key") or option_key,

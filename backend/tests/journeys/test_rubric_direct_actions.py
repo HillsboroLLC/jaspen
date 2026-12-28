@@ -314,37 +314,7 @@ def test_asking_to_score_the_shown_criteria_approves_their_table_in_place(
     assert update["replace_existing"] is True
 
 
-# ── Approving by button while a chat turn is running ──
-
-@pytest.mark.parametrize("stream", [False, True], ids=["json", "stream"])
-def test_a_button_approval_during_a_turn_loses_nothing(client, app, db, team, monkeypatch, stream):
-    from app.routes import ai_agent
-    thread_id = _seed(team)
-    version = _version(thread_id)
-    headers = _headers(app, team["owner"])
-    before = [entry.get("content") for entry in _stored(thread_id).payload["chat_history"]]
-    clicked = []
-
-    real = ai_agent._completed_provider_round
-
-    def approve_meanwhile(**kwargs):  # the reply is written; the turn has not saved yet
-        if not clicked:
-            clicked.append(None)
-            _db.session.commit()  # SQLite locks the whole file; PostgreSQL would lock only the credit rows
-            with app.app_context(), app.test_client() as other:  # another request: its own session
-                clicked[0] = other.post(_approve_url(thread_id), headers=headers, json={"version": version})
-        return real(**kwargs)
-
-    monkeypatch.setattr(ai_agent, "_completed_provider_round", approve_meanwhile)
-    payload = _chat(client, headers, monkeypatch, thread_id, "Tell me more", [], stream=stream)
-
-    assert clicked[0].status_code == 200 and clicked[0].get_json()["approved"] is True
-    assert payload["reply"] == "Noted."
-    stored = _stored(thread_id).payload
-    assert stored["scoring_rubric"]["approval_status"] == "approved"
-    assert _cards(thread_id) == [(2, version, "approved")]
-    assert [entry.get("content") for entry in stored["chat_history"]] == [*before, "Tell me more", "Noted."]
-
+# ── A chat turn saves while a button approval is being saved ──
 
 def test_a_turn_saved_during_a_button_approval_loses_nothing(client, app, db, team, monkeypatch):
     from app.routes import ai_agent

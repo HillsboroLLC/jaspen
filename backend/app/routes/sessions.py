@@ -3,7 +3,6 @@
 from flask import Blueprint, g, has_app_context, request, jsonify
 from flask_jwt_extended import jwt_required, get_jwt_identity
 from datetime import datetime
-import copy
 import json
 import logging
 import random
@@ -499,9 +498,13 @@ _REQUEST_RECORDS = ('_p3_project_reads', '_p3_own_paths', '_p3_uncommitted')
 @sessions_bp.before_app_request
 def _start_project_write_record():
     """The record belongs to one request, even where an application context
-    outlives it (tests, CLI); it is never shared between requests. It is not
-    cleared at request teardown: Flask runs that before a streamed reply is
-    generated, and the turn saves at the end of its stream."""
+    outlives it (tests, CLI); it is never shared between requests."""
+    for name in _REQUEST_RECORDS:
+        g.pop(name, None)
+
+
+@sessions_bp.teardown_app_request
+def _end_project_write_record(_exc=None):
     for name in _REQUEST_RECORDS:
         g.pop(name, None)
 
@@ -716,11 +719,6 @@ def _write_one_project(actor, user_id, key, payload):
                 raise
             continue
         db.session.flush()
-        if to_write is not payload:
-            # The caller's copy is stamped with the saved revision, so it must also hold what the other
-            # writer saved: its next save in this request would otherwise put the old values back.
-            payload.clear()
-            payload.update(copy.deepcopy(to_write))
         _after_write(payload, row, before=before)
         return row
     return None

@@ -92,15 +92,17 @@ def test_needed_criteria_always_arrive_as_an_unapproved_proposal(
     rubric = session["scoring_rubric"]
     assert (rubric["source"], rubric["approval_status"]) == ("jaspen_proposed", "proposed")
     assert rubric["presented_at"] and not rubric.get("approved_by_user_at")
+    assert [m["artifact"]["data"] for m in session["chat_history"] if m.get("artifact")] == [card]
 
 
-def test_starter_criteria_can_be_approved_and_scored(client, app, db, team, monkeypatch):
+@pytest.mark.parametrize("stream", [False, True], ids=["json", "stream"])
+def test_starter_criteria_can_be_approved_and_scored(client, app, db, team, monkeypatch, stream):
     from app.decision_state import rubric_is_scoring_authorized
     from app.routes import ai_agent
 
     _routes(monkeypatch, "anthropic")
     _install_reply_rounds(monkeypatch, [(PROSE, []), (stated(PROSE, True), [])])
-    thread_id, payload = _start(client, app, team["owner"])
+    thread_id, payload = _start(client, app, team["owner"], stream=stream)
     before = UserSession.query.filter_by(session_id=thread_id).one().payload["scoring_rubric"]
     assert not rubric_is_scoring_authorized(before)
 
@@ -114,6 +116,16 @@ def test_starter_criteria_can_be_approved_and_scored(client, app, db, team, monk
         assert ai_agent._guard_mutation_tool("generate_scorecard", user_turn_count=2, mutations_this_turn=0,
                                              user_message="Score it now", user_request_quote="Score it now",
                                              session=session) is None
+    # A later turn, saved as a whole, keeps the one approved table and every message.
+    _install_reply_rounds(monkeypatch, [("Noted.", [])])
+    client.post("/api/v1/ai-agent/conversation/continue" + ("?stream=1" if stream else ""),
+                headers=tools._headers(app, team["owner"]), json={"thread_id": thread_id, "message": "Thanks"}).get_data()
+    _db.session.expire_all()
+    after = UserSession.query.filter_by(session_id=thread_id).one().payload
+    assert after["scoring_rubric"] == session["scoring_rubric"]
+    assert after["chat_history"][:len(session["chat_history"])] == session["chat_history"]
+    assert [m.get("content") for m in after["chat_history"]][-2:] == ["Thanks", "Noted."]
+    assert [m["artifact"]["data"]["status"] for m in after["chat_history"] if m.get("artifact")] == ["approved"]
 
 
 @pytest.mark.parametrize("stream,provider", BOTH)

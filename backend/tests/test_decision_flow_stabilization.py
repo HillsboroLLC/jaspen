@@ -1199,7 +1199,7 @@ def test_score_fresh_scores_a_renamed_card_under_its_new_name(
         card = db.session.get(Scorecard, card_id).data
         shown = (card.get('display_overrides') or {}).get('title') or card['name']
         assert shown == (shortened if rename == 'none' else new)
-        assert card['name'] == shown and card['project_name'] == shown
+        assert card['name'] == card['project_name'] == card['label'] == shown
     expected = FULL_NAME if rename == 'none' else new
     assert names == [FULL_NAME, expected, expected]
     assert Scorecard.query.filter_by(thread_id=tid).count() == 1
