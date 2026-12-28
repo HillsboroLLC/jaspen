@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 
-// Choice-prompt primitive (C.9). The agent emits a structured block in its reply:
+// Choice-prompt primitive (C.9). The saved reply contains a structured block:
 //
 //   [[choice]]
 //   {"question":"...","options":[{"label":"A","description":"..."},{"label":"B"},

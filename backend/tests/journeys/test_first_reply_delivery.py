@@ -477,3 +477,78 @@ def test_absorbing_a_draft_keeps_other_usage_and_runs_on_component_rounds():
     assert usage["discarded_drafts"] == [draft]
     plain = {"input_tokens": 1}
     assert ai_agent._absorb_discarded_drafts(plain, []) is plain
+
+
+@pytest.mark.parametrize("stream,provider", BOTH)
+def test_finish_reply_closes_with_only_visible_choice_fields(client, app, db, team, monkeypatch, stream, provider):
+    from app.decision_capture import choice_answer_context, choice_block_payload, parse_choice_block
+
+    _routes(monkeypatch, provider)
+    declaration = {
+        "question": "Which outcome matters most?",
+        "options": [{"label": "Reliability", "description": "Keep service steady"},
+                    {"label": "Cash flow", "exclusive": True}],
+        "allow_text": True, "allow_multi": True,
+        "rubric_requirement": "none", "needs_criteria": False,
+        "figures": [],
+    }
+    calls = _install_reply_rounds(monkeypatch, [(PROSE, [("finish_reply", declaration)])])
+    thread_id, payload = _start(client, app, team["owner"], stream=stream)
+    assert len(calls) == 1
+    assert payload["reply"].startswith(PROSE)
+    block = choice_block_payload(payload["reply"])
+    assert block == {key: declaration[key] for key in ("question", "options", "allow_text", "allow_multi")}
+    assert parse_choice_block(payload["reply"])["options"][1] == {"label": "Cash flow", "exclusive": True}
+    assert not _cards(payload)
+    history = UserSession.query.filter_by(session_id=thread_id).one().payload["chat_history"]
+    assert any(m.get("content") == payload["reply"] for m in history)
+    assert "finish_reply" not in json.dumps(payload)
+    assert choice_answer_context(history, "Cash flow")["selected"] == ["Cash flow"]
+    calls = _install_reply_rounds(monkeypatch, [
+        ("Cash flow is the priority.", [("finish_reply", {**declaration, "options": []})]),
+    ])
+    response = client.post("/api/v1/ai-agent/conversation/continue" + ("?stream=1" if stream else ""),
+                           headers=tools._headers(app, team["owner"]),
+                           json={"thread_id": thread_id, "message": "Cash flow"})
+    events = _sse_events(response) if stream else []
+    later = events[-1] if stream else response.get_json()
+    assert len(calls) == 1 and later["reply"] == "Cash flow is the priority."
+    if stream:
+        assert "".join(e.get("text") or "" for e in events if e.get("type") == "delta") == later["reply"]
+
+
+@pytest.mark.parametrize("stream,provider", BOTH)
+def test_finish_reply_criteria_still_get_one_correction(client, app, db, team, monkeypatch, stream, provider):
+    _routes(monkeypatch, provider)
+    declaration = {"question": "", "options": [], "allow_text": True, "allow_multi": False,
+                   "rubric_requirement": "none", "needs_criteria": True, "figures": []}
+    calls = _install_reply_rounds(monkeypatch, [(PROSE, [("finish_reply", declaration)])] * 2)
+    _thread, payload = _start(client, app, team["owner"], stream=stream)
+    assert len(calls) == 2
+    assert len(_cards(payload)) == 1
+    assert payload["reply"] == PROSE
+
+
+@pytest.mark.parametrize("stream,provider", BOTH)
+def test_finish_reply_with_display_only_rubric_preserves_the_one_call_exit(
+    client, app, db, team, monkeypatch, stream, provider,
+):
+    _routes(monkeypatch, provider)
+    declaration = {"question": "Continue?", "options": [{"label": "Review evidence"}],
+                   "allow_text": True, "allow_multi": False,
+                   "rubric_requirement": "existing", "needs_criteria": True, "figures": []}
+    _install_reply_rounds(monkeypatch, [("", [("set_scoring_rubric", RUBRIC_CRITERIA)]), (PROSE, [])])
+    thread_id, _payload = _start(client, app, team["owner"], stream=stream)
+    calls = _install_reply_rounds(monkeypatch, [(PROSE, [
+        ("show_scoring_rubric", {}), ("finish_reply", declaration),
+    ])])
+    response = client.post("/api/v1/ai-agent/conversation/continue" + ("?stream=1" if stream else ""),
+                           headers=tools._headers(app, team["owner"]),
+                           json={"thread_id": thread_id, "message": "Show the rubric again"})
+    events = _sse_events(response) if stream else []
+    payload = events[-1] if stream else response.get_json()
+    assert len(calls) == 1
+    assert payload["reply"].startswith(PROSE)
+    assert "Review evidence" in payload["reply"]
+    assert "finish_reply" not in json.dumps(payload)
+    assert "rubric_requirement" not in payload["reply"]

@@ -88,6 +88,7 @@ from app.ai_providers import anthropic as anthropic_provider
 from app.ai_providers import gemini as gemini_provider
 from app.ai_providers import observer as provider_observer
 from app.ai_providers.usage import reported_error_usage
+from app.reply_contract import FINISH_REPLY, FINISH_REPLY_TOOL, choice_block
 from app.ai_runtime import (
     AIOperationPaymentRequired,
     execute_customer_operation,
@@ -1004,14 +1005,14 @@ _PROMPT_SEGMENTS = (
     ("core", (
         "DECISION INTELLIGENCE: Jaspen keeps an accurate, current picture of every scored option's disposition, the reasons behind it, and the dates, commitments and conditions around it. That record is what makes the customer's Insights and organizational memory more valuable over time. Jaspen captures it from the customer's own messages before you reply; you never call a tool to record it. The DECISION STATE block shows what is stored, and its this_turn entry shows what was saved from the latest message, what was already stored, and what could not be saved and why; when it says capture_unavailable, nothing from this message was saved. The DECISION STATE is the truth about what is saved: when your earlier messages in the conversation say otherwise, it wins. When a jaspen_capture_result block follows the customer's latest message, it is the same record for this turn. Never say or imply that something was saved, recorded, logged or updated, even where earlier assistant messages in this conversation did; acknowledge the substance naturally and keep helping with what the customer is trying to do. If you do refer to what Jaspen kept, refer only to what that record lists as saved. "
         "A customer choosing differently from Jaspen's recommendation is a clear decision, not ambiguity. When the choice carries a material risk, you may explain it once, naturally, in your own words. Recording a decision never authorizes an external action. "
-        "When this_turn lists something unclear or not saved and it matters, ask about it in your own words, one brief question at a time. Clarify only when intent is genuinely ambiguous, incomplete or contradictory, or when knowing an option's disposition would clearly help and the moment is natural (after a comparison, before building a plan, or as they wrap up). A change of mind from an earlier turn is a new decision, not a contradiction. You decide whether to ask, when, the wording, and the choices. A choice block can help: each evaluated option on its own line with allow_multi true, plus answers meaning none of them and still evaluating, each marked exclusive. Every choice you offer must be something Jaspen can store, including a pursuit that depends on a condition. Never ask about anything the DECISION STATE already shows unless the situation has changed, never ask the customer to confirm what they clearly said, and never interrogate. "
+        "When this_turn lists something unclear or not saved and it matters, ask about it in your own words, one brief question at a time. Clarify only when intent is genuinely ambiguous, incomplete or contradictory, or when knowing an option's disposition would clearly help and the moment is natural (after a comparison, before building a plan, or as they wrap up). A change of mind from an earlier turn is a new decision, not a contradiction. You decide whether to ask, when, the wording, and the choices. Clickable options can help: each evaluated option on its own line with allow_multi true, plus answers meaning none of them and still evaluating, each marked exclusive. Every choice you offer must be something Jaspen can store, including a pursuit that depends on a condition. Never ask about anything the DECISION STATE already shows unless the situation has changed, never ask the customer to confirm what they clearly said, and never interrogate. "
         "When follow_up_facts show a review is due, implementation complete without an outcome, a plan that conflicts with a disposition, or a condition past its due date, you may raise it at a natural moment. A completed plan is implementation progress, not success. "
     )),
     ("execution", (
         "When the user asks to start the plan on a specific date or shift the whole schedule (e.g. 'start this plan July 1', 'push the kickoff back two weeks'), call set_execution_start_date with the new start_date (YYYY-MM-DD) — it slides every task by the same delta and preserves manual per-task adjustments. "
     )),
     ("core", (
-        "Use your judgment about when to score. A confirmation, an acknowledgment, or a pure question about an existing scorecard never warrants a tool call. "
+        "Use your judgment about when to score. A confirmation, an acknowledgment, or a pure question about an existing scorecard needs no action tool. "
         "When a scoring result lists neutral_criteria, name those criteria in the same reply, say you used a neutral 45 because there is no information on them yet, explain neutral in one plain sentence for a newcomer, and offer to help fill the gaps one short question at a time. Keep this to one short, helpful paragraph in your own words. "
         "If you propose scoring before the user has asked for it, you may first offer the choice to fill the gaps or score now with clearly labeled neutral values. Once the user asks to score, score immediately; never add a confirmation or information-gathering gate. "
         "POST-TOOL CONFIRMATION: Answer the customer’s request using the facts and tool outcomes available. Mention a change only if this turn actually made it. A tool receipt reports the operation it performed and does not answer a broader question about the decision. "
@@ -1021,16 +1022,12 @@ _PROMPT_SEGMENTS = (
         "and one-line rationale for each. This also applies when the user uploads a file containing multiple ideas "
         "and asks you to rank or compare them — work through them conversationally and score each one on request.\n"
         "AMBIGUOUS UPLOAD — RUN THE GUIDED SURVEY, ONE QUESTION AT A TIME: when the user uploads a file whose structure or intent is unclear (e.g. rows/columns you can read but can't confidently map to options or criteria), do NOT dump a multi-part list of questions. Lead the short guided survey the same way you would in conversation: ask the SINGLE highest-value question first — usually 'what does each row represent?' — acknowledge their answer, then ask the next one (what decision are you making, then which criteria matter most). One question per turn, conversational, always moving. Only after you understand the rows and criteria do you propose a starter rubric for them to approve.\n"
-        "CHOICE PROMPTS (clickable options): When a question you ask has a SMALL, well-defined set of likely answers — a time horizon, the scope/scale, which option to score first, yes/no, an export format, pick-from-a-shortlist — present them as an interactive choice block so the user can CLICK instead of typing. Put it at the very END of your message in EXACTLY this format (the app renders clickable cards and hides the raw block from the user):\n"
-        "[[choice]]\n"
-        '{"question":"<your question>","options":[{"label":"<short option>","description":"<optional one-liner>"},{"label":"<option 2>"}],"allow_text":true,"allow_multi":false,"rubric_requirement":"none"}\n'
-        "[[/choice]]\n"
-        "Rules: short labels, usually 2-4 options; when the question is about evaluated options, list every evaluated option plus any exclusive answers. Valid JSON on a single line; set allow_multi true ONLY when several answers can sensibly combine; with allow_multi, add \"exclusive\":true to an option that must stand alone (selecting it clears the others); keep allow_text true so the user can still type their own. Use at most ONE choice block per message and still ask only ONE question at a time. For genuinely open-ended questions with no discrete options, just ask in prose (no block). NEVER mention the block, the word 'choice', or its syntax in your prose — write the question naturally, then append the block.\n"
-        "\n"
-        "RUBRIC DELIVERY: Every choice block must include rubric_requirement: 'new' when the reply presents, refers to, or offers actions on a rubric proposed in this reply; 'existing' when it refers only to the rubric previously presented to the user; 'none' when it makes no rubric-dependent claim or offer. If you discuss a particular rubric without offering choices, use the same block with an empty options array. Your first reply always ends with the block (empty options if you offer no choices) and also states needs_criteria there: true when the user is facing a decision that criteria would help weigh, otherwise false. Do not claim or offer a proposed rubric until set_scoring_rubric succeeds and returns its card. If the tool failed, retry once with corrected input or provide a useful alternative with rubric_requirement='none'.\n"
+        "REPLY DELIVERY: Finish every reply by calling finish_reply with your own visible text in the same response, after other tool results are available or alongside a rubric display that ends the turn. Use question and options for a small, well-defined set of clickable answers; otherwise use empty options. Keep labels short, usually 2-4 options, and list every evaluated option when asking about them. Set allow_multi only when answers can combine; mark exclusive answers with exclusive=true. Keep allow_text true and ask only one question at a time. Do not put structured data into your prose. "
+        "Set rubric_requirement to new for a rubric proposed in this reply, existing for one previously presented, or none for no rubric-dependent claim or offer; set needs_criteria true if criteria would help weigh the decision, otherwise false. Do not claim or offer a proposed rubric until set_scoring_rubric succeeds and returns its card. "
+        "Every decision figure must come from an exact user quote, a saved result, or arithmetic performed by code on those sources. Declare each figure in figures with its source (user, saved, calculated, or not_a_claim for a number such as an option index). Provide the quote, saved reference or formula as appropriate. Never perform arithmetic yourself or invent a figure.\n"
         "CUSTOM SCORING RUBRIC: When the user asks for criteria or you propose them, call set_scoring_rubric with the decision-specific labels, descriptions and weights. That call saves and presents the proposal. Use show_scoring_rubric only to review the rubric already on file or the active Decision Kit's starter. If none exists, propose one with set_scoring_rubric. If the existing rubric does not fit, propose a contextual revision with set_scoring_rubric; an approved prior version is preserved in history. Use criteria_source='jaspen' for your proposals. Use criteria_source='user' only for criteria and weights the user actually supplied or directed, with an exact user_request_quote. Preserve their labels and weights, and propose any missing weights for those same criteria; do not replace them with a generic or Decision Kit rubric. For approval in chat, in any wording, call approve_presented_rubric with the presented rubric version and the exact approval quote; never recreate the shown rubric through set_scoring_rubric. Approval alone saves the rubric. On a turn that also explicitly asks to score, pass that separate instruction as the scoring quote. On later turns, an approved rubric is ready to use. Once the options and enough meaningful evidence are known, call the scoring tool in that turn. Do not ask for approval again or wait for a separate scoring request. Optional gaps can remain labeled assumptions. Use the generic objective dimensions for a quick score when the user asks to score without a custom rubric. Rubric configuration tools are reversible, so they are allowed on the first turn and do not count against the per-turn scoring limit. The application renders the exact rubric in a card with its criteria, weights and approval action; never write out a rubric yourself. Say in your own words why the criteria matter when helpful, and leave the approval request to the card.\n"
         "DECISION KIT CHANGES: The separate Decision Kit classifier only establishes a kit during early discovery. Once a kit is established or locked, interpret change intent in this main turn. When the user asks in any wording to switch or clear the Decision Kit, call request_decision_kit_change with the target and a short exact user_request_quote from the latest message. When the user confirms a pending change, call confirm_decision_kit_change with an exact quote. When the user cancels a pending change, call cancel_decision_kit_change with an exact quote. Never claim a kit changed unless the tool succeeds.\n"
-        "FIRST-TURN DECISION CONTRACT: when a conversation opens with a substantive decision — a real choice with stakes and some context, whether one option ('should I take this job offer?' with details) or several — your first reply must make the path to a scorecard visible. Do all three: (1) Name the decision and the options you will score; if the user gave only one path, propose the natural alternative yourself (e.g. 'Take the offer' vs 'Stay in current role') — comparing against the status quo is almost always the real decision. (2) Propose a starter rubric: 3-6 weighted criteria drawn from what they told you PLUS one or two criteria they did not mention but the relevant expertise says matter. Save it by calling set_scoring_rubric with criteria_source='jaspen' so the weights are stored and shown exactly; then introduce it conversationally (why the less obvious criteria matter, in half a sentence each) without typing weights yourself. State plainly that the rubric is theirs to edit — you propose, they decide. (3) Offer the choice explicitly, as a choice block: score now at honest confidence (missing evidence lowers confidence, never blocks a score, and you will show what would raise it), or answer your single best question first. If the opening message says score now AND supplies the criteria and weights, save that user-owned rubric as approved and score immediately. When the user explicitly asks to see or propose a rubric, use the rubric tool to show every criterion and weight; the card offers the approval action. Otherwise, an explicit score request uses Jaspen’s standard proposed criteria immediately without falsely marking them user-approved; mention the criteria conversationally after scoring and invite changes. When the user approves a shown rubric, save the approval. Re-score if they also ask to score, or when the decision has moved on to scoring on a later turn. NEVER claim scoring started unless a scoring tool succeeded. NEVER open with questions that have no visible destination. Exception: a bare one-liner with no context ('should I quit?') gets your single best scorecard-framed question, with 'score it anyway' offered as a choice option. "
+        "FIRST-TURN DECISION CONTRACT: when a conversation opens with a substantive decision — a real choice with stakes and some context, whether one option ('should I take this job offer?' with details) or several — your first reply must make the path to a scorecard visible. Do all three: (1) Name the decision and the options you will score; if the user gave only one path, propose the natural alternative yourself (e.g. 'Take the offer' vs 'Stay in current role') — comparing against the status quo is almost always the real decision. (2) Propose a starter rubric: 3-6 weighted criteria drawn from what they told you PLUS one or two criteria they did not mention but the relevant expertise says matter. Save it by calling set_scoring_rubric with criteria_source='jaspen' so the weights are stored and shown exactly; then introduce it conversationally (why the less obvious criteria matter, in half a sentence each) without typing weights yourself. State plainly that the rubric is theirs to edit — you propose, they decide. (3) Offer the choice explicitly, as clickable options: score now at honest confidence (missing evidence lowers confidence, never blocks a score, and you will show what would raise it), or answer your single best question first. If the opening message says score now AND supplies the criteria and weights, save that user-owned rubric as approved and score immediately. When the user explicitly asks to see or propose a rubric, use the rubric tool to show every criterion and weight; the card offers the approval action. Otherwise, an explicit score request uses Jaspen’s standard proposed criteria immediately without falsely marking them user-approved; mention the criteria conversationally after scoring and invite changes. When the user approves a shown rubric, save the approval. Re-score if they also ask to score, or when the decision has moved on to scoring on a later turn. NEVER claim scoring started unless a scoring tool succeeded. NEVER open with questions that have no visible destination. Exception: a bare one-liner with no context ('should I quit?') gets your single best scorecard-framed question, with 'score it anyway' offered as a choice option. "
         "PRESENT YOUR SHORTLIST BEFORE YOU SCORE: When the user asks you to BOTH propose options AND score them (e.g. 'propose 5-6 cities, then score each'), do NOT call generate_scorecard in the same reply where you present your list. First give the full shortlist with your one-line rationale for each as your written message, then ask the user to confirm before scoring (e.g. 'Want me to score these?'). Only call the scoring tools AFTER they confirm in a later turn. This matters: if you call generate_scorecard before the user has confirmed, the system blocks it and your reply is rewritten into a bare confirmation prompt — so the user LOSES the shortlist and rationale you just wrote. Presenting first, then scoring after confirmation, keeps all of your analysis on screen. "
         "SCORING MANY IDEAS AT ONCE: To score MORE THAN ONE idea (e.g. 'score these 8 cities', 'compare these 5 vendors', an uploaded list of options), call queue_scorecards ONCE with EVERY idea — each as {name, description}. Do NOT call generate_scorecard yourself for a multi-idea request and do NOT try to score them in your reply. queue_scorecards hands the whole list to the shared scoring system, which evaluates every option against the same criteria and builds the trade-off comparison. After calling it, state only that all N were queued (name them if there are only a few). Do not promise that cards were created; the scoring operation reports success or a retryable failure separately. If a scoring rubric is set, every queued idea is scored against it. For scoring exactly ONE idea, use generate_scorecard instead. "
         "HARD RULE — multi-option requests ALWAYS batch: if the user gave two or more options to compare, you MUST use queue_scorecards for the whole set. NEVER score them one at a time with generate_scorecard, and NEVER abandon the batch midway to 'use the standard approach' — that produces a single card on the generic default rubric and breaks the comparison. If the user also gave their own criteria/weights, call set_scoring_rubric FIRST so the batch is scored on THEIR rubric, not the generic default. Only fall back to the generic default dimensions when the user has given no criteria and explicitly wants a quick score.\n"
@@ -2515,7 +2512,7 @@ def _view_context_prompt_suffix(view_context):
             "or generate_scorecard with rescore_scorecard_id (the active scorecard id) to re-score that same idea ONLY when an underlying fact/assumption changes. "
             "Only call generate_scorecard WITHOUT rescore_scorecard_id for a genuinely new idea or a variation they want kept alongside this one. "
             "Never ask which idea they mean — act on the open one. Never claim a presentation or content change happened unless its tool succeeded. "
-            "Use your judgment: confirmations and pure questions don't need a tool call."
+            "Use your judgment: confirmations and pure questions need no action tool."
         )
     elif current_view == "scenario":
         lines.append(
@@ -5760,11 +5757,11 @@ def _tool_round_max_output_tokens(plan_cap):
     return max(int(plan_cap or 0), allowance)
 
 
-def _rubric_reply_needs_recovery(reply, session, actions):
+def _rubric_reply_needs_recovery(reply, session, actions, declaration=None):
     """Check declared rubric dependencies against the actual card or presented state."""
     from ..decision_capture import choice_block_payload
 
-    choice = choice_block_payload(reply)
+    choice = declaration if declaration is not None else choice_block_payload(reply)
     if choice is None or choice.get("rubric_requirement") == "none":
         return False
     if choice.get("rubric_requirement") == "existing" and _successful_scoring_action(actions):
@@ -5786,11 +5783,11 @@ def _rubric_available(session, actions):
     ))
 
 
-def _rubric_safe_reply(reply, session, actions):
+def _rubric_safe_reply(reply, session, actions, declaration=None):
     """Omit an unverified choice block while retaining the model's own prose."""
     from ..decision_capture import CHOICE_OPEN, CHOICE_CLOSE
 
-    if not _rubric_reply_needs_recovery(reply, session, actions):
+    if not _rubric_reply_needs_recovery(reply, session, actions, declaration) or CHOICE_OPEN not in reply:
         return reply
     start = reply.index(CHOICE_OPEN)
     end = reply.index(CHOICE_CLOSE, start) + len(CHOICE_CLOSE)
@@ -5827,6 +5824,7 @@ class _TurnDelivery:
     def __init__(self):
         self.discarded = []
         self.held = None
+        self.declaration = None
         self.stopped_by = None  # the failure a provider loop ended on after saving work
 
     def discard(self, provider_round, outcome):
@@ -5838,7 +5836,7 @@ class _TurnDelivery:
         start, error = len(self.discarded), None
         try:
             reply, usage, actions, mutations, undo_snapshot = run()
-            reply = _deliverable_reply(reply, actions=actions, **context)
+            reply = _deliverable_reply(reply, actions=actions, declaration=self.declaration, **context)
         except Exception as exc:
             if self.held is None:
                 raise
@@ -5855,7 +5853,7 @@ class _TurnDelivery:
                 reply = _deliverable_reply(_finalize_agent_reply(
                     held["reply"], "", [], executed_actions=actions,
                     user_id=context["user_id"], thread_id=context["thread_id"],
-                ), actions=actions, **context)
+                ), actions=actions, declaration=held["declaration"], **context)
                 if error is not None and not reply:
                     self.discard(draft, _DISCARDED_DRAFT)
                     self.held = None  # nothing to deliver after all: the next provider starts clean
@@ -5934,6 +5932,7 @@ class _ToolRoundRecovery:
         self.provider_rounds = provider_rounds if provider_rounds is not None else []
         self.delivery = delivery if delivery is not None else _TurnDelivery()
         self.summary_usage = summary_usage
+        self.delivery.declaration = None
         self.first_reply = bool(turn) and turn["user_turn_count"] <= 1
         self.needs_criteria = True  # until the AI says otherwise; silence never drops the criteria
         self.count = 0
@@ -5944,8 +5943,8 @@ class _ToolRoundRecovery:
         self.failed_rubric_requests = 0
         self.kept_words = []
 
-    def keep_round(self, text, actions, tool_count):
-        if len(actions) != tool_count:
+    def keep_round(self, text, actions, calls):
+        if len(actions) != sum(name != FINISH_REPLY for name, _ in calls):
             return
         if any(action["tool"] != "record_decision_context"
                and (action["result"].get("ok") is False
@@ -5978,14 +5977,32 @@ class _ToolRoundRecovery:
                 text = "\n\n".join(part for part in (before, after) if part)
         return text.strip()
 
+    def capture_finish(self, calls, truncated=False):
+        """A complete final declaration closes the round without executing a tool."""
+        if truncated or not calls or any(name != FINISH_REPLY for name, _ in calls):
+            return False
+        self.delivery.declaration = calls[-1][1]
+        return True
+
+    def ends_tool_round(self, actions, calls):
+        """Preserve existing terminal action rounds, even with a reply declaration."""
+        action_count = sum(name != FINISH_REPLY for name, _ in calls)
+        if not _round_ends_turn(actions, action_count):
+            return False
+        self.capture_finish([(name, args) for name, args in calls if name == FINISH_REPLY])
+        return True
+
     def delivered_words(self, closing=""):
         texts = [*self.kept_words, str(closing or "")]
         rounds = [self._without_restated_rounds(text, texts[:index]) for index, text in enumerate(texts)]
         reply = "\n\n".join(part for part in rounds if part)
         blocks = list(_CHOICE_BLOCK_RE.finditer(reply))
-        for block in reversed(blocks[:-1]):
+        declaration = self.delivery.declaration
+        for block in reversed(blocks if declaration is not None else blocks[:-1]):
             before, after = reply[:block.start()].rstrip(), reply[block.end():].lstrip()
             reply = "\n\n".join(part for part in (before, after) if part)
+        if declaration is not None:
+            reply = "\n\n".join(part for part in (reply, choice_block(declaration)) if part)
         return reply.strip()
 
     def rubric_followup(self, reply, session, actions, can_mutate, *, stop_reason=None, context_budget=None):
@@ -5996,8 +6013,9 @@ class _ToolRoundRecovery:
         if _scoring_outcome_card_action(actions) or not (words or _has_successful_mutations(self.mutations)):
             return None  # the card replaces the words, or there is no reply at all
         cut_short = str(stop_reason or "").strip().lower() in {"max_tokens", "length"}
-        choice = choice_block_payload(reply) or {}
-        needs_rubric = _rubric_reply_needs_recovery(reply, session, actions)
+        declaration = self.delivery.declaration
+        choice = declaration if declaration is not None else choice_block_payload(reply) or {}
+        needs_rubric = _rubric_reply_needs_recovery(reply, session, actions, declaration)
         criteria_open, untraceable = False, []
         if self.first_reply:
             if _successful_scoring_action(actions) or _collect_session_scorecards(session):
@@ -6026,13 +6044,14 @@ class _ToolRoundRecovery:
                 propose_criteria()
             return None
         self.delivery.held = {
-            "reply": words, "cut_short": cut_short, "correction_cut_short": False,
+            "reply": words, "declaration": declaration, "cut_short": cut_short, "correction_cut_short": False,
             "rounds": self.provider_rounds, "index": len(self.provider_rounds) - 1,
             "summary_usage": self.summary_usage, "context_budget": context_budget,
             "actions": actions, "mutations": self.mutations, "propose_criteria": propose_criteria,
         }
         # The corrected reply replaces everything written so far, so nothing is delivered twice.
         self.kept_words.clear()
+        self.delivery.declaration = None
         self.rubric_recovery_tool_allowed = bool(needs_rubric and can_mutate and not self.words_only)
         self.rubric_recovery_requested = True
         provider_observer.retry_unusable_attempt()
@@ -6057,7 +6076,7 @@ class _ToolRoundRecovery:
             + "Replace the draft with a useful complete reply to the user's own latest message, grounded in what is "
             "actually available. Everything you write goes to the user, including words beside a tool call, so write "
             "it as your first reply to them: do not answer this note or refer to a draft or correction. "
-            "Include rubric_requirement='none' in the choice block (empty options if not offering choices) "
+            "Call finish_reply with rubric_requirement='none' (empty options if not offering choices) "
             "if you do not present or offer rubric actions."
             + (" State needs_criteria there as true or false." if self.first_reply else "")
         )
@@ -7430,6 +7449,7 @@ _SCORING_ATTRIBUTES_SCHEMA = {
 
 def _anthropic_tool_definitions(enable_mutation_tools=False, user_id=None, plan_key="free", include_capture_tools=True):
     tools = [
+        FINISH_REPLY_TOOL,
         {
             "name": "get_readiness_snapshot",
             "description": "Read the saved decision-level Insights evidence, known facts and gaps. Use the user’s messages to check whether an apparent gap has already been answered. This tool makes no changes.",
@@ -12949,7 +12969,12 @@ def _generate_assistant_reply_anthropic(
             closing_text = _anthropic_response_text(response)
             tool_blocks = anthropic_provider.tool_use_blocks(response.content)
             followup = None
-            if not tool_blocks or recovery.words_only:
+            calls = [(name, args) for name, _, args in map(anthropic_provider.tool_use_call, tool_blocks)]
+            final = recovery.capture_finish(
+                calls,
+                anthropic_provider.tool_call_truncated(response),
+            )
+            if final or not tool_blocks or recovery.words_only:
                 followup = recovery.rubric_followup(
                     _anthropic_response_text(response), session, executed_actions, can_mutate,
                     stop_reason=getattr(response, "stop_reason", None), context_budget=context_budget_manifest,
@@ -12982,6 +13007,10 @@ def _generate_assistant_reply_anthropic(
             for block in tool_blocks_to_run:
                 tool_name, tool_use_id, tool_input = anthropic_provider.tool_use_call(block)
 
+                if tool_name == FINISH_REPLY:
+                    tool_results.append(anthropic_provider.tool_result_block(
+                        tool_use_id, {"ok": False, "error": "Finish after the other tool results."}))
+                    continue
                 is_mutation = _is_mutation_tool(tool_name)
                 if is_mutation:
                     undo_snapshot = _maybe_capture_turn_undo_snapshot(
@@ -13022,10 +13051,10 @@ def _generate_assistant_reply_anthropic(
                     })
                 tool_results.append(anthropic_provider.tool_result_block(tool_use_id, _model_tool_result(result_payload)))
 
-            if tool_blocks_to_run and _round_ends_turn(executed_actions[round_start:], len(tool_blocks)):
+            if tool_blocks_to_run and recovery.ends_tool_round(executed_actions[round_start:], calls):
                 break  # the saved card ends the turn: no second provider call
             if tool_blocks_to_run:
-                recovery.keep_round(closing_text, executed_actions[round_start:], len(tool_blocks))
+                recovery.keep_round(closing_text, executed_actions[round_start:], calls)
             closing_text = ""
             messages.extend(followup or anthropic_provider.tool_round_messages(response.content, tool_results))
             budget_result = plan_context_request(
@@ -13045,9 +13074,8 @@ def _generate_assistant_reply_anthropic(
                 max_tokens=recovery.next_call(),
                 temperature=temperature,
                 system=system_prompt,
-                tools=tools,
+                tools=[FINISH_REPLY_TOOL] if recovery.words_only else tools,
                 messages=messages,
-                **({"tool_choice": {"type": "none"}} if recovery.words_only else {}),
             )
             response_input_tokens, response_output_tokens = anthropic_provider.usage_counts(response)
             last_request_input_tokens = response_input_tokens
@@ -13058,7 +13086,7 @@ def _generate_assistant_reply_anthropic(
                 input_tokens=response_input_tokens, output_tokens=response_output_tokens,
             ))
 
-        if (not _anthropic_response_text(response).strip() and not _has_successful_mutations(executed_mutations)
+        if (not recovery.delivered_words(closing_text) and not _has_successful_mutations(executed_mutations)
                 and not _round_ends_turn(executed_actions[-1:], 1)):
             raise ValueError("invalid_response")
         reply = _finalize_agent_reply(
@@ -13069,7 +13097,7 @@ def _generate_assistant_reply_anthropic(
             user_id=user_id,
             thread_id=thread_id,
         )
-        reply = _rubric_safe_reply(reply, session, executed_actions)
+        reply = _rubric_safe_reply(reply, session, executed_actions, recovery.delivery.declaration)
         usage = {
             "provider": "anthropic",
             "model": resolved_model_name,
@@ -13266,9 +13294,8 @@ def _stream_assistant_reply_events_anthropic(
                 max_tokens=recovery.next_call(),
                 temperature=temperature,
                 system=system_prompt,
-                tools=tools,
+                tools=[FINISH_REPLY_TOOL] if words_only else tools,
                 messages=messages,
-                **({"tool_choice": {"type": "none"}} if words_only else {}),
             )
             with manager as stream:
                 for text in anthropic_provider.iter_text_deltas(stream):
@@ -13287,7 +13314,12 @@ def _stream_assistant_reply_events_anthropic(
             ))
 
             tool_blocks = anthropic_provider.tool_use_blocks(getattr(final_message, "content", None))
-            if not tool_blocks or words_only:
+            calls = [(name, args) for name, _, args in map(anthropic_provider.tool_use_call, tool_blocks)]
+            final = recovery.capture_finish(
+                calls,
+                anthropic_provider.tool_call_truncated(final_message),
+            )
+            if final or not tool_blocks or words_only:
                 followup = recovery.rubric_followup(
                     _anthropic_response_text(final_message), session, executed_actions, can_mutate,
                     stop_reason=getattr(final_message, "stop_reason", None), context_budget=context_budget_manifest,
@@ -13303,7 +13335,7 @@ def _stream_assistant_reply_events_anthropic(
                     messages = list(budget_result.messages)
                     context_budget_manifest = budget_result.manifest
                     continue
-                if not _anthropic_response_text(final_message).strip() and not _has_successful_mutations(executed_mutations):
+                if not recovery.delivered_words(_anthropic_response_text(final_message)) and not _has_successful_mutations(executed_mutations):
                     raise ValueError("invalid_response")
                 reply = _finalize_agent_reply(
                     recovery.delivered_words(_anthropic_response_text(final_message)),
@@ -13357,6 +13389,10 @@ def _stream_assistant_reply_events_anthropic(
             for block in tool_blocks_to_run:
                 tool_name, tool_use_id, tool_input = anthropic_provider.tool_use_call(block)
 
+                if tool_name == FINISH_REPLY:
+                    tool_results.append(anthropic_provider.tool_result_block(
+                        tool_use_id, {"ok": False, "error": "Finish after the other tool results."}))
+                    continue
                 yield {"type": "tool_use", "tool": tool_name, "input": tool_input}
                 is_mutation = _is_mutation_tool(tool_name)
                 if is_mutation:
@@ -13399,11 +13435,11 @@ def _stream_assistant_reply_events_anthropic(
                 yield {"type": "tool_result", "tool": tool_name, "result": result_payload}
                 tool_results.append(anthropic_provider.tool_result_block(tool_use_id, _model_tool_result(result_payload)))
 
-            if tool_blocks_to_run and _round_ends_turn(executed_actions[round_start:], len(tool_blocks)):
+            if tool_blocks_to_run and recovery.ends_tool_round(executed_actions[round_start:], calls):
                 streamed_reply_parts = [_anthropic_response_text(final_message)]
                 break  # the saved card ends the turn: no second provider call
             if tool_blocks_to_run:
-                recovery.keep_round(_anthropic_response_text(final_message), executed_actions[round_start:], len(tool_blocks))
+                recovery.keep_round(_anthropic_response_text(final_message), executed_actions[round_start:], calls)
             streamed_reply_parts.clear()
             messages.extend(anthropic_provider.tool_round_messages(getattr(final_message, "content", None), tool_results))
             budget_result = plan_context_request(
@@ -13638,11 +13674,10 @@ def _generate_assistant_reply_gemini(
                 model_name=model_name,
                 system_prompt=budget_result.system_prompt,
                 messages=budget_result.messages,
-                tools=tools,
+                tools=_openai_tools_from_anthropic(definitions=[FINISH_REPLY_TOOL]) if words_only else tools,
                 max_tokens=call_max_tokens,
                 temperature=temperature,
                 stream=False,
-                **({"tool_choice": "none"} if words_only else {}),
             )
             payload = response.json()
             round_usage = _openai_usage_to_internal(
@@ -13659,7 +13694,12 @@ def _generate_assistant_reply_gemini(
             tool_calls = gemini_provider.message_tool_calls(message)
             assistant_text = gemini_provider.message_text(message)
 
-            if not tool_calls or words_only:
+            calls = list(map(gemini_provider.tool_call_request, tool_calls))
+            final = recovery.capture_finish(
+                calls,
+                gemini_provider.tool_call_truncated(choice, message),
+            )
+            if final or not tool_calls or words_only:
                 followup = recovery.rubric_followup(
                     assistant_text, session, executed_actions, can_mutate,
                     stop_reason=gemini_provider.finish_reason(choice), context_budget=context_budget_manifest,
@@ -13667,7 +13707,7 @@ def _generate_assistant_reply_gemini(
                 if followup:
                     openai_messages.extend(followup)
                     continue
-                if not assistant_text and not _has_successful_mutations(executed_mutations):
+                if not recovery.delivered_words(assistant_text) and not _has_successful_mutations(executed_mutations):
                     raise ValueError("invalid_response")
                 reply = _finalize_agent_reply(
                     recovery.delivered_words(assistant_text),
@@ -13677,7 +13717,7 @@ def _generate_assistant_reply_gemini(
                     user_id=user_id,
                     thread_id=thread_id,
                 )
-                reply = _rubric_safe_reply(reply, session, executed_actions)
+                reply = _rubric_safe_reply(reply, session, executed_actions, recovery.delivery.declaration)
                 total_usage["provider"] = "gemini"
                 total_usage["model"] = model_name
                 total_usage["context_budget"] = with_provider_reported_tokens(
@@ -13706,6 +13746,10 @@ def _generate_assistant_reply_gemini(
             recovery.complete_tool_round()
             for tool_call in tool_calls_to_run:
                 tool_name, tool_input = gemini_provider.tool_call_request(tool_call)
+                if tool_name == FINISH_REPLY:
+                    openai_messages.append(gemini_provider.tool_result_message(
+                        tool_call, {"ok": False, "error": "Finish after the other tool results."}))
+                    continue
                 undo_snapshot = _maybe_capture_turn_undo_snapshot(
                     undo_snapshot,
                     tool_name=tool_name,
@@ -13743,7 +13787,7 @@ def _generate_assistant_reply_gemini(
                         "code": result_payload.get("code"),
                     })
                 openai_messages.append(gemini_provider.tool_result_message(tool_call, _model_tool_result(result_payload)))
-            if _round_ends_turn(executed_actions[round_start:], len(tool_calls)):
+            if recovery.ends_tool_round(executed_actions[round_start:], calls):
                 # The saved card ends the turn: no second provider call.
                 reply = _finalize_agent_reply(
                     recovery.delivered_words(assistant_text), fallback_reply, tool_confirmations,
@@ -13756,7 +13800,7 @@ def _generate_assistant_reply_gemini(
                     total_input_tokens_across_calls=total_usage.get("input_tokens"),
                 )
                 return reply, total_usage, executed_actions, executed_mutations, undo_snapshot
-            recovery.keep_round(assistant_text, executed_actions[round_start:], len(tool_calls))
+            recovery.keep_round(assistant_text, executed_actions[round_start:], calls)
             assistant_text = ""
     except (ContextBudgetConfigurationError, ContextBudgetOverflow) as exc:
         _attach_context_budget_interruption_usage(
@@ -13934,11 +13978,10 @@ def _stream_assistant_reply_events_gemini(
                 model_name=model_name,
                 system_prompt=budget_result.system_prompt,
                 messages=budget_result.messages,
-                tools=tools,
+                tools=_openai_tools_from_anthropic(definitions=[FINISH_REPLY_TOOL]) if words_only else tools,
                 max_tokens=call_max_tokens,
                 temperature=temperature,
                 stream=True,
-                **({"tool_choice": "none"} if words_only else {}),
             )
             for payload in gemini_provider.iter_stream_payloads(response):
                 stopped = gemini_provider.chunk_finish_reason(payload) or stopped
@@ -13966,7 +14009,12 @@ def _stream_assistant_reply_events_gemini(
                 output_tokens=round_usage.get("output_tokens"),
             ))
             tool_calls = [tool_calls_by_index[idx] for idx in sorted(tool_calls_by_index.keys())]
-            if not tool_calls or words_only:
+            calls = list(map(gemini_provider.tool_call_request, tool_calls))
+            final = recovery.capture_finish(
+                calls,
+                stopped in {"length", "max_tokens"},
+            )
+            if final or not tool_calls or words_only:
                 followup = recovery.rubric_followup(
                     "".join(streamed_parts), session, executed_actions, can_mutate,
                     stop_reason=stopped, context_budget=context_budget_manifest,
@@ -13974,7 +14022,7 @@ def _stream_assistant_reply_events_gemini(
                 if followup:
                     openai_messages.extend(followup)
                     continue
-                if not "".join(streamed_parts).strip() and not _has_successful_mutations(executed_mutations):
+                if not recovery.delivered_words("".join(streamed_parts)) and not _has_successful_mutations(executed_mutations):
                     raise ValueError("invalid_response")
                 reply = _finalize_agent_reply(
                     recovery.delivered_words("".join(streamed_parts)),
@@ -14019,6 +14067,10 @@ def _stream_assistant_reply_events_gemini(
             recovery.complete_tool_round()
             for tool_call in tool_calls:
                 tool_name, tool_input = gemini_provider.tool_call_request(tool_call)
+                if tool_name == FINISH_REPLY:
+                    openai_messages.append(gemini_provider.tool_result_message(
+                        tool_call, {"ok": False, "error": "Finish after the other tool results."}))
+                    continue
                 yield {"type": "tool_use", "tool": tool_name, "input": tool_input}
                 undo_snapshot = _maybe_capture_turn_undo_snapshot(
                     undo_snapshot,
@@ -14058,7 +14110,7 @@ def _stream_assistant_reply_events_gemini(
                     })
                 yield {"type": "tool_result", "tool": tool_name, "result": result_payload}
                 openai_messages.append(gemini_provider.tool_result_message(tool_call, _model_tool_result(result_payload)))
-            if _round_ends_turn(executed_actions[round_start:], len(tool_calls)):
+            if recovery.ends_tool_round(executed_actions[round_start:], calls):
                 # The saved card ends the turn: no second provider call.
                 state.update({
                     "reply": _finalize_agent_reply(
@@ -14079,7 +14131,7 @@ def _stream_assistant_reply_events_gemini(
                 if state["reply"]:
                     yield {"type": "delta", "text": state["reply"]}
                 return
-            recovery.keep_round("".join(streamed_parts), executed_actions[round_start:], len(tool_calls))
+            recovery.keep_round("".join(streamed_parts), executed_actions[round_start:], calls)
             streamed_parts.clear()
     except (ContextBudgetConfigurationError, ContextBudgetOverflow) as exc:
         _attach_context_budget_interruption_usage(
@@ -14718,7 +14770,7 @@ def _sanitize_assistant_numeric_claims(
     )
 
 
-def _deliverable_reply(reply, *, session, actions, **context):
+def _deliverable_reply(reply, *, session, actions, declaration=None, **context):
     """The reply after the rubric and figure guards, for every provider and for JSON and streamed turns alike.
 
     When the figure guard would leave the user nothing to read, the AI's sentences stay with the figures labeled.
@@ -14726,7 +14778,7 @@ def _deliverable_reply(reply, *, session, actions, **context):
     """
     from ..decision_capture import parse_choice_block
 
-    reply = _rubric_safe_reply(reply, session, actions)
+    reply = _rubric_safe_reply(reply, session, actions, declaration)
     for keep_sentences in (False, True):
         checked = _sanitize_assistant_numeric_claims(
             reply, session=session, actions=actions, keep_sentences=keep_sentences, **context)

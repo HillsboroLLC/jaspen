@@ -101,7 +101,7 @@ def test_a_second_cut_off_leaves_only_a_reply_in_words(client, app, db, team, mo
 
     assert ran == []
     assert len(model.calls) == 3
-    assert model.calls[2].get("tool_choice") == {"type": "none"}
+    assert [tool["name"] for tool in model.calls[2]["tools"]] == ["finish_reply"]
     assert "tool_choice" not in model.calls[1]
     assert payload["reply"].endswith("Done.")
 
@@ -164,7 +164,7 @@ def test_the_streaming_loop_never_runs_a_cut_off_request(app, db, team, monkeypa
 
     assert ran == []
     assert [k["max_tokens"] for k in sent] == [1500, 4096, 1500]
-    assert sent[2].get("tool_choice") == {"type": "none"}
+    assert [tool["name"] for tool in sent[2]["tools"]] == ["finish_reply"]
     assert state["reply"] == "Nothing was saved yet." + NO_CRITERIA
 
 
@@ -223,7 +223,7 @@ def test_both_gemini_loops_never_run_a_cut_off_request(app, db, team, monkeypatc
 
     assert ran == []
     assert [k["max_tokens"] for k in sent] == [1500, 4096, 1500]
-    assert sent[2].get("tool_choice") == "none" and "tool_choice" not in sent[1]
+    assert [tool["function"]["name"] for tool in sent[2]["tools"]] == ["finish_reply"]
     assert reply == "Nothing was saved yet." + NO_CRITERIA
 
 
@@ -248,7 +248,7 @@ def test_three_tool_rounds_have_one_words_only_closing_reply(app, db, team, monk
             return (_FakeManager(response) if stream else response), model_name
 
         monkeypatch.setattr(ai_agent, "_anthropic_message_create", create)
-        words_only = {"type": "none"}
+        closing_tools = lambda call: [tool["name"] for tool in call["tools"]]
     else:
         monkeypatch.setattr(ai_agent, "_gemini_api_key", lambda: "test-key-not-real")
         script = [_gemini("tool_calls", json.dumps(COMPLETE)) for _ in range(3)]
@@ -259,7 +259,7 @@ def test_three_tool_rounds_have_one_words_only_closing_reply(app, db, team, monk
             return _GeminiResponse(script.pop(0))
 
         monkeypatch.setattr(ai_agent, "_gemini_openai_request", request)
-        words_only = "none"
+        closing_tools = lambda call: [tool["function"]["name"] for tool in call["tools"]]
 
     selection = {"model_type": "pluto", "llm_model": f"{provider}-test"}
     args = ("We need two technicians.", [], {}, selection)
@@ -277,7 +277,7 @@ def test_three_tool_rounds_have_one_words_only_closing_reply(app, db, team, monk
     assert ran == [("set_option_attributes", COMPLETE)] * 3
     assert len(sent) == 4
     assert all("tool_choice" not in call for call in sent[:3])
-    assert sent[3]["tool_choice"] == words_only
+    assert closing_tools(sent[3]) == ["finish_reply"]
     assert all(call["max_tokens"] == 1500 for call in sent)
     assert reply == closing_text
 
@@ -427,7 +427,7 @@ def test_first_turn_rubric_delivery(client, app, db, team, monkeypatch, stream, 
     if scenario == "normal":
         assert local_calls.count("set_scoring_rubric") == 1
     if scenario == "omitted":
-        assert calls[2]["tool_choice"] == {"type": "none"}
+        assert [tool["name"] for tool in calls[2]["tools"]] == ["finish_reply"]
 
 
 @pytest.mark.parametrize("stream", [False, True], ids=["json", "stream"])
@@ -457,7 +457,7 @@ def test_gemini_repairs_an_unbacked_rubric_choice(app, db, team, monkeypatch, ra
         else:
             reply, _usage, actions, _mutations, _undo = ai_agent._generate_assistant_reply_gemini(*args, **kwargs)
     assert not script
-    assert sent[-1]["tool_choice"] == "none"
+    assert [tool["function"]["name"] for tool in sent[-1]["tools"]] == ["finish_reply"]
     assert ran == [("set_scoring_rubric", RUBRIC_CRITERIA)]
     assert reply == GROUNDED_REPLY
     assert actions[0]["result"]["artifact"]["type"] == "rubric"
