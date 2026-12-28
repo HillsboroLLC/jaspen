@@ -98,3 +98,45 @@ test('a recovered rubric appears before the asking reply, once on stream complet
 
   expect(messages).toEqual([{ artifact: rubric, beforeReply: true }, reply]);
 });
+
+test('chat approval replaces the original rubric card without appending another table', () => {
+  const start = chat.indexOf('const appendArtifactMessagesFromPayload =');
+  const end = chat.indexOf('\n  const setStreamingAssistantError', start);
+  const helperStart = chat.indexOf('function replaceRubricCard(');
+  const helperEnd = chat.indexOf('function toUiMessages(', helperStart);
+  const proposed = { type: 'rubric', data: { version: 'v1', status: 'proposed' } };
+  const approved = { type: 'rubric', data: { version: 'v1', status: 'approved' } };
+  const original = { id: 'original', artifact: proposed };
+  const reply = { id: 'reply', text: 'Ready.' };
+  let messages = [original, reply];
+  const append = new Function(
+    'useCallback', 'appliedArtifactPayloadsRef', 'toUiMessages', 'setMessages',
+    `${chat.slice(helperStart, helperEnd)}\n${chat.slice(start, end)}\nreturn appendArtifactMessagesFromPayload;`,
+  )(
+    (callback) => callback, { current: new WeakSet() },
+    (entries) => entries.map((entry) => ({ artifact: entry.artifact, replaceExisting: entry.replace_existing })),
+    (update) => { messages = update(messages); },
+  );
+  append({ artifact_messages: [{ artifact: approved, replace_existing: true }] }, reply.id);
+  expect(messages).toEqual([{ ...original, artifact: approved }, reply]);
+});
+
+test('a rubric the user asks to see again is shown even when the same card is already in the chat', () => {
+  const start = chat.indexOf('const appendArtifactMessagesFromPayload =');
+  const end = chat.indexOf('\n  const setStreamingAssistantError', start);
+  const approved = { type: 'rubric', data: { version: 'v1', status: 'approved' } };
+  const original = { id: 'original', artifact: approved };
+  let messages = [original];
+  const append = new Function(
+    'useCallback', 'appliedArtifactPayloadsRef', 'toUiMessages', 'setMessages',
+    `${chat.slice(start, end)}\nreturn appendArtifactMessagesFromPayload;`,
+  )(
+    (callback) => callback, { current: new WeakSet() },
+    (entries) => entries.map((entry) => ({ artifact: entry.artifact })),
+    (update) => { messages = update(messages); },
+  );
+  const payload = { artifact_messages: [{ artifact: approved }] };
+  append(payload, 'reply');
+  append(payload, 'reply');
+  expect(messages).toEqual([original, { artifact: approved }]);
+});

@@ -136,6 +136,7 @@ export default function IntakeReceipt({ threadId, analysisStarted = false }) {
   if (state.baseline.sealed) return null;
 
   const criteria = toList(criteriaText);
+  // An empty unconfirmed field has no established count at intake.
   const counted = [
     [draft.alternatives.length, 'option', 'options'],
     [criteria.length, 'decision criterion', 'decision criteria'],
@@ -143,7 +144,7 @@ export default function IntakeReceipt({ threadId, analysisStarted = false }) {
     [draft.sources.length, 'supporting source', 'supporting sources'],
     [draft.risks.length, 'identified risk', 'identified risks'],
     [draft.dependencies.length, 'execution dependency', 'execution dependencies'],
-  ];
+  ].filter(([count]) => count > 0 || draft.confirmed);
 
   return (
     <section className="ir" aria-labelledby="ir-title">
@@ -152,14 +153,16 @@ export default function IntakeReceipt({ threadId, analysisStarted = false }) {
         <h3 className="ir-title" id="ir-title">Here&rsquo;s what Jaspen received</h3>
       </header>
 
-      <ul className="ir-counts">
-        {counted.map(([count, singular, plural]) => (
-          <li key={singular} className={count ? 'ir-count' : 'ir-count ir-count-zero'}>
-            <span className="ir-count-n">{count}</span>
-            <span className="ir-count-label">{count === 1 ? singular : plural}</span>
-          </li>
-        ))}
-      </ul>
+      {counted.length > 0 && (
+        <ul className="ir-counts">
+          {counted.map(([count, singular, plural]) => (
+            <li key={singular} className={count ? 'ir-count' : 'ir-count ir-count-zero'}>
+              <span className="ir-count-n">{count}</span>
+              <span className="ir-count-label">{count === 1 ? singular : plural}</span>
+            </li>
+          ))}
+        </ul>
+      )}
 
       <p className="ir-note">
         This is the starting point Jaspen will compare against later. Anything you add now

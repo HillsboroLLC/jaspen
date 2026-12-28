@@ -2,8 +2,8 @@
 
 Language is evidence presented to the extraction/judgment layer.  It is not a
 decision identity.  Only validated facts, evidence classifications,
-assumptions, human-approved rubric structure, objective, gates, and Decision
-Kit configuration can change the identity used for scoring reuse.
+assumptions, option name, human-approved rubric structure, objective, gates,
+and Decision Kit configuration can change the identity used for scoring reuse.
 """
 
 import hashlib
@@ -12,7 +12,7 @@ import re
 import uuid
 
 
-SCORING_STATE_SCHEMA_VERSION = 2
+SCORING_STATE_SCHEMA_VERSION = 3
 SCORING_METHODOLOGY_KEY = "jaspen-evidence-weighted-score"
 SCORING_METHODOLOGY_VERSION = "2"
 
@@ -372,9 +372,15 @@ def canonical_decision_state(
         }))
     gate_defs.sort(key=lambda item: str(item.get("key") or ""))
 
+    name = str(option_name or "").strip()
+    explicit_key = str(option_key or "").strip()
+    option_identity = (
+        {"name": name} if name else
+        {"key": explicit_key} if explicit_key else None
+    )
     return {
         "schema_version": SCORING_STATE_SCHEMA_VERSION,
-        "option_identity": stable_option_identity(option_key, option_name),
+        "option_identity": option_identity,
         "facts": facts,
         "evidence": evidence,
         "assumptions": assumptions,
@@ -394,16 +400,22 @@ def canonical_decision_state(
 
 
 def decision_state_fingerprint(state):
-    # Option keys identify records inside a thread; they are not scoring facts.
-    # Two people evaluating the same canonical evidence under the same rubric,
-    # objective, gates, and Decision Kit must reuse one organizational judgment
-    # even though their local option records have different UUIDs.
-    material_state = {
-        key: value for key, value in (state or {}).items()
-        if key != "option_identity"
-    }
+    # Named options match across threads; their local record keys can differ.
+    # Earlier fingerprints omitted option identity, so they cannot establish
+    # that a stored judgment was made for this option.
+    material_state = dict(state or {})
+    identity = material_state.get("option_identity")
+    if isinstance(identity, dict) and identity.get("name"):
+        material_state["option_identity"] = {"name": " ".join(identity["name"].casefold().split())}
     encoded = json.dumps(material_state, sort_keys=True, separators=(",", ":"), ensure_ascii=True, default=str)
     return hashlib.sha256(encoded.encode()).hexdigest()
+
+
+def scorecard_scoring_name(card):
+    """Read the full name judged at scoring time, including after reload."""
+    state = card.get("decision_state")
+    identity = state.get("option_identity") if isinstance(state, dict) else None
+    return identity.get("name") if isinstance(identity, dict) else None
 
 
 def state_is_reusable(state):
@@ -414,6 +426,7 @@ def state_is_reusable(state):
             rubric_is_approved(state.get("rubric"))
             or bool((state.get("rubric") or {}).get("scoring_authorized"))
         )
+        and state.get("option_identity")
         and (state.get("facts") or state.get("evidence"))
     )
     if not base:

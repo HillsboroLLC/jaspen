@@ -192,6 +192,104 @@ def test_repeating_button_approval_in_chat_keeps_one_approved_card(client, app, 
     assert not session.get("scorecard_queue")
 
 
+def _chat(client, headers, monkeypatch, thread_id, message, steps, *, stream=False, fail=False):
+    """One chat turn whose model asks for ``steps`` (one tool per round), then answers or fails."""
+    from app.routes import ai_agent
+    from tests.journeys.test_free_session_blockers import _RubricStreamManager, _sse_events
+    tools._install_scripted_model(monkeypatch, [])
+    script = [tools._response([tools._tool_block(name, value, f"toolu_{index}")], "tool_use")
+              for index, (name, value) in enumerate(steps)]
+
+    def create(_client, *, model_name, stream=False, **kwargs):
+        if "decision recorder" in str(kwargs.get("system") or ""):
+            return tools._response([tools._text_block("")]), model_name
+        if not script and fail:
+            raise ai_agent.ConversationProviderUnavailable("all providers down")
+        response = script.pop(0) if script else tools._response([tools._text_block("Noted.")])
+        return (_RubricStreamManager(response) if stream else response), model_name
+
+    monkeypatch.setattr(ai_agent, "_anthropic_message_create", create)
+    response = client.post(f"{CONTINUE_URL}?stream=1" if stream else CONTINUE_URL, headers=headers,
+                           json={"thread_id": thread_id, "message": message})
+    return _sse_events(response)[-1] if stream else response.get_json()
+
+
+def _cards(thread_id):
+    history = _stored(thread_id).payload["chat_history"]
+    return [(index, entry["artifact"]["data"]["version"], entry["artifact"]["data"]["status"])
+            for index, entry in enumerate(history) if (entry.get("artifact") or {}).get("type") == "rubric"]
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["json", "stream"])
+def test_chat_approval_updates_original_card_before_scoring(client, app, db, team, monkeypatch, stream):
+    thread_id = _seed(team)
+    version = _version(thread_id)
+    headers = _headers(app, team["owner"])
+    payload = _chat(client, headers, monkeypatch, thread_id, "Approved", [
+        ("approve_presented_rubric", {"user_request_quote": "Approved", "version": version}),
+    ], stream=stream)
+    assert payload["actions"][0]["result"]["ok"] is True, payload
+    assert _cards(thread_id) == [(2, version, "approved")]
+    [update] = payload["artifact_messages"]
+    assert update["replace_existing"] is True
+    assert update["artifact"]["data"]["status"] == "approved"
+    stored = _stored(thread_id).payload
+    assert stored["scoring_rubric"]["approval_status"] == "approved"
+    # The reply is the last message. Undo cannot revert an approval, so it is not offered.
+    assert payload["assistant_message_index"] == len(stored["chat_history"]) - 1
+    assert payload["undo_available"] is False
+
+    # The next turn queues the scoring and does not bring the table back.
+    scored = _chat(client, headers, monkeypatch, thread_id, "Score Alpha", [
+        ("queue_scorecards", {"ideas": [{"name": "Alpha"}], "user_request_quote": "Score Alpha"}),
+    ], stream=stream)
+    assert scored["actions"][0]["result"]["ok"] is True, scored
+    assert _cards(thread_id) == [(2, version, "approved")]
+
+
+def test_chat_approval_card_survives_an_outage_after_the_approval(client, app, db, team, monkeypatch):
+    thread_id = _seed(team)
+    version = _version(thread_id)
+    payload = _chat(client, _headers(app, team["owner"]), monkeypatch, thread_id, "Approved", [
+        ("approve_presented_rubric", {"user_request_quote": "Approved", "version": version}),
+    ], fail=True)
+    assert payload["reply"] != "Noted." and payload["actions"][0]["result"]["ok"] is True, payload
+    assert _stored(thread_id).payload["scoring_rubric"]["approval_status"] == "approved"
+    assert _cards(thread_id) == [(2, version, "approved")]
+
+
+def test_an_approved_table_is_shown_again_only_when_asked_for(client, app, db, team, monkeypatch):
+    thread_id = _seed(team)
+    version = _version(thread_id)
+    payload = _chat(client, _headers(app, team["owner"]), monkeypatch, thread_id, "Approved, show it again", [
+        ("approve_presented_rubric", {"user_request_quote": "Approved", "version": version}),
+        ("show_scoring_rubric", {}),
+    ])
+    [shown] = [entry for entry in payload["artifact_messages"] if entry["artifact"]["type"] == "rubric"]
+    assert not shown.get("replace_existing")
+    cards = _cards(thread_id)
+    assert len(cards) == 2 and {card[1:] for card in cards} == {(version, "approved")}
+
+
+def test_the_users_own_approved_criteria_are_not_repeated_when_scoring_starts(client, app, db, team, monkeypatch):
+    thread_id = _seed(team)
+    headers = _headers(app, team["owner"])
+    # Changed criteria are a new version, so their table appears.
+    changed = _chat(client, headers, monkeypatch, thread_id, "Use Cost 70 and Speed 30", [
+        ("set_scoring_rubric", {"criteria": [{"label": "Cost", "weight": 70}, {"label": "Speed", "weight": 30}],
+                                "criteria_source": "user", "user_request_quote": "Use Cost 70 and Speed 30"}),
+    ])
+    assert changed["actions"][0]["result"]["rubric"]["approval_status"] == "approved"
+    before = _cards(thread_id)
+    assert [card[2] for card in before] == ["proposed", "approved"] and before[0][1] != before[1][1]
+
+    scored = _chat(client, headers, monkeypatch, thread_id, "Score Alpha", [
+        ("queue_scorecards", {"ideas": [{"name": "Alpha"}], "user_request_quote": "Score Alpha"}),
+    ])
+    assert scored["actions"][0]["result"]["ok"] is True, scored
+    assert _cards(thread_id) == before
+
+
 def test_the_ai_sees_a_direct_approval_in_its_state(client, app, db, team, no_ai):
     from app.routes import ai_agent
     thread_id = _seed(team)

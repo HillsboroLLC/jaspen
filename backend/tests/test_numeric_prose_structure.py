@@ -1,6 +1,8 @@
 """W8: the numeric safeguard removes untraceable numbers without breaking the prose."""
 import sys
 
+import pytest
+
 
 def _sanitize(reply, user_message):
     agent = sys.modules['app.routes.ai_agent']
@@ -64,3 +66,56 @@ def test_lone_calculation_heading_becomes_an_incomplete_reply(app):
 def test_empty_calculation_section_is_removed_after_numeric_filtering(app):
     reply = "The available options carry different risks.\n\n**The math so far (annual):**\n\n- Annual cost: $123,500."
     assert _sanitize(reply, USER) == "The available options carry different risks."
+
+
+FACTS = "We have three weeks and two technicians. Fuel is one of our costs."
+
+
+@pytest.mark.parametrize("user,reply", [
+    (FACTS, "You have 3 weeks."),
+    (FACTS, "Hiring 2 technicians matters most."),
+    (FACTS, "That is pursuit cost vs. a 3-week clock."),
+    ("We have 3 weeks.", "That is pursuit cost vs. a 3-week clock."),
+    (FACTS, "Use what you have, e.g. your 2 technicians, i.e. your own staff."),
+    ("We are twenty-five people.", "All 25 people need training."),
+    ("It costs a hundred dollars a month.", "At $100 a month, cost is small."),
+    ("We can spend twenty-five thousand dollars.", "You can spend up to $25,000."),
+    ("We can spend two hundred and fifty thousand on this.", "You can spend $250,000."),
+    ("Revenue is one million two hundred thousand dollars.", "Revenue of $1.2M gives you room."),
+    ("Our budget is $80k.", "A budget of $80,000 is workable."),
+    ("Our margin is ten percent.", "A 10% margin is thin."),
+])
+def test_the_users_own_figures_survive_in_words_or_digits(app, user, reply):
+    assert _sanitize(reply, user) == reply
+
+
+@pytest.mark.parametrize("user,claim", [
+    (FACTS, "Fuel costs rise in 1 year."),
+    (FACTS, "Most firms with technicians earn 18%."),
+    (FACTS, "Technicians cost 3% more."),
+    (FACTS, "Technicians cost $2 more."),
+    (FACTS, "Technicians need 3 days."),
+    ("We have twenty technicians and five trucks.", "The 25 technicians are ready."),
+    ("We can spend twenty-five thousand dollars.", "You can spend $20,000."),
+    ("We have three technicians.", "Three hundred firms pay technicians $300."),
+])
+def test_number_words_do_not_back_an_unrelated_figure(app, user, claim):
+    assert _sanitize("Reliability matters. " + claim, user) == "Reliability matters."
+
+
+@pytest.mark.parametrize("reply,delivered", [
+    ("Can you hire both technicians within 30 days?", "Can you hire both technicians within [unconfirmed figure] days?"),
+    ("Is $50,000 enough, or do you need more?", "Is [unconfirmed figure] enough, or do you need more?"),
+    ("Could the next 30 days, at $36K, still work?",
+     "Could the next [unconfirmed figure] days, at [unconfirmed figure], still work?"),
+    ("Do your 2 technicians need a 6-week course?", "Do your 2 technicians need a [unconfirmed figure]-week course?"),
+    ("You have 3 weeks, and most firms take 18%.", "You have 3 weeks, and most firms take [unconfirmed figure]."),
+    ("- Your 2 technicians cost $90,000 each.\n- Rent: $12,000.\n- Would 40% down help?",
+     "- Your 2 technicians cost [unconfirmed figure] each.\n- Would [unconfirmed figure] down help?"),
+])
+def test_a_question_or_the_users_fact_stays_readable_without_the_figure(app, reply, delivered):
+    assert _sanitize("Reliability matters.\n" + reply, FACTS) == "Reliability matters.\n" + delivered
+
+
+def test_an_invented_figure_is_still_refused(app):
+    assert _sanitize("Reliability matters. Most firms earn 18%.", FACTS) == "Reliability matters."

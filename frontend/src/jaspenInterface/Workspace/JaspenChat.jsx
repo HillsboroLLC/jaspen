@@ -1207,6 +1207,17 @@ function normalizeUserContextText(rawText) {
   return `${userText}${marker}`.trim();
 }
 
+// The messages with the newest card of this rubric version replaced, or null when none shows it.
+function replaceRubricCard(messages, artifact) {
+  const index = messages.map((entry) => (
+    entry?.artifact?.type === 'rubric' ? entry.artifact.data?.version : null
+  )).lastIndexOf(artifact.data?.version);
+  if (index < 0) return null;
+  const next = messages.slice();
+  next[index] = { ...messages[index], artifact };
+  return next;
+}
+
 function toUiMessages(history = []) {
   return (Array.isArray(history) ? history : [])
     .map((rawMsg, historyIndex) => {
@@ -1224,6 +1235,7 @@ function toUiMessages(history = []) {
         text,
         artifact: artifact && typeof artifact.type === 'string' ? artifact : null,
         beforeReply: Boolean(msg?.before_reply),
+        replaceExisting: Boolean(msg?.replace_existing),
         historyIndex,
         timestamp: msg?.timestamp || msg?.created_at || null,
         feedbackValue: String(msg?.feedback?.value || '').trim().toLowerCase() || null,
@@ -3832,15 +3844,7 @@ const approveRubric = async (version) => {
   if (!activeThreadId || !version) return false;
   const showCard = (artifact) => {
     if (!artifact || artifact.type !== 'rubric') return;
-    setMessages((prev) => {
-      const index = prev.map((entry) => (
-        entry?.artifact?.type === 'rubric' ? entry.artifact.data?.version : null
-      )).lastIndexOf(artifact.data?.version);
-      if (index < 0) return prev;
-      const next = prev.slice();
-      next[index] = { ...prev[index], artifact };
-      return next;
-    });
+    setMessages((prev) => replaceRubricCard(prev, artifact) || prev);
   };
   try {
     const result = await Jaspen.approveRubric(activeThreadId, version);
@@ -7719,8 +7723,13 @@ useEffect(() => {
     const incoming = toUiMessages(artifactMessages);
     if (!incoming.length) return;
     setMessages((prev) => {
-      const next = Array.isArray(prev) ? [...prev] : [];
+      let next = Array.isArray(prev) ? [...prev] : [];
       incoming.forEach((entry) => {
+        const replaced = entry.replaceExisting ? replaceRubricCard(next, entry.artifact) : null;
+        if (replaced) {
+          next = replaced;
+          return;
+        }
         const artifactType = String(entry?.artifact?.type || '').trim();
         const artifactId = String(entry?.artifact?.data?.id || entry?.artifact?.data?.analysis_id || '').trim();
         const duplicate = next.some((existing) => {
@@ -7728,8 +7737,9 @@ useEffect(() => {
           const existingId = String(existing?.artifact?.data?.id || existing?.artifact?.data?.analysis_id || '').trim();
           if (!artifactType || artifactType !== existingType) return false;
           if (artifactId && existingId) return artifactId === existingId;
-          // Artifacts without an id (a trade-off) match on their content.
-          return !artifactId && !existingId
+          // Artifacts without an id (a trade-off) match on their content. A rubric
+          // that is not a replacement was asked for, so it is shown again.
+          return artifactType !== 'rubric' && !artifactId && !existingId
             && JSON.stringify(existing?.artifact?.data ?? null) === JSON.stringify(entry?.artifact?.data ?? null);
         });
         if (duplicate) return;

@@ -4300,8 +4300,9 @@ def analyze_project():
                     'reuse_provenance': reuse_metadata,
                 }
             }
+            scoring_name = requested_name or project_name
             analysis_state = canonical_decision_state(
-                option_key=analysis['option_key'], option_name=project_name,
+                option_key=analysis['option_key'], option_name=scoring_name,
                 attributes=legacy_attributes, rubric=legacy_rubric,
                 objective=strategy_objective, gates=(legacy_rubric or {}).get('criteria') or [],
                 decision_kit=legacy_decision_kit, decision_kit_version=legacy_decision_kit_version,
@@ -4309,7 +4310,7 @@ def analyze_project():
             )
             analysis['decision_state'] = analysis_state
             analysis['decision_fingerprint'] = scoring_fingerprint(
-                option_key=analysis['option_key'], option_name=project_name,
+                option_key=analysis['option_key'], option_name=scoring_name,
                 attributes=legacy_attributes, rubric=legacy_rubric,
                 objective=strategy_objective, decision_kit=legacy_decision_kit,
                 decision_kit_version=legacy_decision_kit_version,
@@ -4497,8 +4498,9 @@ def analyze_project():
         session['active_evaluation_scorecard_id'] = analysis_id
         from ..decision_state import mark_option_scored, store_option_attributes
         if analysis.get('option_key'):
-            store_option_attributes(session, analysis['option_key'], legacy_attributes, project_name)
-            mark_option_scored(session, analysis['option_key'], project_name)
+            scoring_name = requested_name or project_name
+            store_option_attributes(session, analysis['option_key'], legacy_attributes, scoring_name)
+            mark_option_scored(session, analysis['option_key'], scoring_name)
 
         history = session.get('analysis_history')
         if not isinstance(history, list):
@@ -7731,7 +7733,8 @@ def score_next_queued(thread_id):
             if target is None:
                 return jsonify({'error': 'That scorecard is no longer available.'}), 404
             target_id = str(target.get('id') or target.get('analysis_id') or '').strip()
-            name = str(target.get('project_name') or target.get('name') or target.get('label') or '').strip()
+            from ..decision_state import scorecard_scoring_name
+            name = scorecard_scoring_name(target) or str(target.get('project_name') or target.get('name') or target.get('label') or '').strip()
             result = _execute_mutation_tool(
                 'generate_scorecard',
                 {
@@ -12676,9 +12679,10 @@ def recompute_decision_recommendation(thread_id, scorecard_id):
     session = session if isinstance(session, dict) else {}
     card = dict(row.data or {})
     from ..decision_fingerprint import scoring_fingerprint
+    from ..decision_state import scorecard_scoring_name
     current_fp = scoring_fingerprint(
-        option_key=card.get('option_key'), attributes=card.get('attributes'),
-        rubric=session.get('scoring_rubric'), objective=session.get('strategy_objective'),
+        option_key=card.get('option_key'), option_name=scorecard_scoring_name(card),
+        attributes=card.get('attributes'), rubric=session.get('scoring_rubric'), objective=session.get('strategy_objective'),
         decision_kit=session.get('decision_kit'), decision_kit_version=session.get('decision_kit_version'),
         evidence_corpus=_thread_user_corpus(user_id, thread_id), facts_text=card.get('project_description'),
         model_tier=((card.get('meta') or {}).get('model_type') if isinstance(card.get('meta'), dict) else None),

@@ -27,6 +27,7 @@ from tests.journeys.test_turn_project_tools import (  # noqa: F401  (fixtures)
 
 CONTINUE_URL = "/api/v1/ai-agent/conversation/continue"
 PARTIAL = {"option": "Bid on the contract"}  # what a cut-off request carried in the staging run
+NO_CRITERIA = '\n[[choice]]\n{"options":[],"rubric_requirement":"none","needs_criteria":false}\n[[/choice]]'
 COMPLETE = {"option": "Bid on the contract",
             "fields": [{"key": "staff_needed", "value": 2, "source": "user", "evidence": "two technicians"}]}
 
@@ -148,7 +149,7 @@ def test_the_streaming_loop_never_runs_a_cut_off_request(app, db, team, monkeypa
     sent = []
     script = [tools._response([tools._tool_block("set_option_attributes", PARTIAL, "toolu_1")], "max_tokens"),
               tools._response([tools._tool_block("set_option_attributes", PARTIAL, "toolu_2")], "max_tokens"),
-              tools._response([tools._text_block("Nothing was saved yet.")])]
+              tools._response([tools._text_block("Nothing was saved yet." + NO_CRITERIA)])]
 
     def create(client, *, model_name, stream=False, **kwargs):
         sent.append(kwargs)
@@ -164,7 +165,7 @@ def test_the_streaming_loop_never_runs_a_cut_off_request(app, db, team, monkeypa
     assert ran == []
     assert [k["max_tokens"] for k in sent] == [1500, 4096, 1500]
     assert sent[2].get("tool_choice") == {"type": "none"}
-    assert state["reply"] == "Nothing was saved yet."
+    assert state["reply"] == "Nothing was saved yet." + NO_CRITERIA
 
 
 class _GeminiResponse:
@@ -202,7 +203,7 @@ def test_both_gemini_loops_never_run_a_cut_off_request(app, db, team, monkeypatc
     monkeypatch.setattr(ai_agent, "_gemini_api_key", lambda: "test-key-not-real")
     sent = []
     script = [_gemini("length", '{"option": "Bid on the con'), _gemini("length", '{"option": "Bid'),
-              _gemini("stop", text="Nothing was saved yet.")]
+              _gemini("stop", text="Nothing was saved yet." + NO_CRITERIA)]
 
     def request(**kwargs):
         sent.append(kwargs)
@@ -223,7 +224,7 @@ def test_both_gemini_loops_never_run_a_cut_off_request(app, db, team, monkeypatc
     assert ran == []
     assert [k["max_tokens"] for k in sent] == [1500, 4096, 1500]
     assert sent[2].get("tool_choice") == "none" and "tool_choice" not in sent[1]
-    assert reply == "Nothing was saved yet."
+    assert reply == "Nothing was saved yet." + NO_CRITERIA
 
 
 @pytest.mark.parametrize("provider", ["anthropic", "gemini"])
@@ -234,7 +235,7 @@ def test_three_tool_rounds_have_one_words_only_closing_reply(app, db, team, monk
     tools._install_scripted_model(monkeypatch, [])
     from app.routes import ai_agent
     sent = []
-    closing_text = "The three requests are complete."
+    closing_text = "The three requests are complete." + NO_CRITERIA
     if provider == "anthropic":
         script = [
             tools._response([tools._tool_block("set_option_attributes", COMPLETE, f"toolu_{i}")], "tool_use")
@@ -312,10 +313,10 @@ RUBRIC_CRITERIA = {
 SAFE_ALTERNATIVE = (
     "We can compare the options at the information we have.\n"
     '[[choice]]\n{"question":"What should we do next?","options":[{"label":"Compare the options"}],'
-    '"rubric_requirement":"none"}\n[[/choice]]'
+    '"rubric_requirement":"none","needs_criteria":false}\n[[/choice]]'
 )
 GROUNDED_REPLY = UNSAVED_RUBRIC_REPLY.replace('"allow_multi":false', '"allow_multi":false,"rubric_requirement":"new"')
-UNRELATED_CHOICE = SAFE_ALTERNATIVE.replace(',"rubric_requirement":"none"', '')
+UNRELATED_CHOICE = SAFE_ALTERNATIVE.replace(',"rubric_requirement":"none","needs_criteria":false', '')
 SAFE_PROSE = "Cash flow and reliability are the main trade-offs. We can compare the options."
 
 
@@ -345,11 +346,11 @@ def test_first_turn_rubric_delivery(client, app, db, team, monkeypatch, stream, 
         "failed_recovery": [text(UNSAVED_RUBRIC_REPLY), rubric({"criteria": []}), text(SAFE_ALTERNATIVE)],
         "unverified_recovery": [text(UNSAVED_RUBRIC_REPLY), text(UNSAVED_RUBRIC_REPLY)],
         "unrelated_choice": [text(UNRELATED_CHOICE), text(UNRELATED_CHOICE)],
-        "failed_prose": [rubric({"criteria": []}), text(SAFE_PROSE)],
+        "failed_prose": [rubric({"criteria": []}), text(SAFE_PROSE), text(SAFE_PROSE)],
         "recovered_prose": [text(UNSAVED_RUBRIC_REPLY), text(SAFE_PROSE)],
         "rubric_unavailable": [tools._response([
             tools._tool_block("show_scoring_rubric", {}, "missing-rubric"),
-        ], "tool_use"), text(SAFE_PROSE)],
+        ], "tool_use"), text(SAFE_PROSE), text(SAFE_PROSE)],
     }
     script = scripts[scenario]
     expected = len(script)
@@ -389,6 +390,10 @@ def test_first_turn_rubric_delivery(client, app, db, team, monkeypatch, stream, 
         assert cards[0] == ai_agent._rubric_card(session["scoring_rubric"])
         assert session["scoring_rubric"]["presented_at"]
         assert "Use this rubric" in reply
+    elif scenario == "failed_prose":
+        # The AI tried to save criteria, so this decision needs them: Jaspen proposes its starter criteria.
+        assert [card["data"]["status"] for card in cards] == ["proposed"]
+        assert reply == SAFE_PROSE
     else:
         assert cards == []
         assert not session.get("scoring_rubric")
@@ -399,7 +404,7 @@ def test_first_turn_rubric_delivery(client, app, db, team, monkeypatch, stream, 
             assert reply == UNSAVED_RUBRIC_REPLY.split("[[choice]]")[0].strip()
         elif scenario == "unrelated_choice":
             assert reply == UNRELATED_CHOICE.split("[[choice]]")[0].strip()
-        elif scenario in {"failed_prose", "recovered_prose", "rubric_unavailable"}:
+        elif scenario in {"recovered_prose", "rubric_unavailable"}:
             assert reply == SAFE_PROSE
         else:
             assert "Compare the options" in reply
@@ -530,8 +535,9 @@ def test_same_turn_rubric_availability_and_cards(client, app, db, team, monkeypa
     assert len(response_cards) == len(stored_cards)
     assert {c["data"]["version"]: c for c in response_cards} == {c["data"]["version"]: c for c in stored_cards}
     if scenario == "missing-existing":
-        assert response_cards == []
-        assert not session.get("scoring_rubric")
+        # The AI referred to criteria nobody saved, twice: the starter criteria are proposed.
+        assert [card["data"]["status"] for card in response_cards] == ["proposed"]
+        assert session["scoring_rubric"]["source"] == "jaspen_proposed"
         assert "Delivery check:" in str(calls[1]["messages"])
     else:
         assert session["scoring_rubric"]["presented_at"]

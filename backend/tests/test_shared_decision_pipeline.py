@@ -1648,7 +1648,9 @@ def test_year_one_revenue_aliases_share_one_canonical_field():
 
 
 def test_scoring_fingerprint_ignores_thread_local_option_identity():
+    import hashlib
     from app.decision_fingerprint import scoring_fingerprint
+    from app.decision_state import canonical_decision_state, state_is_reusable
 
     common = {
         "attributes": {"revenue": {"value": 1_000_000, "source": "user"}},
@@ -1659,7 +1661,16 @@ def test_scoring_fingerprint_ignores_thread_local_option_identity():
         "decision_kit_version": None,
     }
     assert scoring_fingerprint(option_key="opt-one", option_name="Boulder", **common) == scoring_fingerprint(
-        option_key="opt-another-thread", option_name="Boulder expansion", **common,
+        option_key="opt-another-thread", option_name="  BOULDER  ", **common,
+    )
+    assert scoring_fingerprint(option_key="opt-one", option_name="Boulder", **common) != scoring_fingerprint(
+        option_key="opt-one", option_name="Boulder expansion", **common,
+    )
+    assert scoring_fingerprint(option_key="opt-one", option_name="Boulder expansion", **common) == scoring_fingerprint(
+        option_key=None, option_name=" boulder   EXPANSION ", **common,
+    )
+    assert scoring_fingerprint(option_key="opt-one", **common) != scoring_fingerprint(
+        option_key="opt-two", **common,
     )
     changed = {**common, "attributes": {
         "revenue": {"value": 2_000_000, "source": "user"},
@@ -1667,6 +1678,27 @@ def test_scoring_fingerprint_ignores_thread_local_option_identity():
     assert scoring_fingerprint(option_key="opt-one", **common) != scoring_fingerprint(
         option_key="opt-one", **changed,
     )
+
+    assert scoring_fingerprint(option_key="Boulder", **common) != scoring_fingerprint(
+        option_key=None, option_name="Boulder", **common,
+    )
+    changed_rubric = {**common, "rubric": {**common["rubric"], "criteria": [
+        {"key": "fit", "label": "Fit", "weight": 0.5},
+        {"key": "cost", "label": "Cost", "weight": 0.5},
+    ]}}
+    assert scoring_fingerprint(option_key="opt-one", option_name="Boulder", **common) != scoring_fingerprint(
+        option_key="opt-one", option_name="Boulder", **changed_rubric,
+    )
+    assert not state_is_reusable(canonical_decision_state(**common))
+
+    # Old persisted hashes did not establish which name was actually judged.
+    legacy_state = canonical_decision_state(option_key="opt-one", option_name="Boulder", **common)
+    legacy_state["schema_version"] = 2
+    legacy_state.pop("option_identity")
+    legacy_hash = hashlib.sha256(json.dumps(
+        legacy_state, sort_keys=True, separators=(",", ":"), ensure_ascii=True, default=str,
+    ).encode()).hexdigest()
+    assert scoring_fingerprint(option_key="opt-one", option_name="Boulder", **common) != legacy_hash
 
 
 def test_batch_reuses_the_org_judgment_for_identical_canonical_state(app, monkeypatch):
@@ -1695,14 +1727,20 @@ def test_batch_reuses_the_org_judgment_for_identical_canonical_state(app, monkey
         attributes=attributes, rubric=rubric, objective="balanced",
         decision_kit=None, decision_kit_version=None,
     )
-    monkeypatch.setattr(
-        strategy, "_generate_jaspen_scorecard",
-        lambda *a, **k: pytest.fail("identical canonical state must use the stored judgment"),
-    )
+    scored_names = []
+
+    def score(*args, **kwargs):
+        scored_names.append(kwargs["option_name"])
+        return {**source_card, "jaspen_score": 48}, {"total_tokens": 2}
+
+    monkeypatch.setattr(strategy, "_generate_jaspen_scorecard", score)
 
     cards, _ = strategy._generate_batch_scorecards(
         None,
-        [{"name": "Boulder", "option_key": "different-batch-key", "attributes": attributes}],
+        [
+            {"name": "Boulder", "option_key": "different-batch-key", "attributes": attributes},
+            {"name": "Boulder expansion", "option_key": "other-option-key", "attributes": attributes},
+        ],
         rubric=rubric, strategy_objective="balanced",
         evidence_corpus="Boulder: Revenue is $1.2M.", llm_model="test",
         reuse_lookup=lambda fingerprint, _state: dict(source_card) if fingerprint == expected else None,
@@ -1711,6 +1749,11 @@ def test_batch_reuses_the_org_judgment_for_identical_canonical_state(app, monkey
     assert cards[0]["jaspen_score"] == 63
     assert cards[0]["reused_stored_result"] is True
     assert cards[0]["decision_fingerprint"] == expected
+
+    assert scored_names == ["Boulder expansion"]
+    assert cards[1]["decision_fingerprint"] != expected
+    assert not cards[1].get("reused_stored_result")
+    assert cards[1]["jaspen_score"] == 48
 
 
 def test_one_weighted_criterion_is_a_complete_custom_scoring_contract(app, monkeypatch):

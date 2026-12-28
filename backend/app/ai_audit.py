@@ -198,6 +198,8 @@ def persist_operation(
             failed_attempts.extend({**item, 'outcome': item.get('outcome') or 'invalid_response'} for item in components)
         else:
             failed_attempts.append({**usage, 'outcome': 'invalid_response', 'error_code': usage.get('error_code')})
+    # Responses Jaspen threw away in a delivered turn: absorbed, and already out of the usage totals above.
+    failed_attempts.extend(item for item in (usage.get('discarded_drafts') or []) if isinstance(item, dict))
     success = bool(success and usage_is_billable_success(usage))
     successful_cost = _successful_provider_cost(usage) if success else 0.0
     failed_costs = [_attempt_cost(item) for item in failed_attempts]

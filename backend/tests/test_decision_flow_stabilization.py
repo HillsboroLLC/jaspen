@@ -1071,6 +1071,85 @@ def test_scored_option_cannot_be_reused_as_a_differently_named_new_option(
     ]
 
 
+@pytest.mark.parametrize("path", ["analyze", "agent"])
+def test_scoring_reuses_full_option_name_with_same_facts_after_reload(
+    app, client, db, test_user, auth_headers, monkeypatch, path,
+):
+    strategy, agent = modules()
+    from app.decision_state import resolve_option_key, store_option_attributes
+    from app.routes.sessions import load_user_sessions, save_user_sessions
+
+    tid = 'analyze-option-name-reuse'
+    seed_thread(test_user, tid)
+    sessions = load_user_sessions(test_user.id)
+    session = sessions[tid]
+    session['scoring_rubric'] = {
+        'approval_status': 'approved',
+        'criteria': [{'key': 'fit', 'label': 'Fit', 'weight': 1.0}],
+    }
+    names = ['Build a new regional distribution facility in Denver',
+             'Build a new regional distribution facility in Phoenix']
+    from app.decision_facts import normalize_option_facts
+    attributes = normalize_option_facts({'build_out_cost': {'value': 100000, 'source': 'user'}})
+    for name in names:
+        key = resolve_option_key(session, name, allow_single_pending=False)
+        store_option_attributes(session, key, attributes, name)
+    assert save_user_sessions(test_user.id, sessions)
+    mock_accounting(monkeypatch)
+    calls = []
+
+    def score(*args, **kwargs):
+        calls.append(kwargs['option_name'])
+        return {'jaspen_score': 60, 'dimensions': {'fit': {'score': 60, 'confidence': 'medium'}}}, {
+            'provider': 'test', 'input_tokens': 1, 'output_tokens': 1,
+        }
+
+    monkeypatch.setattr(strategy, '_generate_jaspen_scorecard', score)
+    def run_score(name):
+        if path == 'agent':
+            result = agent._execute_mutation_tool('generate_scorecard', {
+                'name': name, 'idea_description': 'Evaluate the facility.', 'attributes': attributes,
+            }, user=test_user, user_id=test_user.id, thread_id=tid)
+            assert result['ok'], result
+        else:
+            response = client.post('/api/v1/strategy/analyze', headers=auth_headers, json={
+                'thread_id': tid, 'name': name, 'description': 'Evaluate the facility.',
+            })
+            assert response.status_code == 200, response.get_json()
+        db.session.expire_all()
+        return Scorecard.query.filter_by(thread_id=tid).order_by(Scorecard.created_at.desc()).first().data
+
+    first = run_score(names[0])
+    second = run_score(names[1])
+    repeated = run_score('  BUILD A NEW REGIONAL DISTRIBUTION FACILITY IN   DENVER  ')
+    assert calls == names
+    assert first['decision_fingerprint'] != second['decision_fingerprint']
+    assert repeated['decision_fingerprint'] == first['decision_fingerprint']
+    assert repeated['reuse_provenance']['source_scorecard_id'] == first['id']
+    reuse_event = UsageEvent.query.filter_by(thread_id=tid, operation_type='score_reuse').one()
+    assert reuse_event.credits_charged == 0
+
+    sessions = load_user_sessions(test_user.id)
+    sessions[tid]['scoring_rubric']['criteria'] = [
+        {'key': 'fit', 'label': 'Fit', 'weight': 0.5},
+        {'key': 'cost', 'label': 'Cost', 'weight': 0.5},
+    ]
+    assert save_user_sessions(test_user.id, sessions)
+    rescored = run_score(names[0])
+    assert calls == [*names, names[0]]
+    assert rescored['id'] != first['id']
+    assert rescored['decision_fingerprint'] != first['decision_fingerprint']
+    assert not rescored.get('reuse_provenance')
+
+    response = client.post(f'/api/v1/strategy/threads/{tid}/score-next', headers=auth_headers, json={
+        'force_fresh': True, 'scorecard_id': rescored['id'],
+    })
+    assert response.status_code == 200, response.get_json()
+    assert calls == [*names, names[0], names[0]]
+    refreshed = Scorecard.query.filter_by(id=rescored['id']).one().data
+    assert refreshed['decision_fingerprint'] == rescored['decision_fingerprint']
+
+
 def test_single_option_then_batch_reuses_a_without_reusing_it_for_b(
     app, client, db, test_user, auth_headers, monkeypatch,
 ):
