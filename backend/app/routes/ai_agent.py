@@ -134,6 +134,7 @@ from app.decision_facts import (
     normalize_option_facts,
     option_evidence_identities,
     option_fact_text,
+    readable_assumptions,
 )
 from app.decision_kits import get_decision_kit, normalize_decision_kit
 from app.connector_store import get_connector_settings, get_thread_sync_profile, update_thread_sync_profile
@@ -8583,7 +8584,7 @@ def _scorecard_summary_for_model(scorecard):
         criteria.append(item)
     summary["criteria"] = criteria
     for key in _SUMMARY_LISTS:
-        summary[key] = scorecard.get(key)
+        summary[key] = readable_assumptions(scorecard.get(key)) if key == "assumptions" else scorecard.get(key)
     profile = scorecard.get("evidence_profile") if isinstance(scorecard.get("evidence_profile"), dict) else {}
     summary["evidence_profile"] = {k: profile.get(k) for k in ("evidence_backed_pct", "assumption_dependent_pct",
                                                                 "counts", "top_exposure")}

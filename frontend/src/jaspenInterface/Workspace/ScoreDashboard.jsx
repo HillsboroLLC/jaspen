@@ -8,6 +8,7 @@ import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { faChevronDown, faDownload, faGripVertical, faPencil, faPrint, faRedo, faSpinner, faTimes, faUndo } from '@fortawesome/free-solid-svg-icons';
 import { ScoreDashboardSkeleton } from '../../shared/components/SkeletonLoader';
 import DecisionConfidenceCard from './DecisionConfidenceCard';
+import { assumptionText } from '../Sharing/reportModel';
 import './ScoreDashboard.css';
 
 const DEFAULT_CARD_LAYOUT = {
@@ -152,7 +153,7 @@ export default function ScoreDashboard({
   ), [result.key_insights]);
   const assumptions = useMemo(() => (
     Array.isArray(result.assumptions)
-      ? result.assumptions.filter((item) => typeof item === 'string' && item.trim())
+      ? result.assumptions.map((item) => String(assumptionText(item)).trim()).filter(Boolean)
       : []
   ), [result.assumptions]);
 

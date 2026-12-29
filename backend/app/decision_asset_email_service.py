@@ -7,6 +7,7 @@ from datetime import datetime
 from flask import current_app
 
 from app import db
+from app.decision_facts import readable_assumptions
 from app.email_provider import EmailAttachment, get_transactional_email_provider
 from app.evaluation_telemetry import evaluation_id_for_scorecard
 from app.models import DecisionAssetEmail, Organization, UsageEvent, User
@@ -228,7 +229,7 @@ def _build_summary(session, scorecard, peers):
         top or {}, remaining_sources,
         ("evidence_gaps", "missing_evidence", "gaps", "data_gaps"),
     )
-    assumptions = _first_present(top or {}, remaining_sources, ("assumptions", "key_assumptions"))
+    assumptions = readable_assumptions(_first_present(top or {}, remaining_sources, ("assumptions", "key_assumptions")))
     risks = _first_present(top or {}, remaining_sources, ("top_risks", "risks"))
     change_order = _first_present(
         top or {}, remaining_sources,

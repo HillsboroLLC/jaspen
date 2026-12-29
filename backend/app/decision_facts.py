@@ -5,6 +5,7 @@ types, units, provenance, and null handling.  Decision Kits only describe the
 fields; they do not get a separate fact engine.
 """
 
+import ast
 from datetime import date, datetime, timedelta
 import calendar
 from decimal import Decimal
@@ -754,6 +755,34 @@ def normalize_option_facts(
     return normalized
 
 
+def assumption_statement(item):
+    """One assumption as a readable line, for every report, email and export.
+
+    Scorecards saved earlier hold some assumed facts as a record, or as that
+    record's printed form; both read the same as newly saved ones.
+    """
+    if isinstance(item, str) and item.lstrip().startswith("{'field':"):
+        try:
+            item = ast.literal_eval(item.strip())
+        except (SyntaxError, ValueError):
+            return item.strip()
+    if not isinstance(item, dict):
+        return str(item or "").strip()
+    if not item.get("field"):
+        return str(next((item[key] for key in ("statement", "assumption", "text", "label", "description") if item.get(key)), "")).strip()
+    value = item.get("value")
+    if isinstance(value, (list, tuple)):
+        value = ", ".join(str(part) for part in value)
+    elif value in (None, ""):
+        value = "not known"
+    label = str(item["field"]).replace("_", " ").title()
+    return f"{label}: {value} (assumed)"
+
+
+def readable_assumptions(items):
+    return [text for text in map(assumption_statement, items if isinstance(items, list) else []) if text]
+
+
 def apply_assumption_confidence_caps(scorecard, attributes, kit=None):
     """Demote dimensions affected by explicit assumptions, then expose them."""
     output = dict(scorecard or {})
@@ -795,6 +824,6 @@ def apply_assumption_confidence_caps(scorecard, attributes, kit=None):
     output["gates"] = gates
     if assumptions:
         existing = output.get("assumptions") if isinstance(output.get("assumptions"), list) else []
-        output["assumptions"] = [*existing, *assumptions]
+        output["assumptions"] = [*existing, *readable_assumptions(assumptions)]
     output["assumption_register"] = assumptions
     return output

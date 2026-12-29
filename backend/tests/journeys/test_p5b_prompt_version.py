@@ -222,6 +222,7 @@ _NOT_PROMPT_MATERIAL = {
         "app.decision_capture:decision_facts",
         "app.decision_facts:normalize_option_facts",
         "app.decision_facts:option_fact_text",
+        "app.decision_facts:readable_assumptions",
         "app.decision_fingerprint:scoring_fingerprint",
         "app.decision_records:execution_option_key",
         "app.decision_state:canonical_decision_state",

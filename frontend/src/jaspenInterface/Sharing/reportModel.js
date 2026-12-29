@@ -92,8 +92,11 @@ const humanize = (key) => String(key || '')
 const firstSentences = (text, count = 1) => {
   const clean = String(text || '').replace(/\s+/g, ' ').trim();
   if (!clean) return '';
-  const parts = clean.match(/[^.!?]+[.!?]+(\s|$)/g) || [clean];
-  return parts.slice(0, count).join('').trim();
+  // A full stop ends a sentence only before a new one. Those in "e.g.," or "U.S. law" don't.
+  const ends = [...clean.matchAll(/[.!?]+["”’)]*(?=\s+["“‘(]?[A-Z0-9])/g)]
+    .filter((match) => !/(?:^|[\s(])(?:(?:[A-Za-z]\.)+|vs\.)$/.test(clean.slice(0, match.index + 1)))
+    .map((match) => match.index + match[0].length);
+  return clean.slice(0, ends[count - 1] ?? clean.length);
 };
 
 export const cardName = (card) => {
@@ -198,9 +201,21 @@ const dimensionsOf = (card) => {
     }));
 };
 
-const assumptionText = (item) => {
-  if (typeof item === 'string') return item;
+// Scorecards saved earlier hold some assumed facts as a record, or as that
+// record's printed form. Both read the same as newly saved ones.
+const SAVED_ASSUMPTION = /^\{'field': '([^']+)', 'value': (.*), 'basis': /s;
+
+const fieldAssumption = (field, value) => `${humanize(field)}: ${value} (assumed)`;
+
+export const assumptionText = (item) => {
+  if (typeof item === 'string') {
+    const saved = item.trim().match(SAVED_ASSUMPTION);
+    if (!saved) return item;
+    const value = saved[2] === 'None' ? 'not known' : saved[2].replace(/^\[|\]$/g, '').replace(/(^|, )(['"])(.*?)\2(?=, |$)/g, '$1$3');
+    return fieldAssumption(saved[1], value);
+  }
   if (!item || typeof item !== 'object') return '';
+  if (item.field) return fieldAssumption(item.field, [item.value ?? 'not known'].flat().join(', '));
   return item.statement || item.assumption || item.text || item.label || item.description || '';
 };
 
@@ -351,11 +366,14 @@ export function buildReportModel({ artifactType, snapshot, title, createdAt }) {
     ...keyFacts.map((f) => `${f.label}: ${f.value}`),
     ...(passedGates.length ? [`Must-haves met: ${passedGates.join(', ')}`] : []),
   ];
+  const assumedFacts = facts.filter(([, f]) => String(f?.source || '').toLowerCase() === 'assumed');
+  // An assumed fact is listed once, with its formatted value.
+  const isAssumedFact = (text) => text.endsWith(' (assumed)')
+    && assumedFacts.some(([key]) => text.startsWith(`${humanize(key)}: `));
   const assumptions = [
-    ...(Array.isArray(featured?.assumptions) ? featured.assumptions.map((a) => firstSentences(assumptionText(a), 1)) : []),
-    ...facts
-      .filter(([, f]) => String(f?.source || '').toLowerCase() === 'assumed')
-      .map(([key, f]) => `${f.label || humanize(key)}: ${formatFactValue(f)} (assumed)`),
+    ...(Array.isArray(featured?.assumptions) ? featured.assumptions : [])
+      .map((a) => String(assumptionText(a))).filter((text) => !isAssumedFact(text)).map((text) => firstSentences(text, 1)),
+    ...assumedFacts.map(([key, f]) => `${f.label || humanize(key)}: ${formatFactValue(f)} (assumed)`),
   ].filter(Boolean).slice(0, 4);
   const allDims = dimensionsOf(featured);
   // Must-haves are pass/fail checks, not weighted scores.

@@ -7,6 +7,7 @@ import React, { useState, useMemo, useEffect, useCallback, useRef, forwardRef, u
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { faSpinner, faPlay, faCheck } from '@fortawesome/free-solid-svg-icons';
 import { Jaspen } from './JaspenClient';
+import { assumptionText } from '../Sharing/reportModel';
 import Button from './workspaceUi/components/Button';
 import { ScenarioModelerSkeleton } from '../../shared/components/SkeletonLoader';
 
@@ -100,7 +101,7 @@ function extractLevers(baseAnalysis, outputMetrics = []) {
   if (levers.length < 4) {
     const assumptionTexts = Array.isArray(baseAnalysis.assumptions) ? baseAnalysis.assumptions : [];
     for (const text of assumptionTexts) {
-      const lever = parseAssumptionToLever(String(text || ''));
+      const lever = parseAssumptionToLever(String(assumptionText(text)));
       if (lever && !seen.has(lever.key)) {
         seen.add(lever.key);
         levers.push(lever);
@@ -401,7 +402,7 @@ function deriveBaselineContextSignals(baseAnalysis = {}) {
   };
 
   const explicitAssumptions = Array.isArray(baseAnalysis?.assumptions) ? baseAnalysis.assumptions : [];
-  explicitAssumptions.forEach((item) => pushSignal('Assumption', item));
+  explicitAssumptions.forEach((item) => pushSignal('Assumption', assumptionText(item)));
 
   splitNarrativeSentences(baseAnalysis?.executive_summary)
     .filter(looksLikeFinancialContext)

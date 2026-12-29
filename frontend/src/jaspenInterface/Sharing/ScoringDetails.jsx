@@ -1,6 +1,6 @@
 import React from 'react';
 
-import { flattenRows } from './reportModel';
+import { assumptionText, flattenRows } from './reportModel';
 
 const FINANCIAL_GROUPS = [
   ['Financial impact', 'financial_impact'],
@@ -197,7 +197,7 @@ function EvidenceProfile({ card }) {
 
 function Assumptions({ card }) {
   const rows = (Array.isArray(card.assumptions) ? card.assumptions : [])
-    .map((item) => itemText(item, ['statement', 'assumption', 'text', 'label', 'description']))
+    .map((item) => String(assumptionText(item)).trim())
     .filter(Boolean);
   if (!rows.length) return null;
   return (

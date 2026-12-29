@@ -18,6 +18,7 @@ import json
 from sqlalchemy.orm.attributes import flag_modified
 
 from . import db
+from .decision_facts import readable_assumptions
 from .models_decision_record import (
     DecisionSignal,
     DecisionRecord,
@@ -266,7 +267,7 @@ def _collect_peer_scorecards(session, thread_data, *, user_id=None, thread_id=No
             'key_insights': card.get('key_insights') if isinstance(card.get('key_insights'), list) else [],
             'top_risks': card.get('top_risks') if isinstance(card.get('top_risks'), list) else [],
             'evidence_profile': card.get('evidence_profile') if isinstance(card.get('evidence_profile'), dict) else {},
-            'assumptions': card.get('assumptions') if isinstance(card.get('assumptions'), list) else [],
+            'assumptions': readable_assumptions(card.get('assumptions')),
             'attributes': card.get('attributes') if isinstance(card.get('attributes'), dict) else {},
             'metrics': card.get('metrics') if isinstance(card.get('metrics'), dict) else {},
             'gates': card.get('gates') if isinstance(card.get('gates'), list) else [],

@@ -1,4 +1,4 @@
-import { applyPresentation, buildReportModel } from './reportModel';
+import { applyPresentation, assumptionText, buildReportModel } from './reportModel';
 
 const bid = (name, score, label, extra = {}) => ({
   project_name: name,
@@ -331,4 +331,38 @@ test('closestReadableShade keeps readable colors and darkens light ones until th
   expect(readableOnWhite('#E8472C')).toBe(false);
   expect(closestReadableShade('#FFFFFF')).toMatch(/^#[0-9A-F]{6}$/);
   expect(closestReadableShade('blue')).toBeNull();
+});
+
+const PRINTED_RECORD = "{'field': 'supplier_reliability', 'value': 'established, known', 'basis': None, 'bounds': None, 'affects': []}";
+
+test('an assumed fact saved as a record reads as words, once', () => {
+  const card = {
+    project_name: 'Lease', jaspen_score: 60,
+    assumptions: ['Demand holds steady.', PRINTED_RECORD],
+    decision_state: { facts: { supplier_reliability: { value: 'established, known', source: 'assumed' } } },
+  };
+  const model = buildReportModel({ artifactType: 'scorecard', snapshot: { scorecard: card } });
+  expect(model.featured.assumptions).toEqual(['Demand holds steady.', 'Supplier Reliability: established, known (assumed)']);
+  expect(JSON.stringify(model)).not.toContain("'field'");
+});
+
+test('every saved form of an assumed value is readable', () => {
+  expect(assumptionText({ field: 'market_size', value: 10 })).toBe('Market Size: 10 (assumed)');
+  expect(assumptionText({ field: 'market_size', value: null })).toBe('Market Size: not known (assumed)');
+  expect(assumptionText("{'field': 'needs', 'value': ['parking', \"owner's office\"], 'basis': None, 'bounds': None, 'affects': []}"))
+    .toBe("Needs: parking, owner's office (assumed)");
+  expect(assumptionText('A plain sentence.')).toBe('A plain sentence.');
+});
+
+test.each([
+  ['Confirm the terms are formal (e.g., in writing) rather than informal. Then compare.', 'Confirm the terms are formal (e.g., in writing) rather than informal.'],
+  ['Check U.S. Department rules first. Then decide.', 'Check U.S. Department rules first.'],
+  ['Compare 1.5 days with 3 days', 'Compare 1.5 days with 3 days'],
+  ['Ask for a quote. then wait', 'Ask for a quote. then wait'],
+])('advice keeps its beginning: %s', (advice, expected) => {
+  const model = buildReportModel({ artifactType: 'scorecard', snapshot: { scorecard: {
+    project_name: 'Lease', jaspen_score: 45,
+    dimensions: { fit: { label: 'Fit', score: 45, confidence: 'low', what_would_improve: advice } },
+  } } });
+  expect(JSON.stringify(model)).toContain(JSON.stringify(expected));
 });

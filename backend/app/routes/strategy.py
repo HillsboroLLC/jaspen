@@ -23,6 +23,7 @@ from app.decision_facts import (
     ground_option_user_evidence,
     normalize_option_facts,
     option_evidence_identities,
+    readable_assumptions,
 )
 from app.evidence_references import attach_evidence_references, reference_supports_decision
 from app.models import Scorecard, UsageEvent, User
@@ -1271,7 +1272,7 @@ def _normalize_scorecard_payload(payload):
         return items
 
     normalized['key_insights'] = _normalize_string_list(source.get('key_insights'))
-    normalized['assumptions'] = _normalize_string_list(source.get('assumptions'))
+    normalized['assumptions'] = readable_assumptions(source.get('assumptions'))
     assumptions_joined = ' '.join(normalized['assumptions']).lower()
     has_financial_assumptions = any(
         token in assumptions_joined
