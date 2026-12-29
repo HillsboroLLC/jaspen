@@ -171,6 +171,119 @@ def test_the_calculator_works_while_criteria_are_being_corrected(client, app, db
     assert payload["reply"] == PROSE
 
 
+# ── Calculating never uses up the steps that save or score ──
+
+CALC = ("", [("calculate", SUM)])
+SAVE = (PROSE, [("set_scoring_rubric", RUBRIC_CRITERIA)])
+OWN = ["Margin", "Reliability", "Cash flow"]
+
+
+def _criteria(payload):
+    return [[c["label"] for c in card["criteria"]] for card in _cards(payload)]
+
+
+@pytest.mark.parametrize("before", [
+    [CALC] * 3, [CALC, (PROSE, []), CALC], [CALC, CALC, (PROSE, []), CALC],
+    [("", [("calculate", BROKEN)])] * 3,  # failed calculations use the calculator's limit, not the other steps
+], ids=["three", "one_draft_one", "two_draft_one", "three_failed"])
+@pytest.mark.parametrize("stream,provider", BOTH)
+def test_criteria_are_saved_after_calculating(client, app, db, team, monkeypatch, stream, provider, before):
+    _routes(monkeypatch, provider)
+    calls = _install_reply_rounds(monkeypatch, [*before, SAVE, (PROSE, [])])
+    _thread, payload = _start(client, app, team["owner"], stream=stream)
+    assert _criteria(payload) == [OWN]
+    assert payload["reply"] == PROSE and len(calls) == len(before) + 2  # no regenerated reply
+
+
+@pytest.mark.parametrize("stream,provider", BOTH)
+def test_scoring_starts_after_three_calculations(client, app, db, team, monkeypatch, stream, provider):
+    _routes(monkeypatch, provider)
+    _install_reply_rounds(monkeypatch, [SAVE, ("Which matters most?", [])])
+    thread_id, _payload = _start(client, app, team["owner"], stream=stream)
+    calls = _install_reply_rounds(monkeypatch, [CALC, CALC, CALC, ("Scoring.", [("queue_scorecards", {
+        "ideas": [{"name": "Open a depot"}, {"name": "Keep the partner"}], "user_request_quote": "score both"})]),
+        ("Both are queued.", [])])
+    payload = _continue(client, app, team["owner"], thread_id, "Work out the numbers, then score both", stream=stream)
+    assert payload["actions"][-1]["tool"] == "queue_scorecards" and payload["actions"][-1]["result"]["ok"]
+    assert len(_stored(thread_id)["scorecard_queue"]) == 2
+    # Only the calculator is gone once its limit is reached.
+    assert "calculate" in _tool_names(calls[2])
+    assert _tool_names(calls[2]) - _tool_names(calls[3]) == {"calculate"}
+
+
+@pytest.mark.parametrize("stream,provider", BOTH)
+def test_calculating_does_not_displace_three_other_steps(client, app, db, team, monkeypatch, stream, provider):
+    _routes(monkeypatch, provider)
+    _install_reply_rounds(monkeypatch, [SAVE, ("Which matters most?", [])])
+    thread_id, opening = _start(client, app, team["owner"], stream=stream)
+    version = _cards(opening)[-1]["version"]
+    _install_reply_rounds(monkeypatch, [
+        CALC, ("", [("set_option_attributes", COMPLETE)]),
+        ("", [("approve_presented_rubric", {"version": version, "user_request_quote": "approve these criteria"})]),
+        ("Scoring both now.", [("queue_scorecards", {
+            "ideas": [{"name": "Open a depot"}, {"name": "Keep the partner"}], "user_request_quote": "score both"})]),
+        ("Done.", [])])
+    payload = _continue(client, app, team["owner"], thread_id,
+                        "Bidding needs two technicians. I approve these criteria, so score both.", stream=stream)
+    assert [(a["tool"], a["result"]["ok"]) for a in payload["actions"]] == [
+        ("calculate", True), ("set_option_attributes", True), ("approve_presented_rubric", True),
+        ("queue_scorecards", True)]
+    assert len(_stored(thread_id)["scorecard_queue"]) == 2
+
+
+@pytest.mark.parametrize("stream,provider", BOTH)
+def test_an_ai_that_never_stops_calculating_still_answers(client, app, db, team, monkeypatch, stream, provider):
+    """Three calculating steps run; a calculator the AI was no longer offered is refused, and each refusal counts
+    as an ordinary step, so the message ends."""
+    from app.routes import ai_agent
+
+    _routes(monkeypatch, provider)
+    budgets = []
+    real = ai_agent.plan_context_request
+    monkeypatch.setattr(ai_agent, "plan_context_request", lambda **kw: budgets.append(1) or real(**kw))
+    closing = stated(PROSE, False)
+    calls = _install_reply_rounds(monkeypatch, [CALC] * 6 + [(closing, [])])
+    _thread, payload = _start(client, app, team["owner"], stream=stream)
+    assert len(calls) == 7 and payload["reply"] == closing
+    results = _tool_results(calls[-1])
+    assert [r["ok"] for r in results] == [True] * 3 + [False] * 3
+    assert {r["code"] for r in results[3:]} == {"calculator_limit"}
+    assert _tool_names(calls[-1]) == {"finish_reply"}
+    assert len(budgets) >= len(calls)  # the context budget is planned for every step
+
+
+@pytest.mark.parametrize("stream,provider", BOTH)
+def test_the_longest_message_is_bounded(client, app, db, team, monkeypatch, stream, provider):
+    """Every kind of extra step at once: three calculations, three other steps, one draft to correct, the reply."""
+    _routes(monkeypatch, provider)
+    step = ("", [("set_option_attributes", COMPLETE)])
+    calls = _install_reply_rounds(monkeypatch, [
+        CALC, step, CALC, step, CALC, step, (PROSE, []), (PROSE, []), AssertionError("one step too many")])
+    _thread, payload = _start(client, app, team["owner"], stream=stream)
+    assert len(calls) == 8 and payload["reply"] == PROSE
+
+
+@pytest.mark.parametrize("stream,provider", BOTH)
+def test_every_calculating_step_is_charged_like_any_other(client, app, db, team, monkeypatch, stream, provider):
+    bill = lambda n: _billed(client, app, db, team, monkeypatch, [CALC] * n + [(stated(PROSE, False), [])],  # noqa: E731
+                             plan="free", stream=stream, providers=(provider,))
+    one, four = bill(0), bill(3)
+    assert four["calls"] == 4 and four["tokens"] == 4 * one["tokens"] and four["charged"] > one["charged"]
+
+
+@pytest.mark.parametrize("stream,provider", BOTH)
+def test_the_credit_check_still_applies_after_calculating(client, app, db, team, monkeypatch, stream, provider):
+    from tests.test_credit_stop_confirmation import _credit_stop
+
+    _routes(monkeypatch, provider)
+    calls = _install_reply_rounds(monkeypatch, [CALC, CALC, CALC, _credit_stop()])
+    response = client.post(tools.START_URL + ("?stream=1" if stream else ""),
+                           headers=tools._headers(app, team["owner"]),
+                           json={"thread_id": "thread_" + uuid.uuid4().hex[:16], "message": "Compare A and B"})
+    body = response.get_data(as_text=True)
+    assert len(calls) == 4 and "thinking_power_exhausted" in body, body
+
+
 @pytest.mark.parametrize("plan", ["free", "essential"])
 @pytest.mark.parametrize("stream,provider", BOTH)
 def test_only_the_real_extra_step_is_charged(client, app, db, team, monkeypatch, plan, stream, provider):
@@ -308,6 +421,188 @@ def test_later_messages_carry_the_current_scorecards(client, app, db, team, monk
     saved = _saved_scorecards(calls[0])
     assert [c["name"] for c in saved["current"]] == [*[c["name"] for c in cards], added["name"]]
     assert saved["current"][-1]["jaspen_score"] == added["jaspen_score"]
+
+
+EARLIER = "Scored with earlier criteria, not the ones saved now."
+
+
+@pytest.fixture
+def decision(client, app, db, team, monkeypatch):
+    """Two options scored with approved criteria, and the actions a member can take on them."""
+    from app.routes import strategy
+
+    owner = team["owner"]
+    owner.subscription_plan = "team"
+    team["org"].plan_key = "team"
+    db.session.commit()
+    headers = tools._headers(app, owner)
+    _routes(monkeypatch, "anthropic")
+    scored = []
+
+    def judged(_messages, **_kwargs):
+        scored.append(1)
+        criterion = lambda score: {"score": score, "confidence": "medium", "source": "user",  # noqa: E731
+                                   "evidence": [FACTS], "rationale": "The quote is within the budget."}
+        return json.dumps({
+            "component_scores": dict.fromkeys(
+                ("financial_health", "operational_efficiency", "market_position", "execution_readiness"), 60),
+            "dimensions": {key: criterion(60) for key in ("yearly_cost", "reliability", "speed_to_open")},
+            "assumptions": ["Demand stays level."],
+        }), {"provider": "scripted", "input_tokens": 20, "output_tokens": 10, "total_tokens": 30}
+
+    monkeypatch.setattr(strategy, "_strategy_generate_reply", judged)
+    _install_reply_rounds(monkeypatch, [(PROSE, [("set_scoring_rubric", RUBRIC_CRITERIA)]), ("Which first?", [])])
+    thread, _payload = _start(client, app, owner)
+    url = f"/api/v1/strategy/threads/{thread}"
+
+    class Decision:
+        scorings = scored
+
+        def say(self, message, rounds):
+            calls = _install_reply_rounds(monkeypatch, rounds)
+            return calls, _continue(client, app, owner, thread, message, stream=False)
+
+        def ai_sees(self):
+            calls, _payload = self.say("How do they stand?", [("Two options are scored.", [])])
+            return _saved_scorecards(calls[0])
+
+        def page(self):
+            return client.get(f"{url}/bundle", headers=headers).get_json()
+
+        def propose(self, criteria):
+            _calls, payload = self.say("Use these criteria. " + FACTS, [
+                ("", [("set_scoring_rubric", {"criteria": criteria, "criteria_source": "jaspen"})]), ("Updated.", [])])
+            return _cards(payload)[-1]["version"]
+
+        def approve(self, version):
+            assert client.post(f"/api/v1/ai-agent/threads/{thread}/rubric/approve", headers=headers,
+                               json={"version": version}).status_code == 200
+
+        def score(self, *names):
+            message = "Score " + " and ".join(names)
+            self.say(message, [("", [("queue_scorecards", {
+                "ideas": [{"name": name} for name in names], "user_request_quote": message})]), ("Queued.", [])])
+            for name in names:
+                assert client.post(f"{url}/score-next", headers=headers, json={"name": name}).status_code == 200
+
+        def what_if(self, label):
+            made = client.post(f"{url}/scenarios", headers=headers, json={
+                "label": label, "deltas": {"budget": 90000}, "baseline": self.page()["baseline_scorecard"]})
+            assert made.status_code == 201, made.get_json()
+            return made.get_json()["scenario_id"]
+
+        def _saved_at(self, what_if):
+            return next(s["updated_at"] for s in self.page()["scenarios"] if s["scenario_id"] == what_if)
+
+        def adopt(self, what_if):
+            assert client.post(f"/api/v1/strategy/scenarios/{what_if}/adopt", headers=headers, json={
+                "thread_id": thread, "expected_updated_at": self._saved_at(what_if)}).status_code == 200
+
+        def remove(self, what_if):
+            assert client.delete(f"/api/v1/strategy/scenarios/{what_if}?thread_id={thread}", headers=headers,
+                                 json={"expected_updated_at": self._saved_at(what_if)}).status_code == 200
+
+        def _change(self, card_id, **change):
+            page = self.page()
+            card = next(c for c in page["scorecard_snapshots"] if c["id"] == card_id)
+            assert client.patch(f"{url}/scorecard-snapshots/{card_id}", headers=headers, json={
+                **change, "expected_selected_scorecard_id": page["selected_scorecard_id"],
+                "expected_snapshot_id": card_id, "expected_snapshot_revision": str(card["createdAt"]),
+            }).status_code == 200
+
+        def choose(self, card_id):
+            self._change(card_id, active=True)
+
+        def rename(self, card_id, name):
+            self._change(card_id, label=name)
+
+    made = Decision()
+    made.approve(made.propose(CRITERIA[:2]))
+    made.score(*OPTIONS[:2])
+    return made
+
+
+def _names(saved):
+    return [card["name"] for card in saved["current"]]
+
+
+def test_the_ai_sees_a_what_if_as_the_app_shows_it(decision):
+    before = decision.ai_sees()
+    assert _names(before) == OPTIONS[:2] and set(before) == {"current"}
+    base = before["current"][0]
+
+    # Saved, not adopted: the app keeps the option's own scorecard selected and lists the what-if.
+    what_if = decision.what_if("Cheaper courier")
+    score = next(s for s in decision.page()["scenarios"] if s["scenario_id"] == what_if)["result"]["jaspen_score"]
+    line = f"Cheaper courier (what-if for Keep the partner): {score}/100 (id {what_if})"
+    assert decision.page()["selected_scorecard_id"] == base["id"]
+    assert decision.ai_sees() == {**before, "what_ifs_not_adopted": [line]}
+
+    # Adopted: it is the current scorecard of its option; the one it was worked out from stays with it.
+    decision.adopt(what_if)
+    assert decision.page()["selected_scorecard_id"] == what_if
+    saved = decision.ai_sees()
+    assert set(saved) == {"current"}
+    assert _names(saved) == ["Cheaper courier (what-if for Keep the partner)", "Open a depot"]
+    assert (saved["current"][0]["id"], saved["current"][0]["jaspen_score"]) == (what_if, score)
+    assert saved["current"][0]["before_what_if"] == base
+
+    # The member goes back to the option's own scorecard, then renames the what-if.
+    decision.choose(base["id"])
+    assert decision.page()["selected_scorecard_id"] == base["id"]
+    assert decision.ai_sees() == {**before, "what_ifs_not_adopted": [line]}
+    decision.rename(what_if, "Night courier")
+    assert decision.ai_sees()["what_ifs_not_adopted"] == [line.replace("Cheaper courier", "Night courier")]
+
+    # Adopted again, then removed.
+    decision.adopt(what_if)
+    decision.remove(what_if)
+    page = decision.page()
+    assert page["selected_scorecard_id"] == base["id"] and what_if not in {c["id"] for c in page["scorecard_snapshots"]}
+    assert decision.ai_sees() == before
+
+
+def test_a_score_from_earlier_criteria_says_so(decision):
+    before = decision.ai_sees()
+    assert "criteria_note" not in json.dumps(before)
+    what_if = decision.what_if("Cheaper courier")
+    changed = [{"label": "Yearly cost", "weight": 20}, {"label": "Speed to open", "weight": 80}]
+    scorings = len(decision.scorings)
+
+    version = decision.propose(changed)
+    decision.approve(version)
+    saved = decision.ai_sees()
+    assert all(card["criteria_note"].startswith(EARLIER) for card in saved["current"])
+    # The old weights and scores are untouched, and nothing was scored again.
+    assert [{k: v for k, v in card.items() if k != "criteria_note"} for card in saved["current"]] == before["current"]
+    assert len(decision.scorings) == scorings
+    decision.adopt(what_if)
+    adopted = decision.ai_sees()["current"][0]
+    assert adopted["criteria_note"].startswith(EARLIER)
+    assert adopted["before_what_if"]["criteria_note"].startswith(EARLIER)
+    decision.remove(what_if)
+
+    # Only the affected cards say it.
+    decision.score("Lease a site")
+    notes = {card["name"]: "criteria_note" in card for card in decision.ai_sees()["current"]}
+    assert notes == {"Keep the partner": True, "Open a depot": True, "Lease a site": False}
+
+    # The same criteria again are not a change.
+    decision.approve(decision.propose(CRITERIA[:2]))
+    notes = {card["name"]: "criteria_note" in card for card in decision.ai_sees()["current"]}
+    assert notes == {"Keep the partner": False, "Open a depot": False, "Lease a site": True}
+
+
+def test_a_card_that_kept_no_criteria_is_not_called_out_of_date(app):
+    from app.routes import ai_agent
+
+    session = {"scoring_rubric": {"criteria": [{"key": "fit", "label": "Fit", "weight": 1.0}]},
+               "result": {"id": "a1", "name": "Alpha", "jaspen_score": 41}}
+    [card] = _saved_scorecards({"system": ai_agent._scorecard_content_prompt_suffix(session, {})})["current"]
+    assert card["criteria_note"].startswith("The criteria behind this score were not kept")
+    del session["scoring_rubric"]
+    [card] = _saved_scorecards({"system": ai_agent._scorecard_content_prompt_suffix(session, {})})["current"]
+    assert "criteria_note" not in card
 
 
 def test_only_the_latest_card_of_an_option_is_current(app):

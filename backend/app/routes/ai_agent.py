@@ -4787,15 +4787,56 @@ _STANDING_SUMMARY_OMITS = ("evaluation_id", "scoring_rubric_version", "executive
                            "evidence_profile", "section_provenance", "missing_sections")
 
 
-def _standing_scorecard_summary(card):
+def _standing_scorecard_summary(card, rubric=None, *, name=None):
     summary = {key: value for key, value in _scorecard_summary_for_model(card).items()
                if key not in _STANDING_SUMMARY_OMITS}
-    summary["name"] = _option_display_name(card) or summary.get("name")
+    summary["name"] = name or _option_display_name(card) or summary.get("name")
     summary["criteria"] = [{key: value for key, value in item.items() if key != "evidence"}
                            for item in summary.get("criteria") or []]
     if summary.get("recommendations"):
         summary["recommendations"] = summary["recommendations"][:1]
+    note = _scored_criteria_note(card, rubric)
+    if note:
+        summary["criteria_note"] = note
     return summary
+
+
+def _scored_criteria_note(card, rubric):
+    """Says when ``card`` was scored with criteria other than ``rubric``, the ones saved now. Never re-scores."""
+    if not (isinstance(rubric, dict) and rubric.get("criteria")):
+        return None
+    if not {"scoring_rubric", "rubric"} & card.keys():
+        return "The criteria behind this score were not kept, so they may differ from the ones saved now."
+    if rubric_version(card.get("scoring_rubric") or card.get("rubric")) == rubric_version(rubric):
+        return None
+    return ("Scored with earlier criteria, not the ones saved now. "
+            "Explain this score only with the criteria listed on this card.")
+
+
+def _what_if_scorecards(thread_data, cards):
+    """The project's what-ifs by id, each named for itself and tied to the option it was worked out from.
+
+    Every option after the first is also stored as a scenario, with no changed inputs; those are not what-ifs.
+    """
+    from ..decision_records import execution_option_key
+
+    baseline = thread_data.get("baseline") if isinstance(thread_data.get("baseline"), dict) else {}
+    by_id = {str(card.get("id") or card.get("analysis_id") or ""): card for card in cards}
+    base = next((by_id[str(baseline[key])] for key in ("id", "analysis_id")
+                 if baseline.get(key) and str(baseline[key]) in by_id), None)
+    what_ifs = {}
+    for scenario_id, scenario in (thread_data.get("scenarios") or {}).items():
+        if not (isinstance(scenario, dict) and scenario.get("deltas") and isinstance(scenario.get("result"), dict)):
+            continue
+        card = by_id.get(str(scenario_id)) or {**scenario["result"], "id": str(scenario_id)}
+        label = card.get("label") or scenario.get("label") or "What-if"
+        what_ifs[str(scenario_id)] = {
+            "name": f"{label} (what-if for {_option_display_name(base or baseline) or 'the first option'})",
+            "option": execution_option_key(base),
+            # A what-if keeps no criteria of its own: it was worked out from the scorecard it started from.
+            "card": {**({"scoring_rubric": baseline["scoring_rubric"]} if "scoring_rubric" in baseline else {}), **card},
+        }
+    return what_ifs
 
 
 def _scorecard_content_prompt_suffix(session, view_context, *, user_id=None, thread_id=None, project=None):
@@ -4804,30 +4845,55 @@ def _scorecard_content_prompt_suffix(session, view_context, *, user_id=None, thr
     The current scorecard of each option is the summary a scoring step reports (``_scorecard_summary_for_model``)
     without its longest supporting text (``_STANDING_SUMMARY_OMITS``), because this is sent on every message. An
     option's earlier versions stay as one short line each.
+
+    A what-if the member adopted is the current scorecard of its option, by the rule the page uses
+    (``page_selected_scorecard_id``), and carries the scorecard it was worked out from. Any other what-if is one line.
     """
     from ..decision_capture import latest_cards_by_option
     from ..decision_records import execution_option_key
+    from .strategy import page_selected_scorecard_id
 
+    thread_data = {}
     if user_id is not None and thread_id:
         try:
             project = _turn_project(user_id, thread_id, project)
         except SessionAccessError:
             return ""
+        thread_data = _project_scenarios(user_id, thread_id, project).get(thread_id) or {}
     snapshots = _collect_session_scorecards(session, user_id=user_id, thread_id=thread_id, project=project)
     if not snapshots:
         return ""
 
+    rubric = session.get("scoring_rubric")
+    what_ifs = _what_if_scorecards(thread_data, snapshots)
+    what_if_ids = set(what_ifs)
+    adopted = what_ifs.pop(page_selected_scorecard_id(session, thread_data, snapshots[0]), None)
+    options = [card for card in snapshots
+               if str(card.get("id") or card.get("analysis_id") or "") not in what_if_ids]
     # A card with no identity cannot be an older version of anything.
-    current = [*latest_cards_by_option(snapshots).values(),
-               *(card for card in snapshots if not execution_option_key(card))]
+    current = [*latest_cards_by_option(options).values(),
+               *(card for card in options if not execution_option_key(card))]
     current_ids = {id(card) for card in current}
-    payload = {"current": [_standing_scorecard_summary(card) for card in current]}
-    earlier = [
-        f"{_option_display_name(card) or 'Scorecard'}: {card.get('jaspen_score')}/100 (id {card.get('id') or card.get('analysis_id')})"
-        for card in snapshots if id(card) not in current_ids
-    ]
+    summaries = [_standing_scorecard_summary(card, rubric) for card in current]
+    if adopted:
+        summary = _standing_scorecard_summary(adopted["card"], rubric, name=adopted["name"])
+        at = next((i for i, card in enumerate(current)
+                   if adopted["option"] and execution_option_key(card) == adopted["option"]), None)
+        if at is None:
+            summaries.append(summary)
+        else:
+            summaries[at] = {**summary, "before_what_if": summaries[at]}
+
+    def line(name, card):
+        return f"{name}: {card.get('jaspen_score')}/100 (id {card.get('id') or card.get('analysis_id')})"
+
+    payload = {"current": summaries}
+    earlier = [line(_option_display_name(card) or "Scorecard", card)
+               for card in options if id(card) not in current_ids]
     if earlier:
         payload["earlier_versions"] = earlier
+    if what_ifs:
+        payload["what_ifs_not_adopted"] = [line(what_if["name"], what_if["card"]) for what_if in what_ifs.values()]
     return (
         "\n\n[SCORED IDEAS IN THIS THREAD — the saved scorecards: under 'current', the current one for each option with its criteria weights and scores, confidence, must-have results (gates) and assumptions; under 'earlier_versions', older ones that no longer apply. "
         "Use this data to answer questions like 'which of these are duplicates / nearly identical / strongest', "
@@ -5889,12 +5955,19 @@ class _ToolRoundRecovery:
     existing settlement leaves it Jaspen-absorbed. After three executable rounds, every
     provider gets a final words-only response with the tool results.
 
+    A round that only calculates is not one of those three, so calculating never takes the step that saves
+    criteria or scores. It has its own limit (``CALCULATION_ROUNDS``). After that the calculator is no longer
+    offered (``offered_tools``) and everything else still works. A request for it anyway is refused and counts
+    as an ordinary round, so the turn still ends.
+
     It also makes the one check before a reply is delivered. A draft that depends on a rubric nobody saved gets
     one corrective call within the same bounds; on the user's first reply, so does a draft that leaves needed
     criteria unsaved. Criteria are needed unless the AI says they are not or the turn already scored. If they
     are still not saved, the standard starter criteria are saved as Jaspen's proposal. ``delivery`` holds the
     draft while it is corrected; ``turn`` holds the turn's tool arguments.
     """
+
+    CALCULATION_ROUNDS = 3
 
     RESULT = {
         "ok": False,
@@ -5916,6 +5989,8 @@ class _ToolRoundRecovery:
         self.needs_criteria = True  # until the AI says otherwise; silence never drops the criteria
         self.count = 0
         self.rounds = 0
+        self.calculation_rounds = 0
+        self.calculator_open = True
         self.rubric_recovery_requested = False
         self.rubric_recovery_tool_used = False
         self.rubric_recovery_tool_allowed = False
@@ -6045,7 +6120,7 @@ class _ToolRoundRecovery:
         instruction = (
             "Delivery check: this is an automatic note from Jaspen, not from the user, who cannot see this note or "
             "your previous draft"
-            + (", including anything you wrote beside a tool call" if self.rounds else "") + ". "
+            + (", including anything you wrote beside a tool call" if self.rounds or self.calculation_rounds else "") + ". "
             + "The draft has no verified rubric available for the user. "
             "Replace the draft with a useful complete reply to the user's own latest message, grounded in what is "
             "actually available. Everything you write goes to the user, including words beside a tool call, so write "
@@ -6094,7 +6169,7 @@ class _ToolRoundRecovery:
 
     def permit_tool(self, tool_name):
         if tool_name == CALCULATE:
-            return True
+            return self.calculator_open
         if self.rubric_recovery_requested:
             if (not self.rubric_recovery_tool_allowed or tool_name != "set_scoring_rubric"
                     or self.rubric_recovery_tool_used):
@@ -6104,10 +6179,13 @@ class _ToolRoundRecovery:
 
     def execute_tool(self, tool_name, tool_input, **kwargs):
         if not self.permit_tool(tool_name):
-            return (
-                _tool_error("No further corrective rubric request is available.", code="rubric_retry_limit"),
-                kwargs["mutations_this_turn"],
+            refusal = (
+                _tool_error("The calculator is not available again for this message. Your other tools still are.",
+                            code="calculator_limit")
+                if tool_name == CALCULATE else
+                _tool_error("No further corrective rubric request is available.", code="rubric_retry_limit")
             )
+            return refusal, kwargs["mutations_this_turn"]
         result, mutations = _execute_local_tool(tool_name, tool_input, **kwargs)
         self.track_rubric_result(tool_name, result)
         return result, mutations
@@ -6138,8 +6216,19 @@ class _ToolRoundRecovery:
         """Return the existing output allowance for the next request."""
         return _tool_round_max_output_tokens(self.plan_cap) if self.count == 1 else self.plan_cap
 
-    def complete_tool_round(self):
-        self.rounds += 1
+    def complete_tool_round(self, calls):
+        """Count the round about to run, before its tools run."""
+        self.calculator_open = self.calculation_rounds < self.CALCULATION_ROUNDS
+        if self.calculator_open and {name for name, _ in calls if name != FINISH_REPLY} == {CALCULATE}:
+            self.calculation_rounds += 1
+        else:
+            self.rounds += 1
+
+    def offered_tools(self, tools):
+        """``tools`` for the next call, in either provider's format, without a calculator that reached its limit."""
+        if self.calculation_rounds < self.CALCULATION_ROUNDS:
+            return tools
+        return [tool for tool in tools if (tool.get("name") or tool["function"]["name"]) != CALCULATE]
 
     @property
     def words_only(self):
@@ -12987,7 +13076,7 @@ def _generate_assistant_reply_anthropic(
                 round_start = len(executed_actions)
                 tool_blocks_to_run = []
             else:
-                recovery.complete_tool_round()
+                recovery.complete_tool_round(calls)
                 tool_results = []
                 round_start = len(executed_actions)
                 tool_blocks_to_run = tool_blocks
@@ -13049,7 +13138,7 @@ def _generate_assistant_reply_anthropic(
                 max_tokens=recovery.next_call(),
                 temperature=temperature,
                 system=system_prompt,
-                tools=[FINISH_REPLY_TOOL] if recovery.words_only else tools,
+                tools=[FINISH_REPLY_TOOL] if recovery.words_only else recovery.offered_tools(tools),
                 messages=messages,
             )
             response_input_tokens, response_output_tokens = anthropic_provider.usage_counts(response)
@@ -13269,7 +13358,7 @@ def _stream_assistant_reply_events_anthropic(
                 max_tokens=recovery.next_call(),
                 temperature=temperature,
                 system=system_prompt,
-                tools=[FINISH_REPLY_TOOL] if words_only else tools,
+                tools=[FINISH_REPLY_TOOL] if words_only else recovery.offered_tools(tools),
                 messages=messages,
             )
             with manager as stream:
@@ -13360,7 +13449,7 @@ def _stream_assistant_reply_events_anthropic(
                 ]
                 tool_blocks_to_run = []
             else:
-                recovery.complete_tool_round()
+                recovery.complete_tool_round(calls)
             for block in tool_blocks_to_run:
                 tool_name, tool_use_id, tool_input = anthropic_provider.tool_use_call(block)
 
@@ -13637,7 +13726,8 @@ def _generate_assistant_reply_gemini(
                 model_name=model_name,
                 system_prompt=budget_result.system_prompt,
                 messages=budget_result.messages,
-                tools=_openai_tools_from_anthropic(definitions=[FINISH_REPLY_TOOL]) if words_only else tools,
+                tools=(_openai_tools_from_anthropic(definitions=[FINISH_REPLY_TOOL]) if words_only
+                       else recovery.offered_tools(tools)),
                 max_tokens=call_max_tokens,
                 temperature=temperature,
                 stream=False,
@@ -13706,7 +13796,7 @@ def _generate_assistant_reply_gemini(
                 for tool_call in tool_calls:
                     openai_messages.append(gemini_provider.tool_result_message(tool_call, cut_off))
                 continue
-            recovery.complete_tool_round()
+            recovery.complete_tool_round(calls)
             for tool_call in tool_calls_to_run:
                 tool_name, tool_input = gemini_provider.tool_call_request(tool_call)
                 if tool_name == FINISH_REPLY:
@@ -13929,7 +14019,8 @@ def _stream_assistant_reply_events_gemini(
                 model_name=model_name,
                 system_prompt=budget_result.system_prompt,
                 messages=budget_result.messages,
-                tools=_openai_tools_from_anthropic(definitions=[FINISH_REPLY_TOOL]) if words_only else tools,
+                tools=(_openai_tools_from_anthropic(definitions=[FINISH_REPLY_TOOL]) if words_only
+                       else recovery.offered_tools(tools)),
                 max_tokens=call_max_tokens,
                 temperature=temperature,
                 stream=True,
@@ -14015,7 +14106,7 @@ def _stream_assistant_reply_events_gemini(
                 for tool_call in tool_calls:
                     openai_messages.append(gemini_provider.tool_result_message(tool_call, cut_off))
                 continue
-            recovery.complete_tool_round()
+            recovery.complete_tool_round(calls)
             for tool_call in tool_calls:
                 tool_name, tool_input = gemini_provider.tool_call_request(tool_call)
                 if tool_name == FINISH_REPLY:

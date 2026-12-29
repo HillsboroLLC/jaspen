@@ -1723,6 +1723,17 @@ def _find_snapshot_by_id(snapshot_state, snapshot_id, fallback_thread_id=None):
     return None
 
 
+def page_selected_scorecard_id(session, thread_data, first):
+    """The id of the scorecard the page has selected: the member's choice, an adopted what-if, or the first one."""
+    result = session.get('result') if isinstance(session, dict) and isinstance(session.get('result'), dict) else {}
+    return str(
+        result.get('selected_scorecard_id')
+        or (thread_data or {}).get('adopted_scenario_id')
+        or (first or {}).get('id')
+        or ''
+    ).strip() or None
+
+
 def _current_scorecards(user_id, thread_id, session, thread_data):
     """The project's scorecards as the page shows them, and which is selected.
 
@@ -1733,14 +1744,8 @@ def _current_scorecards(user_id, thread_id, session, thread_data):
     peers = _thread_peer_scorecards(
         user_id, thread_id, legacy_session=session, legacy_thread_data=thread_data,
     )
-    result = session.get('result') if isinstance(session, dict) and isinstance(session.get('result'), dict) else {}
     first = peers[0] if peers else None
-    selected_id = str(
-        result.get('selected_scorecard_id')
-        or (thread_data or {}).get('adopted_scenario_id')
-        or (first or {}).get('id')
-        or ''
-    ).strip() or None
+    selected_id = page_selected_scorecard_id(session, thread_data, first)
     return {
         'baseline': first,
         'snapshots': peers,
