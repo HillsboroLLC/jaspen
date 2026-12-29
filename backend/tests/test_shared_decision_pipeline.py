@@ -1288,7 +1288,13 @@ def test_single_and_batch_use_identical_judge_contract_and_outputs(app, monkeypa
         assert stable(single[key]) == stable(batch[0][key])
 
 
-def test_paraphrases_and_approval_timestamps_have_one_decision_identity(app):
+def test_saved_fact_wording_and_approval_timestamps_do_not_change_the_match_but_new_words_do(app):
+    """How a saved fact was quoted and when the rubric was approved never matter.
+
+    Until Dec 29 2026 the user's other words did not matter either. The judge now
+    reads them all, so a match without them could return a score that had never
+    seen what the user just added.
+    """
     from app.decision_fingerprint import scoring_fingerprint
     from app.decision_facts import normalize_option_facts
     from app.decision_kits import get_decision_kit
@@ -1324,15 +1330,18 @@ def test_paraphrases_and_approval_timestamps_have_one_decision_identity(app):
         option_key="hospital", attributes=a, rubric=rubric_a, objective="balanced",
         decision_kit="rfp_bid", decision_kit_version=1,
     )
-    assert scoring_fingerprint(**base, evidence_corpus="Bond approval is pending.") == scoring_fingerprint(
-        **{**base, "attributes": b, "rubric": rubric_b},
-        evidence_corpus="Waiting for surety confirmation.",
+    said = "Bond approval is pending."
+    assert scoring_fingerprint(**base, evidence_corpus=said) == scoring_fingerprint(
+        **{**base, "attributes": b, "rubric": rubric_b}, evidence_corpus="  Bond approval\n is pending. ",
+    )
+    assert scoring_fingerprint(**base, evidence_corpus=said) != scoring_fingerprint(
+        **base, evidence_corpus=f"{said}\n\nWe also lost our estimator.",
     )
     changed = normalize_option_facts({
         "capacity_draw": {"value": "$5M", "source": "user", "evidence": "Bond is $5M"},
     }, kit=kit)
     assert scoring_fingerprint(**base, evidence_corpus="a") != scoring_fingerprint(
-        **{**base, "attributes": changed}, evidence_corpus="b",
+        **{**base, "attributes": changed}, evidence_corpus="a",
     )
 
 
@@ -1678,6 +1687,7 @@ def test_batch_reuses_the_org_judgment_for_identical_canonical_state(app, monkey
         option_key="single-thread-key", option_name="Boulder",
         attributes=attributes, rubric=rubric, objective="balanced",
         decision_kit=None, decision_kit_version=None,
+        evidence_corpus="Boulder: Revenue is $1.2M.",
     )
     scored_names = []
 

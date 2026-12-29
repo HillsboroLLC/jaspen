@@ -23,3 +23,22 @@ test('reused scorecard identifies provenance, free reuse, and offers fresh scori
     optionKey: 'option-b',
   });
 });
+
+test('a double click on Score fresh sends one scoring request', async () => {
+  const chat = require('fs').readFileSync(require('path').join(__dirname, 'JaspenChat.jsx'), 'utf8');
+  const start = chat.indexOf('const handleScoreFresh = async');
+  const body = chat.slice(start, chat.indexOf('const refreshThreadWbs', start));
+  let finish;
+  const Jaspen = { scoreFresh: jest.fn(() => new Promise((resolve) => { finish = resolve; })) };
+  const scoreDrainingRef = { current: false };
+  const scoreFresh = new Function(
+    'sessionId', 'currentSessionId', 'scoreDrainingRef', 'Jaspen', 'refreshBundle', 'showToast',
+    `${body}\nreturn handleScoreFresh;`,
+  )('thread', null, scoreDrainingRef, Jaspen, jest.fn(), jest.fn());
+  const first = scoreFresh({ scorecardId: 'card' });
+  await scoreFresh({ scorecardId: 'card' });
+  expect(Jaspen.scoreFresh).toHaveBeenCalledTimes(1);
+  finish({ ok: true });
+  await first;
+  expect(scoreDrainingRef.current).toBe(false);
+});

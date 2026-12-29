@@ -57,20 +57,19 @@ def test_a_fabricated_quote_is_rejected(app):
     assert dims["financial_return"].get("evidence_references") in (None, [])
 
 
-def test_the_corpus_reaches_every_chunk(strategy):
-    """A long batch splits into chunks; each must carry the corpus or every
-    option past the first chunk silently loses its evidence."""
-    import inspect
-    src = inspect.getsource(strategy._generate_batch_scorecards)
-    assert "evidence_corpus=scoped_corpus" in src
-
-
-def test_only_user_turns_enter_the_corpus(strategy, app):
+def test_only_the_users_words_are_read_and_a_repeat_adds_nothing(app):
     """Quoting the assistant back would let the model cite its own prose as
-    evidence for its own score."""
-    import inspect
-    src = inspect.getsource(strategy._thread_user_corpus)
-    assert '"user"' in src
+    evidence for its own score. That every option's judge gets the whole text
+    is tested in test_scoring_uses_user_words.py."""
+    from app.decision_facts import user_words
+    turns = [
+        {"role": "user", "content": "Rent is $2,000."}, {"role": "assistant", "content": "Noted."},
+        {"role": "user", "content": "Score it again"}, {"role": "user", "content": "Score it again "}, None,
+    ]
+    assert user_words(turns) == "Rent is $2,000.\n\nScore it again"
+    # The latest copy stays, so the most recent answer is still the last word.
+    assert user_words([{"role": "user", "content": text} for text in ("Pick 5", "Pick 6", "Pick 5")]) == "Pick 6\n\nPick 5"
+    assert user_words(None) == ""
 
 
 def test_ai_authored_option_text_is_not_a_valid_source(strategy):

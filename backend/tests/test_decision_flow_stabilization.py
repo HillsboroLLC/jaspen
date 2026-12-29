@@ -1052,22 +1052,28 @@ def test_scored_option_cannot_be_reused_as_a_differently_named_new_option(
     assert airport_card['decision_fingerprint'] != union_card['decision_fingerprint']
     assert airport_card['meta']['reused_source_scorecard_id'] is None
 
-    # The first option remains independently reusable after the second is added.
-    union_again = agent._execute_mutation_tool(
-        'generate_scorecard', {
-            'name': 'Coffee Kiosk at Union Station',
-            'idea_description': 'Score the Union Station kiosk.',
-            'attributes': union_attributes,
-        },
-        user=test_user, user_id=test_user.id, thread_id=tid,
-    )
-    assert union_again['ok'], union_again
-    assert union_again['scorecard']['option_key'] == union_key
-    assert union_again['scorecard']['decision_fingerprint'] == union_card['decision_fingerprint']
-    assert union_again['scorecard']['meta']['reused_source_scorecard_id'] == union_card['id']
+    # The first option keeps its own identity and facts. The user wrote something new,
+    # so a request to score it is scored; asked again with nothing new, it is reused.
+    def score_union():
+        result = agent._execute_mutation_tool(
+            'generate_scorecard', {
+                'name': 'Coffee Kiosk at Union Station',
+                'idea_description': 'Score the Union Station kiosk.',
+                'attributes': union_attributes,
+            },
+            user=test_user, user_id=test_user.id, thread_id=tid,
+        )
+        assert result['ok'], result
+        assert result['scorecard']['option_key'] == union_key
+        return result['scorecard']
+
+    fresh = score_union()
+    assert fresh['meta']['reused_source_scorecard_id'] is None
+    assert score_union()['meta']['reused_source_scorecard_id'] == fresh['id']
     assert provider_calls == [
         {'build_out_cost': 85_000, 'monthly_lease': 7_200},
         {'build_out_cost': 140_000, 'monthly_lease': 12_500},
+        {'build_out_cost': 85_000, 'monthly_lease': 7_200},
     ]
 
 
@@ -1230,7 +1236,11 @@ def test_recompute_reports_changed_facts_only_when_they_changed(
     row = db.session.get(Scorecard, scored['scorecard']['id'])
     card = json.loads(json.dumps(row.data))
     if schema_version == 2:  # as saved before the option's name was part of the fingerprint
-        state = {**card['decision_state'], 'schema_version': 2, 'option_identity': card['option_key']}
+        # ... and under the scoring method of that time
+        methodology = {**card['decision_state']['methodology'], 'version': '2'}
+        state = {**card['decision_state'], 'schema_version': 2, 'option_identity': card['option_key'],
+                 'methodology': methodology}
+        state.pop('user_text')
         old = json.dumps({key: value for key, value in state.items() if key != 'option_identity'},
                          sort_keys=True, separators=(',', ':'), ensure_ascii=True, default=str)
         import hashlib
@@ -1240,6 +1250,10 @@ def test_recompute_reports_changed_facts_only_when_they_changed(
         card['attributes']['cost']['value'] = 2000
     row.data = card
     db.session.commit()
+    # Talking on does not change the facts the card was scored on.
+    sessions = load_user_sessions(test_user.id)
+    sessions[tid]['chat_history'].append({'role': 'user', 'content': 'Thanks, that helps.'})
+    assert save_user_sessions(test_user.id, sessions)
 
     response = client.post(
         f'/api/v1/strategy/threads/{tid}/scorecards/{row.id}/recommendation/recompute', headers=auth_headers)

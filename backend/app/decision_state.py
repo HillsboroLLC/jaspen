@@ -15,7 +15,7 @@ import uuid
 SCORING_STATE_SCHEMA_VERSION = 3
 OPTION_IDENTITY_SCHEMA_VERSION = 3  # the first whose fingerprint includes the option scored
 SCORING_METHODOLOGY_KEY = "jaspen-evidence-weighted-score"
-SCORING_METHODOLOGY_VERSION = "2"
+SCORING_METHODOLOGY_VERSION = "3"  # 3: the judge reads all of the user's words, not only saved facts
 
 
 def _plain(value):
@@ -326,8 +326,13 @@ def canonical_decision_state(
     decision_kit_version=None, canonical_evidence=None,
     methodology_key=SCORING_METHODOLOGY_KEY,
     methodology_version=SCORING_METHODOLOGY_VERSION,
-    model_tier=None,
+    model_tier=None, evidence_corpus=None, user_text=None,
 ):
+    """What a score depends on. ``evidence_corpus`` is the user's text the judge reads.
+
+    ``user_text`` is that text's identity as a stored card recorded it, for
+    comparing the card with itself after the conversation has moved on.
+    """
     facts = {}
     assumptions = []
     for key, raw in sorted((attributes or {}).items()):
@@ -379,9 +384,13 @@ def canonical_decision_state(
         {"name": name} if name else
         {"key": explicit_key} if explicit_key else None
     )
+    if evidence_corpus is not None:
+        user_text = hashlib.sha256(" ".join(str(evidence_corpus).split()).encode()).hexdigest()
     return {
         "schema_version": SCORING_STATE_SCHEMA_VERSION,
         "option_identity": option_identity,
+        # Absent on cards scored before the judge's text was part of the match.
+        **({"user_text": user_text} if user_text else {}),
         "facts": facts,
         "evidence": evidence,
         "assumptions": assumptions,

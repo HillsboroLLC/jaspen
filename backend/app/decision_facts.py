@@ -638,6 +638,21 @@ def extract_candidate_facts(text, kit):
     return candidates
 
 
+def _option_heading_pattern(option_name, option_names=None):
+    """Match a passage headed by an option: a label (``Option A:``), a number, or a known option name."""
+    names = {str(value or "").strip() for value in [option_name, *(option_names or [])]} - {""}
+    if not names:
+        return None
+    heading = "|".join(re.escape(value) for value in sorted(names, key=len, reverse=True))
+    return re.compile(
+        rf"(?im)(?:^|(?<=[.!?])\s+|\n+)"
+        rf"(?P<header>(?:"
+        rf"(?P<label>(?:option|vendor|bid|proposal|alternative)\s+[A-Za-z0-9_-]+(?:\s+[^:\n.]{{1,100}})?\s*:"
+        rf"|(?:\d+|[A-Z])[.)]\s*[^:\n.]{{1,100}}\s*:)"
+        rf"|(?:{heading})(?=\s*(?::|[-–—]|\.|\b(?:has|offers|requires|costs|is|can|cannot|will)\b))[^\n]{{0,100}}?(?::|\.)))",
+    )
+
+
 def option_fact_text(source_text, option_name=None, option_names=None):
     """Return one option's complete user-authored section.
 
@@ -649,19 +664,8 @@ def option_fact_text(source_text, option_name=None, option_names=None):
     name = str(option_name or "").strip()
     if not source or not name:
         return source
-    names = [str(value or "").strip() for value in (option_names or [])]
-    if name not in names:
-        names.append(name)
-    names = sorted({value for value in names if value}, key=len, reverse=True)
-    heading = "|".join(re.escape(value) for value in names)
-    if heading:
-        marker = re.compile(
-            rf"(?im)(?:^|(?<=[.!?])\s+|\n+)"
-            rf"(?P<header>(?:"
-            rf"(?:option|vendor|bid|proposal|alternative)\s+[A-Za-z0-9_-]+(?:\s+[^:\n.]{{1,100}})?\s*:"
-            rf"|(?:\d+|[A-Z])[.)]\s*[^:\n.]{{1,100}}\s*:"
-            rf"|(?:{heading})(?=\s*(?::|[-–—]|\.|\b(?:has|offers|requires|costs|is|can|cannot|will)\b))[^\n]{{0,100}}?(?::|\.)))",
-        )
+    marker = _option_heading_pattern(name, option_names)
+    if marker:
         matches = list(marker.finditer(source))
         for index, match in enumerate(matches):
             start = match.start("header")
@@ -681,6 +685,74 @@ def option_fact_text(source_text, option_name=None, option_names=None):
     clauses = [part.strip() for part in re.split(r"(?<=[.!?])\s+|\n+", source) if part.strip()]
     matches = [part for part in clauses if name.lower() in part.lower()]
     return "\n".join(matches)
+
+
+def user_words(turns, max_chars=20000):
+    """Everything the user wrote in a conversation, newest last.
+
+    Assistant turns are left out: quoting them back would let the model cite its
+    own prose as evidence. A message sent again says nothing new, so only its
+    latest copy is kept; a double click or a retry therefore reads the same.
+    """
+    texts = [
+        str(turn.get("content") or "").strip() for turn in (turns if isinstance(turns, list) else [])
+        if isinstance(turn, dict) and str(turn.get("role") or "").strip().lower() == "user"
+    ]
+    words = "\n\n".join(reversed(dict.fromkeys(text for text in reversed(texts) if text)))
+    # A long conversation keeps its latest words, the ones the score is about.
+    return words[-max_chars:]
+
+
+def option_quotable_text(source_text, option_name=None, option_names=None):
+    """The user's words that may count as evidence for one option.
+
+    The judge reads everything the user said. This leaves out only passages laid
+    out under a different option's own heading, so one option's facts cannot be
+    credited to another. Lines that cover several options, and anything not
+    clearly another option's, stay.
+    """
+    source = str(source_text or "")
+    name = str(option_name or "").strip()
+    marker = _option_heading_pattern(name, option_names) if name else None
+    others = sorted({str(value or "").strip() for value in (option_names or [])} - {"", name}, key=len, reverse=True)
+    if not marker or not others:
+        return source.strip()
+
+    def belongs_to_another(passage):
+        # Longest names first, so "Boulder expansion" is not read as "Boulder".
+        text, found = passage.casefold(), set()
+        for value in sorted([name, *others], key=len, reverse=True):
+            if value.casefold() in text:
+                found.add(value)
+                text = text.replace(value.casefold(), " ")
+        return bool(found) and name not in found
+
+    kept = []
+    # The other option's heading the current line sits under, and whether that
+    # heading introduces the whole block below it or only more deeply nested lines.
+    under, whole_block = None, False
+    for line in source.split("\n"):
+        body = re.sub(r"^[\s>*#•–-]+", "", line)
+        depth = (len(line) - len(line.lstrip()), bool(re.match(r"\s*[*•–-]\s", line)))
+        headings = list(marker.finditer(body))
+        if not headings:
+            if body.strip() and under is not None and (whole_block or depth > under):
+                continue
+            under = None
+            kept.append(line)
+            continue
+        under = None
+        starts = [match.start("header") for match in headings] + [len(body)]
+        own = [body[:starts[0]]]
+        for match, start, end in zip(headings, starts, starts[1:]):
+            if not belongs_to_another(body[start:end]):
+                own.append(body[start:end])
+            elif end == len(body):
+                under = depth
+                whole_block = bool(match.group("label")) or not body[match.end("header"):].strip()
+        if "".join(own).strip():
+            kept.append("".join(own))
+    return "\n".join(kept).strip()
 
 
 def normalize_option_facts(

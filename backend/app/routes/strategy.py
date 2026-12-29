@@ -23,7 +23,9 @@ from app.decision_facts import (
     ground_option_user_evidence,
     normalize_option_facts,
     option_evidence_identities,
+    option_quotable_text,
     readable_assumptions,
+    user_words,
 )
 from app.evidence_references import attach_evidence_references, reference_supports_decision
 from app.models import Scorecard, UsageEvent, User
@@ -3324,6 +3326,7 @@ def _generate_jaspen_scorecard(
     kit_context=None,
     option_key=None,
     option_name=None,
+    other_option_names=None,
     _attempt=0,
     _failed_attempt_usages=None,
     _retry_issue=None,
@@ -3468,39 +3471,49 @@ def _generate_jaspen_scorecard(
     # back empty and every dimension reading as "inferred", which looked like
     # the model paraphrasing when it was really the wrong text being searched.
     #
-    # `evidence_corpus` carries the user's own input. It is shown to the model
-    # so there is real language available to quote, and verification runs
-    # against the same text, so a quote counts only when it demonstrably
-    # appears in what the user provided.
+    # `evidence_corpus` carries everything the user said, for every caller. The
+    # judge reads all of it, because people often give several options' facts
+    # on one line. Saved facts and notes add to those words; they never stand in
+    # for them, since what was saved may be a fraction of what was said.
     attributes = dict(attributes or {})
     context_notes = [dict(note) for note in (context_notes or []) if isinstance(note, dict)]
-    canonical_quotes = [
-        str(entry.get("evidence") or "").strip()
-        for entry in attributes.values()
-        if isinstance(entry, dict) and str(entry.get("evidence") or "").strip()
+    user_text = str(evidence_corpus or "").strip()
+    option_label = str(option_name or project_description or "").strip()
+    other_options = [
+        value for value in dict.fromkeys(str(item or "").strip() for item in (other_option_names or []))
+        if value and value.casefold() != option_label.casefold()
     ]
-    canonical_quotes.extend(
-        str(note.get("evidence") or "").strip()
-        for note in context_notes
-        if str(note.get("evidence") or "").strip()
-    )
-    # Once facts are canonical, the judge sees those facts and only their
-    # verified provenance excerpts. Unnormalized conversation prose cannot
-    # become a hidden scoring input or invalidate fingerprint reuse.
-    option_has_canonical_facts = bool(attributes or any(note.get("scope") != "decision" for note in context_notes))
-    if not option_has_canonical_facts and evidence_corpus:
-        canonical_quotes.append(str(evidence_corpus).strip())
-    corpus_text = "\n".join(dict.fromkeys(canonical_quotes))
+    # An assumed value's basis is Jaspen's wording, not evidence, so it stays
+    # out of the text that can be quoted. It is still listed as an assumption.
+    def missing_from_user_text(quote):
+        return " ".join(quote.casefold().split()) not in " ".join(user_text.casefold().split())
+
+    saved_quotes = "\n".join(dict.fromkeys(
+        quote for item in [*attributes.values(), *context_notes]
+        if isinstance(item, dict) and str(item.get("source") or "").strip().lower() != "assumed"
+        and (quote := str(item.get("evidence") or "").strip()) and missing_from_user_text(quote)
+    ))
+    corpus_text = "\n".join(part for part in (user_text, saved_quotes) if part)
+    # A quote counts only if it is in the text the judge was given and is not
+    # laid out under a different option.
     verification_text = _evidence_verification_text(
-        "" if option_has_canonical_facts else project_description, corpus_text,
+        "" if corpus_text or attributes or context_notes else project_description,
+        f"{option_quotable_text(user_text, option_label, other_options)}\n{saved_quotes}",
     )
     # The judge sees one stable identity string in both single and batch mode.
     # Agent-authored summaries and queue descriptions are presentation fields;
     # admitting them here made otherwise identical evaluations diverge.
-    judge_description = str(option_name or project_description or "").strip()
+    judge_description = option_label
     source_material_section = (
         "\nSource material (the user's own words, quote ONLY from here):\n"
         f'"""\n{corpus_text}\n"""\n'
+        f"Whose facts are whose: you are judging only {json.dumps(judge_description, ensure_ascii=False)}."
+        + (f" The user is also considering: {', '.join(json.dumps(value, ensure_ascii=False) for value in other_options)}." if other_options else "")
+        + " The user may refer to an option in other words than its name, and may give several options' facts "
+          "on one line. Use what the user said about this option, including its part of a line that covers several "
+          "options, and what applies to the whole decision. What the user said about another option is context for "
+          "comparison, never evidence for this one. Never report something as missing or not provided when the "
+          "user gave it anywhere in this text.\n"
         if corpus_text else ""
     )
 
@@ -3641,7 +3654,7 @@ The executive_summary must read like a concise leadership briefing. It should ne
         analysis_prompt += (
             "\n\nCANONICAL STRUCTURED FACTS (authoritative; do not recompute metrics):\n"
             + json.dumps(structured_context, indent=2, default=str)
-            + "\nJudge the weighted criteria from these canonical facts and attributed context notes. Treat a user-stated context note as evidence for the criteria named in affects, cite its exact excerpt, and never claim there is no information about a fact the user stated. The source excerpts are provenance for those inputs, not an independent input. "
+            + "\nJudge the weighted criteria from the user's own words in the source material together with these saved facts and attributed context notes. The saved facts may cover only part of what the user said. Treat a user-stated context note as evidence for the criteria named in affects, cite its exact excerpt, and never claim there is no information about a fact the user stated. "
               "For every approved gate, judge PASS, FAIL, or UNKNOWN and cite the exact relevant excerpt from canonical_gate_evidence in evidence, with a rationale in basis. "
               "Return top-level gates as [{key,status,confidence,source,evidence,basis}] for approved gate criteria only. "
               "Do not emit attributes, metrics, a recommendation, or any arithmetic; code supplies those."
@@ -3677,7 +3690,7 @@ The executive_summary must read like a concise leadership briefing. It should ne
                 routing_signals=routing_signals, structured_context=structured_context,
                 attributes=attributes, context_notes=context_notes, decision_kit=decision_kit,
                 decision_kit_version=decision_kit_version, kit_context=kit_context,
-                option_key=option_key, option_name=option_name, _attempt=1,
+                option_key=option_key, option_name=option_name, other_option_names=other_option_names, _attempt=1,
                 _failed_attempt_usages=[generation_usage], _retry_issue=issue,
             )
         failure = UngroundedScorecardJudgment(issue)
@@ -3739,7 +3752,7 @@ The executive_summary must read like a concise leadership briefing. It should ne
                 routing_signals=routing_signals, structured_context=structured_context,
                 attributes=attributes, context_notes=context_notes, decision_kit=decision_kit,
                 decision_kit_version=decision_kit_version, kit_context=kit_context,
-                option_key=option_key, option_name=option_name, _attempt=1,
+                option_key=option_key, option_name=option_name, other_option_names=other_option_names, _attempt=1,
                 _failed_attempt_usages=[generation_usage], _retry_issue=str(exc),
             )
         exc.jaspen_usage = {
@@ -3802,7 +3815,7 @@ The executive_summary must read like a concise leadership briefing. It should ne
                 routing_signals=routing_signals, structured_context=structured_context,
                 attributes=attributes, context_notes=context_notes, decision_kit=decision_kit,
                 decision_kit_version=decision_kit_version, kit_context=kit_context,
-                option_key=option_key, option_name=option_name, _attempt=1,
+                option_key=option_key, option_name=option_name, other_option_names=other_option_names, _attempt=1,
                 _failed_attempt_usages=[generation_usage], _retry_issue=str(exc),
             )
         exc.jaspen_usage = {
@@ -3859,29 +3872,11 @@ The executive_summary must read like a concise leadership briefing. It should ne
 
 
 
-def _thread_user_corpus(user_id, thread_id, *, max_chars=20000):
-    """The user's own words in this thread, for evidence capture.
-
-    Only `user` turns. Quoting the assistant back would let the model cite its
-    own prose as evidence for its own score, which is the circularity the
-    verification step exists to prevent.
-    """
+def _thread_user_corpus(user_id, thread_id):
+    """The user's own words in this thread (see ``user_words``)."""
     try:
         session = _thread_sessions(user_id, thread_id).get(thread_id)
-        if not isinstance(session, dict):
-            return ""
-        turns = session.get("chat_history")
-        if not isinstance(turns, list):
-            return ""
-        parts = [
-            str(t.get("content") or "").strip()
-            for t in turns
-            if isinstance(t, dict)
-            and str(t.get("role") or "").strip().lower() == "user"
-            and str(t.get("content") or "").strip()
-        ]
-        corpus = "\n\n".join(parts)
-        return corpus[-max_chars:] if len(corpus) > max_chars else corpus
+        return user_words(session.get("chat_history")) if isinstance(session, dict) else ""
     except Exception:
         return ""
 
@@ -3944,6 +3939,7 @@ def _generate_batch_scorecards(
     decision_kit_version=None,
     kit_context=None,
     reuse_lookup=None,
+    other_option_names=None,
 ):
     """Score each option through the canonical single-option orchestration.
 
@@ -3966,12 +3962,13 @@ def _generate_batch_scorecards(
 
     kit = get_decision_kit(decision_kit, decision_kit_version) if decision_kit else None
     app = current_app._get_current_object()
+    known_names = [str(item.get("name")).strip() for item in ideas] + list(other_option_names or [])
 
     def score_one(item):
         name = str(item.get("name") or "").strip()
         description = str(item.get("description") or "").strip() or name
         scoped_corpus = option_fact_text(
-            evidence_corpus, name, [idea.get("name") for idea in ideas]
+            evidence_corpus, name, known_names
         ) or str(evidence_corpus or "")
         rejected_fields = list(item.get("rejected_attributes") or [])
         attributes = normalize_option_facts(
@@ -3996,12 +3993,13 @@ def _generate_batch_scorecards(
             gates=(rubric or {}).get("criteria") or [],
             decision_kit=decision_kit, decision_kit_version=decision_kit_version,
             model_tier=(model_selection or {}).get("model_type"),
+            evidence_corpus=evidence_corpus,
         )
         fingerprint = scoring_fingerprint(
             option_key=option_key, option_name=name, attributes=attributes,
             rubric=rubric, objective=strategy_objective,
             decision_kit=decision_kit, decision_kit_version=decision_kit_version,
-            evidence_corpus=scoped_corpus,
+            evidence_corpus=evidence_corpus,
             model_tier=(model_selection or {}).get("model_type"),
         )
         with app.app_context():
@@ -4019,7 +4017,8 @@ def _generate_batch_scorecards(
                     strategy_objective=strategy_objective,
                     rubric=rubric,
                     return_usage=True,
-                    evidence_corpus=scoped_corpus,
+                    # Everything the user said; the scorer works out whose is whose.
+                    evidence_corpus=evidence_corpus,
                     attributes=attributes,
                     context_notes=context_notes,
                     decision_kit=decision_kit,
@@ -4027,6 +4026,7 @@ def _generate_batch_scorecards(
                     kit_context=kit_context,
                     option_key=option_key,
                     option_name=name,
+                    other_option_names=known_names,
                 )
             if not isinstance(card, dict) or card.get("jaspen_score") is None:
                 return None, usage
@@ -4273,6 +4273,7 @@ def analyze_project():
             objective=strategy_objective, gates=(legacy_rubric or {}).get('criteria') or [],
             decision_kit=legacy_decision_kit, decision_kit_version=legacy_decision_kit_version,
             model_tier=model_selection.get('model_type'),
+            evidence_corpus=legacy_evidence_corpus,
         )
         provisional_fp = scoring_fingerprint(
             option_key=provisional_option_key, option_name=requested_name,
@@ -4373,6 +4374,7 @@ def analyze_project():
                 objective=strategy_objective, gates=(legacy_rubric or {}).get('criteria') or [],
                 decision_kit=legacy_decision_kit, decision_kit_version=legacy_decision_kit_version,
                 model_tier=model_selection.get('model_type'),
+                evidence_corpus=legacy_evidence_corpus,
             )
             analysis['decision_state'] = analysis_state
             analysis['decision_fingerprint'] = scoring_fingerprint(
@@ -4456,6 +4458,9 @@ def analyze_project():
                     kit_context=(current_session or {}).get('kit_context') if isinstance((current_session or {}).get('kit_context'), dict) else {},
                     option_key=provisional_option_key,
                     option_name=requested_name,
+                    other_option_names=[
+                        str(card.get('project_name') or card.get('name') or '').strip() for card in existing_peers
+                    ],
                 ),
                 operation_type='scorecard_generation',
                 prompt_family='scorecard',
@@ -8094,6 +8099,8 @@ def score_batch_queued(thread_id):
             for index, _idea in enumerate(ideas_to_generate)
         ]
         client = get_llm_client()
+        # Read once: a message sent while the batch runs was not part of these scores.
+        user_text = _thread_user_corpus(user_id, thread_id)
 
         from ..scorecards import find_scorecard_by_fingerprint, reuse_provenance
         reuse_organization_id = (
@@ -8140,7 +8147,7 @@ def score_batch_queued(thread_id):
                 'decision_kit': decision_kit,
                 'decision_kit_version': decision_kit_version,
                 'kit_context': session.get('kit_context') if isinstance(session.get('kit_context'), dict) else {},
-                '_evidence_corpus': _thread_user_corpus(user_id, thread_id),
+                '_evidence_corpus': user_text,
                 '_force_recommendation': True,
                 'timestamp': generated_at,
                 'createdAt': generated_at,
@@ -8163,7 +8170,7 @@ def score_batch_queued(thread_id):
                 objective=strategy_objective,
                 decision_kit=decision_kit,
                 decision_kit_version=decision_kit_version,
-                evidence_corpus=_thread_user_corpus(user_id, thread_id),
+                evidence_corpus=user_text,
                 option_name=name,
                 model_tier=model_selection.get('model_type'),
             )
@@ -8175,6 +8182,7 @@ def score_batch_queued(thread_id):
                 gates=(rubric or {}).get('criteria') or [],
                 decision_kit=decision_kit, decision_kit_version=decision_kit_version,
                 model_tier=model_selection.get('model_type'),
+                evidence_corpus=user_text,
             )
             scorecard['decision_state_reusable'] = state_is_reusable(scorecard['decision_state'])
 
@@ -8228,11 +8236,14 @@ def score_batch_queued(thread_id):
                     return_usage=True,
                     # What the user actually said, so quotes have somewhere real to
                     # come from and verification has somewhere real to look.
-                    evidence_corpus=_thread_user_corpus(user_id, thread_id),
+                    evidence_corpus=user_text,
                     decision_kit=decision_kit,
                     decision_kit_version=decision_kit_version,
                     kit_context=session.get('kit_context') if isinstance(session.get('kit_context'), dict) else {},
                     reuse_lookup=reuse_lookup,
+                    other_option_names=[
+                        str(card.get('project_name') or card.get('name') or '').strip() for card in existing_peers
+                    ],
                 )
                 if not any(
                     isinstance(card, dict) and card.get('jaspen_score') is not None
@@ -12747,11 +12758,13 @@ def recompute_decision_recommendation(thread_id, scorecard_id):
     from ..decision_fingerprint import scoring_fingerprint
     from ..decision_state import scorecard_scoring_name
     current_fp = scoring_fingerprint(
+        # The same stored card is compared with itself, so use the versions and the user's text it was scored under.
         schema_version=(card.get('decision_state') or {}).get('schema_version'),
+        methodology_version=((card.get('decision_state') or {}).get('methodology') or {}).get('version'),
         option_key=card.get('option_key'), option_name=scorecard_scoring_name(card),
         attributes=card.get('attributes'), rubric=session.get('scoring_rubric'), objective=session.get('strategy_objective'),
         decision_kit=session.get('decision_kit'), decision_kit_version=session.get('decision_kit_version'),
-        evidence_corpus=_thread_user_corpus(user_id, thread_id), facts_text=card.get('project_description'),
+        user_text=(card.get('decision_state') or {}).get('user_text'), facts_text=card.get('project_description'),
         model_tier=((card.get('meta') or {}).get('model_type') if isinstance(card.get('meta'), dict) else None),
     )
     if card.get('facts_changed') or current_fp != card.get('decision_fingerprint'):

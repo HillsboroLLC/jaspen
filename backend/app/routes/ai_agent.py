@@ -135,6 +135,7 @@ from app.decision_facts import (
     option_evidence_identities,
     option_fact_text,
     readable_assumptions,
+    user_words,
 )
 from app.decision_kits import get_decision_kit, normalize_decision_kit
 from app.connector_store import get_connector_settings, get_thread_sync_profile, update_thread_sync_profile
@@ -8739,34 +8740,11 @@ def _trigger_post_mutation_sync(user_id, thread_id, project_wbs):
 
 
 
-def _thread_user_corpus(user_id, thread_id, *, max_chars=20000, project=None):
-    """The user's own words in this thread, newest-last, for evidence capture.
-
-    Only `user` turns are included. Quoting the assistant back would let the
-    model cite its own prose as evidence for its own score, which is exactly
-    the circularity the verification step exists to prevent.
-    """
+def _thread_user_corpus(user_id, thread_id, *, project=None):
+    """The user's own words in this thread (see ``user_words``)."""
     try:
-        sessions = _project_sessions(user_id, thread_id, project) or {}
-        session = sessions.get(thread_id)
-        if not isinstance(session, dict):
-            return ""
-        turns = session.get("chat_history")
-        if not isinstance(turns, list):
-            return ""
-        parts = []
-        for turn in turns:
-            if not isinstance(turn, dict):
-                continue
-            if str(turn.get("role") or "").strip().lower() != "user":
-                continue
-            text = str(turn.get("content") or "").strip()
-            if text:
-                parts.append(text)
-        corpus = "\n\n".join(parts)
-        # Keep the most recent context when a thread runs long: the latest turns
-        # are the ones the current score is about.
-        return corpus[-max_chars:] if len(corpus) > max_chars else corpus
+        session = (_project_sessions(user_id, thread_id, project) or {}).get(thread_id)
+        return user_words(session.get("chat_history")) if isinstance(session, dict) else ""
     except Exception:
         # Evidence capture is additive; never cost a scorecard over it.
         return ""
@@ -11414,7 +11392,7 @@ def _execute_mutation_tool(tool_name, tool_input, *, user, user_id, thread_id, v
             objective=strategy_objective,
             decision_kit=decision_kit,
             decision_kit_version=decision_kit_version,
-            evidence_corpus=scoped_evidence_corpus,
+            evidence_corpus=evidence_corpus,
             canonical_evidence=shared_evidence,
             facts_text=idea_description,
             option_name=requested_name,
@@ -11431,6 +11409,7 @@ def _execute_mutation_tool(tool_name, tool_input, *, user, user_id, thread_id, v
             decision_kit_version=decision_kit_version,
             canonical_evidence=shared_evidence,
             model_tier=model_selection.get("model_type"),
+            evidence_corpus=evidence_corpus,
         )
         if (
             rescore_id
@@ -11501,7 +11480,7 @@ def _execute_mutation_tool(tool_name, tool_input, *, user, user_id, thread_id, v
                     rubric=rubric,
                     return_usage=True,
                     # The user's own turns, not the summary this tool wrote.
-                    evidence_corpus=scoped_evidence_corpus,
+                    evidence_corpus=evidence_corpus,
                     attributes=attributes,
                     context_notes=context_notes,
                     decision_kit=decision_kit,
@@ -11509,6 +11488,7 @@ def _execute_mutation_tool(tool_name, tool_input, *, user, user_id, thread_id, v
                     kit_context=session.get("kit_context") if isinstance(session.get("kit_context"), dict) else {},
                     option_key=option_key,
                     option_name=requested_name,
+                    other_option_names=other_option_names,
                 ),
                 operation_type="score_next",
                 prompt_family='scorecard',

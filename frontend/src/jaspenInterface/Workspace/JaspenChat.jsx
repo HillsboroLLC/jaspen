@@ -2465,7 +2465,9 @@ const drainScoreQueue = async (tid, queuedItems = []) => {
 
 const handleScoreFresh = async ({ scorecardId, optionKey } = {}) => {
   const tid = sessionId || currentSessionId;
-  if (!tid || (!scorecardId && !optionKey)) return;
+  // One scoring request at a time, so a double click is charged once.
+  if (!tid || (!scorecardId && !optionKey) || scoreDrainingRef.current) return;
+  scoreDrainingRef.current = true;
   try {
     const result = await Jaspen.scoreFresh(tid, { scorecardId, optionKey });
     if (result?.ok === false) throw new Error(result?.error || 'Scoring failed.');
@@ -2475,6 +2477,8 @@ const handleScoreFresh = async ({ scorecardId, optionKey } = {}) => {
       actionLabel: 'Retry',
       onAction: () => void handleScoreFresh({ scorecardId, optionKey }),
     });
+  } finally {
+    scoreDrainingRef.current = false;
   }
 };
 
