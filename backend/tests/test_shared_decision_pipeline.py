@@ -919,40 +919,6 @@ def test_model_overall_math_is_ignored_and_missing_values_stay_null(app, monkeyp
     assert all(value is None for value in card["component_scores"].values())
 
 
-def test_unsupported_numeric_chat_claim_is_removed(app):
-    from app.routes.ai_agent import _sanitize_assistant_numeric_claims
-
-    reply = _sanitize_assistant_numeric_claims(
-        "The verified score is 72. ROI should be 18.5%.",
-        user_message="",
-        session={"result": {"id": "a", "jaspen_score": 72}},
-    )
-    assert "72" in reply
-    assert "18.5%" not in reply
-
-    wrong_context = _sanitize_assistant_numeric_claims(
-        "The win probability is 25%. ROI is 25%.",
-        user_message="The win probability is 25%.",
-        session={},
-    )
-    assert "win probability is 25%" in wrong_context
-    assert "ROI is 25%" not in wrong_context
-
-    derived = _sanitize_assistant_numeric_claims(
-        "$42M leaves $48M of your $90M headroom.",
-        user_message="Contract value is $42M and maximum headroom is $90M.",
-        session={},
-    )
-    assert "$48M" not in derived and "leaves" not in derived
-
-    quoted = _sanitize_assistant_numeric_claims(
-        "The user stated the contract value is $42M.",
-        user_message="The user stated the contract value is $42M.",
-        session={},
-    )
-    assert "$42M" in quoted
-
-
 def test_score_it_now_bypasses_first_turn_confirmation_when_rubric_is_ready(app):
     from app.routes import ai_agent as agent
     ready = {"scoring_rubric": {
@@ -1273,23 +1239,6 @@ def test_proposed_rubric_is_not_self_approved_and_same_turn_score_approves(app, 
         "generate_scorecard", user_turn_count=1, mutations_this_turn=0,
         user_message="Score it now", user_request_quote="Score it now", session=session,
     ) is None
-
-
-def test_gate_narration_uses_only_canonical_result(app):
-    from app.routes.ai_agent import _sanitize_assistant_numeric_claims
-    actions = [{"result": {"scorecard": {"gates": [
-        {"key": "epic", "label": "Epic integration", "status": "fail"},
-    ]}}}]
-    corrected = _sanitize_assistant_numeric_claims(
-        "The Epic integration gate passes. Continue evaluation.", actions=actions,
-    )
-    assert "Epic integration: FAIL." in corrected
-    assert "gate passes" not in corrected
-    premature = _sanitize_assistant_numeric_claims(
-        "The SBE gate fails. Continue evaluation.", actions=[],
-    )
-    assert "SBE gate fails" not in premature
-    assert "Continue evaluation" in premature
 
 
 def test_single_and_batch_use_identical_judge_contract_and_outputs(app, monkeypatch):

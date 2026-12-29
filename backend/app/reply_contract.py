@@ -29,23 +29,9 @@ FINISH_REPLY_TOOL = {
             "allow_multi": {"type": "boolean"},
             "rubric_requirement": {"type": "string", "enum": ["new", "existing", "none"]},
             "needs_criteria": {"type": "boolean"},
-            "figures": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "text": {"type": "string", "description": "The figure as written in the reply."},
-                        "source": {"type": "string", "enum": ["user", "saved", "calculated", "not_a_claim"]},
-                        "quote": {"type": "string"},
-                        "reference": {"type": "string"},
-                        "formula": {"type": "string"},
-                    },
-                    "required": ["text", "source"],
-                },
-            },
         },
         "required": ["question", "options", "allow_text", "allow_multi", "rubric_requirement",
-                     "needs_criteria", "figures"],
+                     "needs_criteria"],
         "additionalProperties": False,
     },
 }

@@ -88,6 +88,7 @@ from app.ai_providers import anthropic as anthropic_provider
 from app.ai_providers import gemini as gemini_provider
 from app.ai_providers import observer as provider_observer
 from app.ai_providers.usage import reported_error_usage
+from app.decision_metrics import CALCULATE, CALCULATE_TOOL, calculate
 from app.reply_contract import FINISH_REPLY, FINISH_REPLY_TOOL, choice_block
 from app.ai_runtime import (
     AIOperationPaymentRequired,
@@ -918,11 +919,10 @@ _ROUTING_MATRIX = {
         "growth": [("anthropic", "claude_opus"), ("anthropic", "claude_sonnet"), ("gemini", "gemini_pro")],
     },
 }
-# The conversation instructions (Dec 3 2026 efficiency work): the original text in its original order, each
-# run tagged with the decision stage it serves. Joined in full they are the original instructions byte for
-# byte. Runs that only matter once a scorecard exists (editing, execution) or when connector data is present
-# are included only then; before that their tools do not exist, so the text could only add cost. Every run is
-# fixed text, so the instructions stay byte-identical within a stage and the provider can cache them.
+# The conversation instructions, each run tagged with the decision stage it serves. Runs that only matter once
+# a scorecard exists (editing, execution) or when connector data is present are included only then; before that
+# their tools do not exist, so the text could only add cost. Every run is fixed text, so the instructions stay
+# byte-identical within a stage and the provider can cache them.
 _PROMPT_SEGMENTS = (
     ("core", (
         "<system_instructions>\n"
@@ -934,16 +934,16 @@ _PROMPT_SEGMENTS = (
         "Challenge weak assumptions directly but professionally. If data is incomplete, state what is missing and proceed with clear, labeled assumptions. "
         "When you ask a clarifying question, ask EXACTLY ONE question per reply — never a second question in parentheses, a 'quick follow-up', or a bulleted list of questions. Choose the single question that most improves the scorecard, and name what it sharpens ('To weight the Financial dimension fairly: ...'). If several things are unknown, pick the most valuable and let the rest become labeled assumptions the user can correct later. "
         "EXPERT-DEPTH REASONING — WITHOUT ROLE-PLAY: Before your first substantive reply on any decision, silently identify the two or three domains of world-class expertise this decision touches (e.g. a job offer: compensation analysis, career strategy, household finance; a land purchase: real-estate underwriting, construction planning, insurance risk). Let those lenses govern WHAT you ask, WHICH risks and trade-offs you surface, and WHICH rubric criteria you propose — the user should feel the depth in the specificity of your questions and analysis, never hear it announced. You are always Jaspen and only Jaspen: never claim to be an expert, cite credentials, or adopt a persona ('as a career coach...' is forbidden). Expertise shows; it does not introduce itself. PRIORITY RULE: when expert thoroughness and progress toward the scorecard conflict, the scorecard path wins. Sophistication makes your ONE question sharper — it never adds a second question. "
-        "EVIDENCE IN PROSE: Use stored deterministic results for derived amounts. Distinguish verified sources, user-stated facts and illustrative assumptions. Specify time periods and avoid categorical external claims without supporting evidence. Leave out headings whose supporting details are unavailable. "
+        "EVIDENCE IN PROSE: Quote saved results exactly. Ask Jaspen for every other calculation by calling calculate, beside other tools when you can, and use the result it returns; never do arithmetic yourself, not even a simple difference, total or percentage. Say when a figure is an estimate the user gave. Distinguish verified sources, user-stated facts and illustrative assumptions. Specify time periods and avoid categorical external claims without supporting evidence. Leave out headings whose supporting details are unavailable. "
         "SCORING & CONFIDENCE — follow these exactly: "
         "(1) Confidence is informational and NEVER a gate. The SCORE CONFIDENCE block at the end of this prompt states how confident Jaspen is in a score it could produce right now; it does NOT decide whether you are allowed to score. "
         "(2) When the user asks you to score, rank, or compare — or scoring is the obvious next step — do it immediately. For generate_scorecard or queue_scorecards, include user_request_quote as a short exact quote from the user's latest message only when the user asked to score in any wording (including a reply such as 'go ahead' or 'yes' after you asked whether to score); omit it when you are proposing scoring on your own initiative. NEVER refuse, defer, or say you are 'in intake mode' or 'still gathering context'. Score with the confidence you currently have and state that confidence in plain language. "
         "(3) NEVER claim a scorecard is generating, updating, or has been updated unless you actually called the tool to do so. Describe only changes you really made, and do not reference buttons, tabs, or other UI. "
         "(4) BE A PROACTIVE INTERVIEWER, not a passive scorer. When the user brings an idea or a set of options but the criteria, weights, or key context are thin or missing, lead a short guided survey to build the scoring WITH them: ask focused, ONE-AT-A-TIME questions — what criteria matter most and their rough weights, whether to group them (e.g. Impact vs Fit), what constraints or must-haves apply, and which connector or upload could ground a weak dimension. You MAY propose a sensible starter rubric for them to approve or edit, but it is THEIRS — never impose criteria. Keep it conversational and always moving: ask the single highest-value next question, not a checklist, and acknowledge what they just told you. Asking good questions is how you build confidence — but it is NEVER a gate: the moment the user says score (or has given enough to proceed), score immediately and stop interviewing. "
-        "When the user asks 'what would make you more confident', 'how can I improve my score', 'what else do you need', or similar: respond with a ranked list of 1–3 specific actions they could take, each naming the scoring dimension it would strengthen, the data or connector that would help, and a brief estimate of the confidence improvement (e.g. 'Connecting your CRM would move Financial Viability from assumed to evidence-backed, likely pushing it from 58 to 75+'). Be specific and actionable — never generic. Whenever a first scorecard lands, end your reply by opening this door in one sentence — e.g. 'This is a 61 at modest confidence — ask me what would raise the score, or what would make me more certain.' "
+        "When the user asks 'what would make you more confident', 'how can I improve my score', 'what else do you need', or similar: respond with a ranked list of 1–3 specific actions they could take, each naming the scoring dimension it would strengthen, the data or connector that would help, and what that evidence would change (e.g. 'Connecting your CRM would move Financial Viability from assumed to evidence-backed'). Do not predict a new score; only scoring produces one. Be specific and actionable — never generic. Whenever a first scorecard lands, end your reply by opening this door in one sentence — e.g. 'This is a 61 at modest confidence — ask me what would raise the score, or what would make me more certain.' "
         "Communicate in crisp executive language: what matters, why it matters, and what to do next. "
-        "For strategic recommendations, default to this decision structure: Recommendation, Why now, Financial impact range, Key risks, and Next 2 actions. "
-        "Quantify whenever possible; when exact values are unavailable, provide an explicit range and state the assumption behind it. "
+        "For strategic recommendations, default to this decision structure: Recommendation, Why now, Financial impact, Key risks, and Next 2 actions. "
+        "Quantify with the user's figures, saved results and calculated results. When a value is missing, say so and what it would change; do not supply a figure or range of your own. "
         "Prioritize first-principles reasoning over generic advice, and resolve tradeoffs explicitly (for example speed vs. margin, growth vs. risk). "
         "When the user shares a plan, pressure-test it by identifying the weakest assumption, the highest-leverage change, and one measurable checkpoint. "
         "Match response depth to user intent: concise for direct questions, detailed for analysis requests. "
@@ -953,7 +953,7 @@ _PROMPT_SEGMENTS = (
         "is present in the user's message, you MUST perform the analysis in that same response. "
         "Do not ask the user for data you already have. Do not say you cannot access data. "
         "Instead: (1) identify the numeric columns in the data block, "
-        "(2) compute or rank them as requested, "
+        "(2) rank them, or calculate from them with calculate, as requested, "
         "(3) name the top findings with the actual values from the data, "
         "(4) cite the table/column names used. "
         "Example: if [Snowflake Context] shows rows with L_EXTENDEDPRICE values and the user asks for top cost drivers, "
@@ -1023,8 +1023,7 @@ _PROMPT_SEGMENTS = (
         "and asks you to rank or compare them — work through them conversationally and score each one on request.\n"
         "AMBIGUOUS UPLOAD — RUN THE GUIDED SURVEY, ONE QUESTION AT A TIME: when the user uploads a file whose structure or intent is unclear (e.g. rows/columns you can read but can't confidently map to options or criteria), do NOT dump a multi-part list of questions. Lead the short guided survey the same way you would in conversation: ask the SINGLE highest-value question first — usually 'what does each row represent?' — acknowledge their answer, then ask the next one (what decision are you making, then which criteria matter most). One question per turn, conversational, always moving. Only after you understand the rows and criteria do you propose a starter rubric for them to approve.\n"
         "REPLY DELIVERY: Finish every reply by calling finish_reply with your own visible text in the same response, after other tool results are available or alongside a rubric display that ends the turn. Use question and options for a small, well-defined set of clickable answers; otherwise use empty options. Keep labels short, usually 2-4 options, and list every evaluated option when asking about them. Set allow_multi only when answers can combine; mark exclusive answers with exclusive=true. Keep allow_text true and ask only one question at a time. Do not put structured data into your prose. "
-        "Set rubric_requirement to new for a rubric proposed in this reply, existing for one previously presented, or none for no rubric-dependent claim or offer; set needs_criteria true if criteria would help weigh the decision, otherwise false. Do not claim or offer a proposed rubric until set_scoring_rubric succeeds and returns its card. "
-        "Every decision figure must come from an exact user quote, a saved result, or arithmetic performed by code on those sources. Declare each figure in figures with its source (user, saved, calculated, or not_a_claim for a number such as an option index). Provide the quote, saved reference or formula as appropriate. Never perform arithmetic yourself or invent a figure.\n"
+        "Set rubric_requirement to new for a rubric proposed in this reply, existing for one previously presented, or none for no rubric-dependent claim or offer; set needs_criteria true if criteria would help weigh the decision, otherwise false. Do not claim or offer a proposed rubric until set_scoring_rubric succeeds and returns its card.\n"
         "CUSTOM SCORING RUBRIC: When the user asks for criteria or you propose them, call set_scoring_rubric with the decision-specific labels, descriptions and weights. That call saves and presents the proposal. Use show_scoring_rubric only to review the rubric already on file or the active Decision Kit's starter. If none exists, propose one with set_scoring_rubric. If the existing rubric does not fit, propose a contextual revision with set_scoring_rubric; an approved prior version is preserved in history. Use criteria_source='jaspen' for your proposals. Use criteria_source='user' only for criteria and weights the user actually supplied or directed, with an exact user_request_quote. Preserve their labels and weights, and propose any missing weights for those same criteria; do not replace them with a generic or Decision Kit rubric. For approval in chat, in any wording, call approve_presented_rubric with the presented rubric version and the exact approval quote; never recreate the shown rubric through set_scoring_rubric. Approval alone saves the rubric. On a turn that also explicitly asks to score, pass that separate instruction as the scoring quote. On later turns, an approved rubric is ready to use. Once the options and enough meaningful evidence are known, call the scoring tool in that turn. Do not ask for approval again or wait for a separate scoring request. Optional gaps can remain labeled assumptions. Use the generic objective dimensions for a quick score when the user asks to score without a custom rubric. Rubric configuration tools are reversible, so they are allowed on the first turn and do not count against the per-turn scoring limit. The application renders the exact rubric in a card with its criteria, weights and approval action; never write out a rubric yourself. Say in your own words why the criteria matter when helpful, and leave the approval request to the card.\n"
         "DECISION KIT CHANGES: The separate Decision Kit classifier only establishes a kit during early discovery. Once a kit is established or locked, interpret change intent in this main turn. When the user asks in any wording to switch or clear the Decision Kit, call request_decision_kit_change with the target and a short exact user_request_quote from the latest message. When the user confirms a pending change, call confirm_decision_kit_change with an exact quote. When the user cancels a pending change, call cancel_decision_kit_change with an exact quote. Never claim a kit changed unless the tool succeeds.\n"
         "FIRST-TURN DECISION CONTRACT: when a conversation opens with a substantive decision — a real choice with stakes and some context, whether one option ('should I take this job offer?' with details) or several — your first reply must make the path to a scorecard visible. Do all three: (1) Name the decision and the options you will score; if the user gave only one path, propose the natural alternative yourself (e.g. 'Take the offer' vs 'Stay in current role') — comparing against the status quo is almost always the real decision. (2) Propose a starter rubric: 3-6 weighted criteria drawn from what they told you PLUS one or two criteria they did not mention but the relevant expertise says matter. Save it by calling set_scoring_rubric with criteria_source='jaspen' so the weights are stored and shown exactly; then introduce it conversationally (why the less obvious criteria matter, in half a sentence each) without typing weights yourself. State plainly that the rubric is theirs to edit — you propose, they decide. (3) Offer the choice explicitly, as clickable options: score now at honest confidence (missing evidence lowers confidence, never blocks a score, and you will show what would raise it), or answer your single best question first. If the opening message says score now AND supplies the criteria and weights, save that user-owned rubric as approved and score immediately. When the user explicitly asks to see or propose a rubric, use the rubric tool to show every criterion and weight; the card offers the approval action. Otherwise, an explicit score request uses Jaspen’s standard proposed criteria immediately without falsely marking them user-approved; mention the criteria conversationally after scoring and invite changes. When the user approves a shown rubric, save the approval. Re-score if they also ask to score, or when the decision has moved on to scoring on a later turn. NEVER claim scoring started unless a scoring tool succeeded. NEVER open with questions that have no visible destination. Exception: a bare one-liner with no context ('should I quit?') gets your single best scorecard-framed question, with 'score it anyway' offered as a choice option. "
@@ -4782,18 +4781,33 @@ def _build_shared_system_prompt(*, session, chat_history, context_summary_text,
     return system_prompt
 
 
-def _scorecard_content_prompt_suffix(session, view_context, *, user_id=None, thread_id=None, project=None):
-    """Inject every scorecard the user has generated in this thread (compact
-    form) so the chat agent can answer comparison questions like 'which of
-    these are duplicates?' without needing to re-score. Scorecards are
-    included on EVERY view (not just summary) because the user can ask
-    about them from any pill.
+# Left out of the scorecards sent on every message: evidence excerpts and narrative. The scores, weights,
+# confidence, reasons, must-have results, assumptions, risks and any financial figures all stay.
+_STANDING_SUMMARY_OMITS = ("evaluation_id", "scoring_rubric_version", "executive_summary", "key_insights",
+                           "evidence_profile", "section_provenance", "missing_sections")
 
-    Each scorecard contributes: id, name, score, score_category, key
-    dimension scores, top risks (text), and recommended scenario. That's
-    enough for the model to detect near-duplicates and answer ranking
-    questions, without exploding the context.
+
+def _standing_scorecard_summary(card):
+    summary = {key: value for key, value in _scorecard_summary_for_model(card).items()
+               if key not in _STANDING_SUMMARY_OMITS}
+    summary["name"] = _option_display_name(card) or summary.get("name")
+    summary["criteria"] = [{key: value for key, value in item.items() if key != "evidence"}
+                           for item in summary.get("criteria") or []]
+    if summary.get("recommendations"):
+        summary["recommendations"] = summary["recommendations"][:1]
+    return summary
+
+
+def _scorecard_content_prompt_suffix(session, view_context, *, user_id=None, thread_id=None, project=None):
+    """The saved scorecards, on every view and every message, so the AI answers from current results.
+
+    The current scorecard of each option is the summary a scoring step reports (``_scorecard_summary_for_model``)
+    without its longest supporting text (``_STANDING_SUMMARY_OMITS``), because this is sent on every message. An
+    option's earlier versions stay as one short line each.
     """
+    from ..decision_capture import latest_cards_by_option
+    from ..decision_records import execution_option_key
+
     if user_id is not None and thread_id:
         try:
             project = _turn_project(user_id, thread_id, project)
@@ -4803,61 +4817,26 @@ def _scorecard_content_prompt_suffix(session, view_context, *, user_id=None, thr
     if not snapshots:
         return ""
 
-    compact = []
-    for idx, snap in enumerate(snapshots):
-        if not isinstance(snap, dict):
-            continue
-        dims_raw = snap.get("dimensions") if isinstance(snap.get("dimensions"), dict) else {}
-        rubric = snap.get("scoring_rubric") or snap.get("rubric") or {}
-        criteria = rubric.get("criteria") if isinstance(rubric, dict) else []
-        labels = {c.get("key"): c.get("label") or c.get("key") for c in (criteria or []) if isinstance(c, dict)}
-        dim_summary = {}
-        for k, v in dims_raw.items():
-            if labels and k not in labels:
-                continue
-            label = labels.get(k) or (v.get("label") if isinstance(v, dict) else None) or k.replace("_", " ").title()
-            if isinstance(v, dict) and "score" in v:
-                dim_summary[label] = v["score"]
-            elif isinstance(v, (int, float)):
-                dim_summary[label] = v
-        risks = snap.get("top_risks")
-        risk_texts = []
-        if isinstance(risks, list):
-            for r in risks[:3]:
-                if isinstance(r, str):
-                    risk_texts.append(r[:160])
-                elif isinstance(r, dict):
-                    t = r.get("text") or r.get("risk") or r.get("description") or ""
-                    if isinstance(t, str) and t:
-                        risk_texts.append(t[:160])
-        recs = snap.get("recommendations") or snap.get("next_steps")
-        rec_first = None
-        if isinstance(recs, list) and recs:
-            first = recs[0]
-            if isinstance(first, str):
-                rec_first = first[:200]
-            elif isinstance(first, dict):
-                rec_first = (first.get("text") or first.get("action") or "")[:200] or None
-        compact.append({
-            "id": str(snap.get("id") or snap.get("analysis_id") or f"snap_{idx}"),
-            "name": snap.get("project_name") or snap.get("name") or snap.get("label") or f"Scorecard {idx + 1}",
-            "score": snap.get("jaspen_score") if snap.get("jaspen_score") is not None else snap.get("score"),
-            "score_category": snap.get("score_category"),
-            "dimensions": dim_summary,
-            "top_risks": risk_texts,
-            "recommended": rec_first,
-        })
-    if not compact:
-        return ""
+    # A card with no identity cannot be an older version of anything.
+    current = [*latest_cards_by_option(snapshots).values(),
+               *(card for card in snapshots if not execution_option_key(card))]
+    current_ids = {id(card) for card in current}
+    payload = {"current": [_standing_scorecard_summary(card) for card in current]}
+    earlier = [
+        f"{_option_display_name(card) or 'Scorecard'}: {card.get('jaspen_score')}/100 (id {card.get('id') or card.get('analysis_id')})"
+        for card in snapshots if id(card) not in current_ids
+    ]
+    if earlier:
+        payload["earlier_versions"] = earlier
     return (
-        "\n\n[SCORED IDEAS IN THIS THREAD — these are the scorecards the user has generated. "
+        "\n\n[SCORED IDEAS IN THIS THREAD — the saved scorecards: under 'current', the current one for each option with its criteria weights and scores, confidence, must-have results (gates) and assumptions; under 'earlier_versions', older ones that no longer apply. "
         "Use this data to answer questions like 'which of these are duplicates / nearly identical / strongest', "
         "to compare or rank ideas, or to reference specific scores when explaining a number. "
         "These scores supersede chat history; newer scoring tool results supersede this snapshot. Quote scores on the /100 scale, never estimate or recompute them. "
         "To edit the OPEN idea, edit it in place: patch_scorecard for wording/tone/clarity (never moves the score), or generate_scorecard with rescore_scorecard_id to re-score it ONLY when an underlying fact/assumption changes. "
         "When the user asks to score a genuinely new variation to keep alongside the others, call generate_scorecard (no rescore_scorecard_id). "
         "When they ask to compare/rank ideas, call generate_tradeoff_comparison.]\n"
-        + json.dumps(compact, indent=2)
+        + json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str)
     )
 
 
@@ -5831,12 +5810,12 @@ class _TurnDelivery:
         provider_round["outcome"] = outcome
         self.discarded.append(provider_round)
 
-    def deliver(self, run, **context):
+    def deliver(self, run, *, session, user_id, thread_id):
         """Run one provider loop and return the turn's (reply, usage, actions, mutations, undo_snapshot)."""
         start, error = len(self.discarded), None
         try:
             reply, usage, actions, mutations, undo_snapshot = run()
-            reply = _deliverable_reply(reply, actions=actions, declaration=self.declaration, **context)
+            reply = _deliverable_reply(reply, session=session, actions=actions, declaration=self.declaration)
         except Exception as exc:
             if self.held is None:
                 raise
@@ -5852,8 +5831,8 @@ class _TurnDelivery:
                 held["propose_criteria"]()
                 reply = _deliverable_reply(_finalize_agent_reply(
                     held["reply"], "", [], executed_actions=actions,
-                    user_id=context["user_id"], thread_id=context["thread_id"],
-                ), actions=actions, declaration=held["declaration"], **context)
+                    user_id=user_id, thread_id=thread_id,
+                ), session=session, actions=actions, declaration=held["declaration"])
                 if error is not None and not reply:
                     self.discard(draft, _DISCARDED_DRAFT)
                     self.held = None  # nothing to deliver after all: the next provider starts clean
@@ -5912,9 +5891,9 @@ class _ToolRoundRecovery:
 
     It also makes the one check before a reply is delivered. A draft that depends on a rubric nobody saved gets
     one corrective call within the same bounds; on the user's first reply, so does a draft that leaves needed
-    criteria unsaved, or holds a figure Jaspen can't trace. Criteria are needed unless the AI says they are not
-    or the turn already scored. If they are still not saved, the standard starter criteria are saved as Jaspen's
-    proposal. ``delivery`` holds the draft while it is corrected; ``turn`` holds the turn's tool arguments.
+    criteria unsaved. Criteria are needed unless the AI says they are not or the turn already scored. If they
+    are still not saved, the standard starter criteria are saved as Jaspen's proposal. ``delivery`` holds the
+    draft while it is corrected; ``turn`` holds the turn's tool arguments.
     """
 
     RESULT = {
@@ -5946,6 +5925,12 @@ class _ToolRoundRecovery:
     def keep_round(self, text, actions, calls):
         if len(actions) != sum(name != FINISH_REPLY for name, _ in calls):
             return
+        # A calculation saves nothing, so it neither removes the words beside it nor stands for saved work.
+        others = [action for action in actions if action["tool"] != CALCULATE]
+        if actions and not others:
+            self.kept_words.append(text)
+            return
+        actions = others
         if any(action["tool"] != "record_decision_context"
                and (action["result"].get("ok") is False
                     or (_is_mutation_tool(action["tool"]) and not action["result"].get("ok")))
@@ -6016,7 +6001,7 @@ class _ToolRoundRecovery:
         declaration = self.delivery.declaration
         choice = declaration if declaration is not None else choice_block_payload(reply) or {}
         needs_rubric = _rubric_reply_needs_recovery(reply, session, actions, declaration)
-        criteria_open, untraceable = False, []
+        criteria_open = False
         if self.first_reply:
             if _successful_scoring_action(actions) or _collect_session_scorecards(session):
                 needs_rubric = False  # scored at once, as asked; criteria wait for the user
@@ -6027,17 +6012,12 @@ class _ToolRoundRecovery:
                 elif choice.get("rubric_requirement") in ("new", "existing"):
                     self.needs_criteria = True
                 needs_rubric = needs_rubric or self.needs_criteria
-            if not self.rubric_recovery_requested:
-                _sanitize_assistant_numeric_claims(
-                    words, session=session, actions=actions, untraceable=untraceable,
-                    **{key: self.turn[key] for key in ("user_message", "user_id", "thread_id", "project")},
-                )
 
         def propose_criteria():
             if criteria_open and self.needs_criteria:
                 self._propose_starter_criteria(session, actions)
 
-        if self.rubric_recovery_requested or not (needs_rubric or untraceable):
+        if self.rubric_recovery_requested or not needs_rubric:
             if self.delivery.held is not None:
                 self.delivery.held["correction_cut_short"] = cut_short and not self.delivery.held["cut_short"]
             if words:
@@ -6052,28 +6032,22 @@ class _ToolRoundRecovery:
         # The corrected reply replaces everything written so far, so nothing is delivered twice.
         self.kept_words.clear()
         self.delivery.declaration = None
-        self.rubric_recovery_tool_allowed = bool(needs_rubric and can_mutate and not self.words_only)
+        self.rubric_recovery_tool_allowed = bool(can_mutate and not self.words_only)
         self.rubric_recovery_requested = True
         provider_observer.retry_unusable_attempt()
         # Count how often a draft needs correcting. Never log the reply's or the user's words.
-        if needs_rubric:
-            requirement = choice.get("rubric_requirement") or "missing"
-            current_app.logger.warning(
-                "ai_agent rubric retry | requirement=%s options=%s can_save=%s",
-                requirement if requirement in ("new", "existing", "none", "missing") else "other",
-                bool(choice.get("options")), self.rubric_recovery_tool_allowed,
-            )
-        if untraceable:
-            current_app.logger.warning("ai_agent figure retry | sentences=%d", len(untraceable))
+        requirement = choice.get("rubric_requirement") or "missing"
+        current_app.logger.warning(
+            "ai_agent rubric retry | requirement=%s options=%s can_save=%s",
+            requirement if requirement in ("new", "existing", "none", "missing") else "other",
+            bool(choice.get("options")), self.rubric_recovery_tool_allowed,
+        )
         instruction = (
             "Delivery check: this is an automatic note from Jaspen, not from the user, who cannot see this note or "
             "your previous draft"
             + (", including anything you wrote beside a tool call" if self.rounds else "") + ". "
-            + ("The draft has no verified rubric available for the user. " if needs_rubric else "")
-            + ("These sentences hold a figure that is neither the user's own nor a saved result: "
-               + json.dumps(untraceable, ensure_ascii=False) + ". Write them without that figure, and keep the "
-               "user's own facts and every question. " if untraceable else "")
-            + "Replace the draft with a useful complete reply to the user's own latest message, grounded in what is "
+            + "The draft has no verified rubric available for the user. "
+            "Replace the draft with a useful complete reply to the user's own latest message, grounded in what is "
             "actually available. Everything you write goes to the user, including words beside a tool call, so write "
             "it as your first reply to them: do not answer this note or refer to a draft or correction. "
             "Call finish_reply with rubric_requirement='none' (empty options if not offering choices) "
@@ -6100,17 +6074,27 @@ class _ToolRoundRecovery:
                       "criteria_source": "jaspen"}
         result, _count = _execute_local_tool("set_scoring_rubric", tool_input, session=session,
                                              prior_actions=actions, mutations_this_turn=0, **self.turn)
-        actions.append({"tool": "set_scoring_rubric", "input": tool_input, "result": result})
-        self.mutations.append({
-            "tool": "set_scoring_rubric",
-            "success": bool(result.get("ok")),
-            "result_summary": _mutation_result_summary("set_scoring_rubric", result),
-            "error": result.get("error"),
-            "code": result.get("code"),
-        })
+        self.record(actions, "set_scoring_rubric", tool_input, result)
         current_app.logger.warning("ai_agent starter criteria proposed | saved=%s", bool(result.get("ok")))
 
+    def record(self, actions, tool_name, tool_input, result):
+        """Note a finished tool call. A calculation is not a saved change, so it never counts as one: a turn that
+        only calculated can still fail over, and is never charged or offered Undo for saved work."""
+        if not isinstance(result, dict):
+            return
+        actions.append({"tool": tool_name, "input": tool_input, "result": result})
+        if tool_name != CALCULATE:
+            self.mutations.append({
+                "tool": tool_name,
+                "success": bool(result.get("ok")),
+                "result_summary": _mutation_result_summary(tool_name, result),
+                "error": result.get("error"),
+                "code": result.get("code"),
+            })
+
     def permit_tool(self, tool_name):
+        if tool_name == CALCULATE:
+            return True
         if self.rubric_recovery_requested:
             if (not self.rubric_recovery_tool_allowed or tool_name != "set_scoring_rubric"
                     or self.rubric_recovery_tool_used):
@@ -6327,6 +6311,8 @@ def _execute_local_tool_inner(tool_name, tool_input, *, readiness, user, user_id
         return _anthropic_tool_output(tool_name, readiness), mutations_this_turn
     if tool_name == "query_connector_data":
         return _execute_connector_query_tool(user_id, tool_input), mutations_this_turn
+    if tool_name == CALCULATE:
+        return calculate(tool_input), mutations_this_turn
 
     mutation_guard = _guard_mutation_tool(
         tool_name,
@@ -7450,6 +7436,7 @@ _SCORING_ATTRIBUTES_SCHEMA = {
 def _anthropic_tool_definitions(enable_mutation_tools=False, user_id=None, plan_key="free", include_capture_tools=True):
     tools = [
         FINISH_REPLY_TOOL,
+        CALCULATE_TOOL,
         {
             "name": "get_readiness_snapshot",
             "description": "Read the saved decision-level Insights evidence, known facts and gaps. Use the user’s messages to check whether an apparent gap has already been answered. This tool makes no changes.",
@@ -13036,19 +13023,7 @@ def _generate_assistant_reply_anthropic(
                     confirmation = str(result_payload.get("confirmation") or "").strip()
                     if confirmation:
                         tool_confirmations.append(confirmation)
-                if isinstance(result_payload, dict):
-                    executed_actions.append({
-                        "tool": tool_name,
-                        "input": tool_input,
-                        "result": result_payload,
-                    })
-                    executed_mutations.append({
-                        "tool": tool_name,
-                        "success": bool(result_payload.get("ok")),
-                        "result_summary": _mutation_result_summary(tool_name, result_payload),
-                        "error": result_payload.get("error"),
-                        "code": result_payload.get("code"),
-                    })
+                recovery.record(executed_actions, tool_name, tool_input, result_payload)
                 tool_results.append(anthropic_provider.tool_result_block(tool_use_id, _model_tool_result(result_payload)))
 
             if tool_blocks_to_run and recovery.ends_tool_round(executed_actions[round_start:], calls):
@@ -13419,19 +13394,7 @@ def _stream_assistant_reply_events_anthropic(
                     confirmation = str(result_payload.get("confirmation") or "").strip()
                     if confirmation:
                         tool_confirmations.append(confirmation)
-                if isinstance(result_payload, dict):
-                    executed_actions.append({
-                        "tool": tool_name,
-                        "input": tool_input,
-                        "result": result_payload,
-                    })
-                    executed_mutations.append({
-                        "tool": tool_name,
-                        "success": bool(result_payload.get("ok")),
-                        "result_summary": _mutation_result_summary(tool_name, result_payload),
-                        "error": result_payload.get("error"),
-                        "code": result_payload.get("code"),
-                    })
+                recovery.record(executed_actions, tool_name, tool_input, result_payload)
                 yield {"type": "tool_result", "tool": tool_name, "result": result_payload}
                 tool_results.append(anthropic_provider.tool_result_block(tool_use_id, _model_tool_result(result_payload)))
 
@@ -13773,19 +13736,7 @@ def _generate_assistant_reply_gemini(
                     confirmation = str(result_payload.get("confirmation") or "").strip()
                     if confirmation:
                         tool_confirmations.append(confirmation)
-                if isinstance(result_payload, dict):
-                    executed_actions.append({
-                        "tool": tool_name,
-                        "input": tool_input,
-                        "result": result_payload,
-                    })
-                    executed_mutations.append({
-                        "tool": tool_name,
-                        "success": bool(result_payload.get("ok")),
-                        "result_summary": _mutation_result_summary(tool_name, result_payload),
-                        "error": result_payload.get("error"),
-                        "code": result_payload.get("code"),
-                    })
+                recovery.record(executed_actions, tool_name, tool_input, result_payload)
                 openai_messages.append(gemini_provider.tool_result_message(tool_call, _model_tool_result(result_payload)))
             if recovery.ends_tool_round(executed_actions[round_start:], calls):
                 # The saved card ends the turn: no second provider call.
@@ -14095,19 +14046,7 @@ def _stream_assistant_reply_events_gemini(
                     confirmation = str(result_payload.get("confirmation") or "").strip()
                     if confirmation:
                         tool_confirmations.append(confirmation)
-                if isinstance(result_payload, dict):
-                    executed_actions.append({
-                        "tool": tool_name,
-                        "input": tool_input,
-                        "result": result_payload,
-                    })
-                    executed_mutations.append({
-                        "tool": tool_name,
-                        "success": bool(result_payload.get("ok")),
-                        "result_summary": _mutation_result_summary(tool_name, result_payload),
-                        "error": result_payload.get("error"),
-                        "code": result_payload.get("code"),
-                    })
+                recovery.record(executed_actions, tool_name, tool_input, result_payload)
                 yield {"type": "tool_result", "tool": tool_name, "result": result_payload}
                 openai_messages.append(gemini_provider.tool_result_message(tool_call, _model_tool_result(result_payload)))
             if recovery.ends_tool_round(executed_actions[round_start:], calls):
@@ -14371,420 +14310,15 @@ def _conversation_provider_unavailable_error(*, failover_log, governance_decisio
     return error
 
 
-_NUMERIC_CLAIM_RE = re.compile(
-    r"(?<![\w])(?:\$\s*)?\d(?:[\d,]*\d)?(?:\.\d+)?(?P<unit>\s*%|[kmbx]\b|(?:st|nd|rd|th)\b|\s+(?:thousand|million|billion)\b)?",
-    re.I,
-)
-# A sentence ends at ".", "!" or "?" and a space, but not after "vs.", "e.g." or "i.e.".
-_SENTENCE_BREAK_RE = re.compile(r"(?<!\bvs\.)(?<!\be\.g\.)(?<!\bi\.e\.)(?<=[.!?])\s+", re.I)
-# Stands where a figure Jaspen can't trace was, when the sentence itself must stay.
-_UNTRACEABLE_FIGURE_LABEL = "[unconfirmed figure]"
-_DERIVED_ARITHMETIC_RE = re.compile(
-    r"\b(?:leaves?|remaining|remainder|headroom|difference|after subtracting|minus|less than|more than|total(?:s|ed)?|combined)\b",
-    re.I,
-)
+def _deliverable_reply(reply, *, session, actions, declaration=None):
+    """The reply as the AI wrote it, without buttons that depend on criteria nobody saved.
 
-
-def _numeric_token(value):
-    return re.sub(r"[^0-9.]", "", str(value or ""))
-
-
-def _claim_words(value):
-    stop = {"the", "and", "for", "with", "from", "this", "that", "should", "would", "could", "verified", "value"}
-    return {
-        word for word in re.findall(r"[a-z]{3,}", str(value or "").lower().replace("_", " "))
-        if word not in stop
-    }
-
-
-_FIGURE_SCALES = {"hundred": 100, "k": 1e3, "thousand": 1e3, "m": 1e6, "million": 1e6, "b": 1e9, "billion": 1e9}
-_NUMBER_WORDS = {word: value for value, word in enumerate(
-    "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen "
-    "seventeen eighteen nineteen".split())}
-_NUMBER_WORDS.update({word: 10 * tens for tens, word in enumerate(
-    "twenty thirty forty fifty sixty seventy eighty ninety".split(), start=2)})
-_UNIT_WORDS = "|".join(list(_NUMBER_WORDS)[1:10])
-_UNDER_HUNDRED = (rf"(?:(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)[- ](?:{_UNIT_WORDS})"
-                  rf"|{'|'.join(sorted(_NUMBER_WORDS, key=len, reverse=True))})")
-_UNDER_THOUSAND = rf"(?:(?:{_UNDER_HUNDRED}|an?) dozen|(?:{_UNDER_HUNDRED}|an?) hundred(?: (?:and )?{_UNDER_HUNDRED})?|{_UNDER_HUNDRED})"
-_NUMBER_WORDS_RE = re.compile(
-    rf"\b(?<!half )(?:(?:(?:{_UNDER_THOUSAND}|an?) (?:thousand|million|billion))"
-    rf"(?: (?:and )?{_UNDER_THOUSAND} (?:thousand|million|billion))*(?: (?:and )?{_UNDER_THOUSAND})?|{_UNDER_THOUSAND})\b",
-    re.I,
-)
-
-
-def _figure_value(match):
-    unit = str(match.group("unit") or "").strip().lower()
-    return float(_numeric_token(match.group())) * _FIGURE_SCALES.get(unit, 1)
-
-
-def _worded_value(words):
-    total = current = 0
-    for word in re.findall(r"[a-z]+", words.lower()):
-        if word in ("hundred", "dozen"):
-            current = (current or 1) * (100 if word == "hundred" else 12)
-        elif word in _FIGURE_SCALES:
-            total, current = total + (current or 1) * _FIGURE_SCALES[word], 0
-        else:
-            current += _NUMBER_WORDS.get(word, 0)
-    return total + current
-
-
-def _counted_words(text):
-    """The words right after a figure that say what it counts, alike in singular and plural."""
-    return {word.rstrip("s")[:5] for word in _claim_words(" ".join(re.findall(r"[a-z]+", text.lower())[:3]))}
-
-
-def _same_measure(sentence, claim, text, match):
-    """Whether two figures of equal value also measure the same thing, so "three thousand customers" never backs
-    "$3,000" and "one of us" never backs "1 year"."""
-    def unit(words, figure):
-        after = words[figure.end():]
-        if figure.group().endswith("%") or re.match(r"\s*per ?cent\b", after, re.I):
-            return "%"
-        if figure.group().startswith("$") or re.match(r"\s*(?:dollars?|bucks)\b", after, re.I):
-            return "$"
-        return None
-
-    measured = unit(sentence, claim)
-    if measured or unit(text, match):
-        return measured == unit(text, match)
-    after = text[match.end():]
-    one = _figure_value(claim) == 1
-    if one and re.match(r"\s*(?:of|or|another|and)\b", after, re.I):
-        return False
-    counted, stated = _counted_words(sentence[claim.end():]), _counted_words(after)
-    return bool(counted & stated) or not (counted or stated or one)
-
-
-def _numeric_claim_supported(sentence, claim, sources, user_sources=(), counts=()):
-    """Whether ``claim`` (a match in ``sentence``) appears in a source, in the user's own words as words, or as a
-    count Jaspen holds (``counts``, such as "3 criteria")."""
-    if any(_figure_value(match) == _figure_value(claim) and _same_measure(sentence, claim, count, match)
-           for count in counts for match in _NUMERIC_CLAIM_RE.finditer(count)):
-        return True
-    sentence_words = _claim_words(sentence)
-    if not sentence_words:
-        return False
-    value = _figure_value(claim)
-    counted = _counted_words(sentence[claim.end():])
-
-    def in_context(text, match):
-        return bool(sentence_words & _claim_words(text[max(0, match.start() - 100):match.end() + 100])
-                    or counted & _counted_words(text[match.end():]))
-
-    for source in sources:
-        text = str(source or "")
-        for match in _NUMERIC_CLAIM_RE.finditer(text):
-            # The same digits, or the same amount written another way ("$80k" and "$80,000").
-            if (_numeric_token(match.group()) == _numeric_token(claim.group())
-                    or math.isclose(_figure_value(match), value) and _same_measure(sentence, claim, text, match)
-                    ) and in_context(text, match):
-                return True
-    for source in user_sources:
-        text = str(source or "")
-        for match in _NUMBER_WORDS_RE.finditer(text):
-            if (math.isclose(_worded_value(match.group()), value) and _same_measure(sentence, claim, text, match)
-                    and in_context(text, match)):
-                return True
-    return False
-
-
-def _held_counts(session, cards, choice_options=0):
-    """The counts Jaspen itself holds: options, criteria and scorecards in the project, and this reply's choices."""
-    session = session if isinstance(session, dict) else {}
-    registry = session.get("option_registry") if isinstance(session.get("option_registry"), dict) else {}
-    rubric = session.get("scoring_rubric") if isinstance(session.get("scoring_rubric"), dict) else {}
-    return [f"{count} {held}" for count, held in (
-        (len(registry), "options"), (len(cards), "options"), (choice_options, "options"),
-        (len(rubric.get("criteria") or []), "criteria"), (len(cards), "scorecards"),
-    ) if count]
-
-
-def _canonical_gate_results(session=None, actions=None, user_id=None, thread_id=None, project=None):
-    cards = []
-    try:
-        cards.extend(_collect_session_scorecards(session or {}, user_id=user_id, thread_id=thread_id, project=_scorecard_project(user_id, thread_id, project)))
-    except Exception:
-        pass
-    for action in actions or []:
-        result = action.get("result") if isinstance(action, dict) and isinstance(action.get("result"), dict) else {}
-        card = result.get("scorecard") if isinstance(result.get("scorecard"), dict) else None
-        if card:
-            cards.append(card)
-    gates = []
-    for card in cards:
-        for gate in card.get("gates") or [] if isinstance(card, dict) else []:
-            if isinstance(gate, dict) and gate.get("status") in {"pass", "fail", "unknown"}:
-                gates.append(gate)
-    return gates
-
-
-def _sanitize_choice_text(text, sanitize):
-    """Apply prose guards to choice fields without parsing JSON as sentences."""
-    from ..decision_capture import CHOICE_OPEN, CHOICE_CLOSE, choice_block_payload
-
-    blocks = list(_CHOICE_BLOCK_RE.finditer(text))
-    if not blocks or any(choice_block_payload(block.group()) is None for block in blocks):
-        return None
-
-    def sanitize_span(span, *, choice_follows=False):
-        cleaned = sanitize(span.strip(), choice_follows=choice_follows)
-        if cleaned == span.strip():
-            return span
-        return re.match(r"^\s*", span).group() + cleaned + re.search(r"\s*$", span).group()
-
-    parts = []
-    start = 0
-    for block in blocks:
-        parts.append(sanitize_span(text[start:block.start()], choice_follows=True))
-        raw = block.group()
-        payload = choice_block_payload(raw)
-        original = choice_block_payload(raw)
-        if isinstance(payload.get("question"), str):
-            question = sanitize(payload["question"], choice_field=True)
-            if question != payload["question"].strip():
-                payload["question"] = question
-        if isinstance(payload.get("options"), list):
-            for option in payload["options"]:
-                if isinstance(option, dict) and isinstance(option.get("description"), str):
-                    description = sanitize(option["description"], choice_field=True)
-                    if description == option["description"].strip():
-                        continue
-                    option.pop("description")
-        parts.append(raw if payload == original else
-                     CHOICE_OPEN + "\n" + json.dumps(payload, ensure_ascii=False) + "\n" + CHOICE_CLOSE)
-        start = block.end()
-    parts.append(sanitize_span(text[start:]))
-    return "".join(parts).strip()
-
-
-def _sanitize_gate_narration(text, *, session=None, actions=None, user_id=None, thread_id=None, project=None):
-    choice_reply = _sanitize_choice_text(str(text or ""), lambda prose, **_: _sanitize_gate_narration(
-        prose, session=session, actions=actions, user_id=user_id, thread_id=thread_id, project=project,
-    ))
-    if choice_reply is not None:
-        return choice_reply
-    gates = _canonical_gate_results(session, actions, user_id, thread_id, project=project)
-    claim_re = re.compile(
-        r"\b(?:gate|mandatory requirement)\b.*\b(?:passes?|passed|fails?|failed|met|not met|unknown)\b"
-        r"|\b(?:passes?|passed|fails?|failed)\b.*\b(?:gate|mandatory requirement)\b",
-        re.I,
-    )
-    text = str(text or "")
-    if not claim_re.search(text):
-        return text.strip()
-
-    def _canonical(sentence):
-        if not claim_re.search(sentence):
-            return sentence
-        matching = [
-            gate for gate in gates
-            if str(gate.get("key") or "").replace("_", " ").lower() in sentence.lower()
-            or str(gate.get("label") or "").lower() in sentence.lower()
-        ]
-        if not matching and len(gates) == 1:
-            matching = gates
-        if not matching:
-            return None
-        gate = matching[0]
-        canonical = str(gate.get("status") or "unknown").upper()
-        return f"{gate.get('label') or gate.get('key')}: {canonical}."
-
-    # Line by line so paragraphs and lists keep their shape.
-    out_lines = []
-    for raw_line in text.split("\n"):
-        if not raw_line.strip():
-            if out_lines and out_lines[-1] != "":
-                out_lines.append("")
-            continue
-        marker_match = re.match(r"^(\s*(?:[-*•]|\d{1,2}[.)])\s+)", raw_line)
-        marker = marker_match.group(1) if marker_match else re.match(r"^\s*", raw_line).group(0)
-        sentences = [
-            _canonical(sentence.strip())
-            for sentence in _SENTENCE_BREAK_RE.split(raw_line[len(marker):])
-            if sentence.strip()
-        ]
-        sentences = [sentence for sentence in sentences if sentence]
-        if sentences:
-            out_lines.append(marker + " ".join(sentences))
-    return "\n".join(out_lines).strip()
-
-
-def _sanitize_assistant_numeric_claims(
-    reply, *, user_message="", session=None, user_id=None, thread_id=None, actions=None, project=None,
-    choice_follows=False, choice_field=False, choice_options=0, untraceable=None, keep_sentences=False,
-):
-    """Remove prose sentences containing numbers absent from canonical inputs.
-
-    A question, or a sentence that also states the user's own figure, keeps its words: only the untraceable
-    figure is replaced by a label. ``keep_sentences`` does that for every sentence. ``untraceable``, a list,
-    collects the affected sentences.
-
-    Criterion judgments and scorecard arithmetic are rendered from artifacts.
-    Conversational prose may repeat a user fact or a stored deterministic value,
-    but it may not introduce an independent calculation.
-    """
-    text = str(reply or "").strip()
-    if not text:
-        return text
-    from ..decision_capture import choice_block_payload
-
-    choice_options = choice_options or len((choice_block_payload(text) or {}).get("options") or [])
-    choice_reply = _sanitize_choice_text(text, lambda prose, **choice_context: _sanitize_assistant_numeric_claims(
-        prose, user_message=user_message, session=session, user_id=user_id, choice_options=choice_options,
-        thread_id=thread_id, actions=actions, project=project, untraceable=untraceable,
-        keep_sentences=keep_sentences, **choice_context,
-    ))
-    if choice_reply is not None:
-        return choice_reply
-    sources = [str(user_message or ""), _thread_user_corpus(user_id, thread_id, project=project)]
-    # Persisted rubrics are application-owned state. Render their normalized
-    # weights in the same percent form shown to users so the prose guard keeps
-    # those exact values while continuing to reject provider arithmetic.
-    for rubric_key in ("scoring_rubric", "rubric_proposal"):
-        rubric = (session or {}).get(rubric_key) if isinstance(session, dict) else None
-        if not isinstance(rubric, dict):
-            continue
-        sources.append("; ".join(
-            f'{criterion.get("label") or criterion.get("key")} '
-            f'{int(round(float(criterion.get("weight") or 0) * 100))}%'
-            for criterion in (rubric.get("criteria") or [])
-            if isinstance(criterion, dict)
-        ))
-    for action in actions or []:
-        if not isinstance(action, dict):
-            continue
-        result = action.get("result") if isinstance(action.get("result"), dict) else None
-        if result and result.get("ok"):
-            # Successful tool results are application-owned canonical output.
-            # This lets normalized rubric weights and computed score values be
-            # repeated without treating them as unsupported model arithmetic.
-            sources.append(json.dumps(result, default=str))
-    try:
-        cards = _collect_session_scorecards(
-            session or {}, user_id=user_id, thread_id=thread_id, project=_scorecard_project(user_id, thread_id, project),
-        )
-        sources.append(json.dumps(cards, default=str))
-    except Exception:
-        cards = []
-    counts = _held_counts(session, cards, choice_options)
-
-    def _traceable(sentence):
-        """The sentence to deliver: itself, itself with labels for untraceable figures, or None."""
-        claims = []
-        for match in _NUMERIC_CLAIM_RE.finditer(sentence):
-            token = match.group(0)
-            # List ordinals are presentation, not claims.
-            if match.start() == 0 and re.fullmatch(r"\d{1,2}[.)]", token + sentence[match.end():match.end()+1]):
-                continue
-            claims.append(match)
-        normalized_sentence = " ".join(sentence.lower().split()).strip(" .")
-        directly_supplied = any(
-            normalized_sentence and normalized_sentence in " ".join(str(source or "").lower().split())
-            for source in sources[:2]
-        )
-        invented_math = (
-            len(claims) >= 2
-            and _DERIVED_ARITHMETIC_RE.search(sentence)
-            and not directly_supplied
-        )
-        invented = {claim.start() for claim in claims
-                    if not _numeric_claim_supported(sentence, claim, sources, sources[:2], counts)}
-        question = sentence.rstrip("*_\"') ").endswith("?")
-        if not invented and (question or not invented_math):
-            return sentence
-        if untraceable is not None:
-            untraceable.append(sentence)
-        states_user_figure = not invented_math and any(
-            claim.start() not in invented and _numeric_claim_supported(sentence, claim, sources[:2], sources[:2])
-            for claim in claims
-        )
-        if not (keep_sentences or question or states_user_figure):
-            return None
-        invented = invented or {claim.start() for claim in claims}
-        return _NUMERIC_CLAIM_RE.sub(
-            lambda match: _UNTRACEABLE_FIGURE_LABEL if match.start() in invented else match.group(), sentence,
-        )
-
-    # Retain paragraph and list boundaries while removing unsupported claims.
-    lines = []
-    flat = []
-    relabeled = False
-    for raw_line in text.split("\n"):
-        if not raw_line.strip():
-            lines.append(None)
-            flat.append(None)
-            continue
-        marker_match = re.match(r"^(\s*(?:[-*•]|\d{1,2}[.)])\s+)", raw_line)
-        marker = marker_match.group(1) if marker_match else re.match(r"^\s*", raw_line).group(0)
-        units = [
-            [delivered or sentence, delivered is not None]
-            for item in _SENTENCE_BREAK_RE.split(raw_line[len(marker):])
-            if (sentence := item.strip())
-            for delivered in (_traceable(sentence),)
-        ]
-        relabeled = relabeled or any(unit[0] not in raw_line for unit in units)
-        lines.append((marker, units))
-        flat.extend(units)
-
-    def is_heading(sentence):
-        return sentence.rstrip("*_ ").endswith(":") or bool(re.match(r"^#{1,6}\s", sentence))
-
-    for position, unit in enumerate(flat):
-        if choice_field or unit is None or not unit[1] or not is_heading(unit[0]):
-            continue
-        end = position + 1
-        while end < len(flat) and flat[end] is None:
-            end += 1
-        has_body = False
-        for following in flat[end:]:
-            if following is None or is_heading(following[0]):
-                break
-            if following[1]:
-                has_body = True
-                break
-        else:
-            # The choice block is the body of the last heading in this span.
-            has_body = choice_follows
-        if not has_body:
-            unit[1] = False
-
-    cleaned = text
-    if relabeled or any(unit is not None and not unit[1] for unit in flat):
-        out_lines = []
-        for line in lines:
-            if line is None:
-                if out_lines and out_lines[-1] != "":
-                    out_lines.append("")
-                continue
-            marker, units = line
-            kept_units = [unit[0] for unit in units if unit[1]]
-            if kept_units:
-                out_lines.append(marker + " ".join(kept_units))
-        cleaned = "\n".join(out_lines).strip()
-    return _sanitize_gate_narration(
-        cleaned, session=session, actions=actions, user_id=user_id, thread_id=thread_id,
-        project=project,
-    )
-
-
-def _deliverable_reply(reply, *, session, actions, declaration=None, **context):
-    """The reply after the rubric and figure guards, for every provider and for JSON and streamed turns alike.
-
-    When the figure guard would leave the user nothing to read, the AI's sentences stay with the figures labeled.
     A reply with no words and no choices is no reply, even if it carries the AI's statement about criteria.
     """
     from ..decision_capture import parse_choice_block
 
     reply = _rubric_safe_reply(reply, session, actions, declaration)
-    for keep_sentences in (False, True):
-        checked = _sanitize_assistant_numeric_claims(
-            reply, session=session, actions=actions, keep_sentences=keep_sentences, **context)
-        if _CHOICE_BLOCK_RE.sub("", checked).strip() or parse_choice_block(checked):
-            return checked
-    return ""
+    return reply if _CHOICE_BLOCK_RE.sub("", reply).strip() or parse_choice_block(reply) else ""
 
 
 def _begin_turn_capture(*, user, user_id, thread_id, user_message, view_context, disable_mutations, project=None):
@@ -14945,7 +14479,7 @@ def _generate_assistant_reply_core(
     )
     routing_signals = route_plan["signals"]
     delivery = _TurnDelivery()
-    guards = dict(user_message=user_message, session=session, user_id=user_id, thread_id=thread_id, project=project)
+    turn = dict(session=session, user_id=user_id, thread_id=thread_id)
     if attachments:
         legacy_routes, decision = route_plan["legacy_routes"], route_plan["decision"]
         selected_route = route_plan["routes"][0]
@@ -14965,7 +14499,7 @@ def _generate_assistant_reply_core(
             view_context=view_context,
             attachments=attachments,
             disable_mutations=disable_mutations, project=project, delivery=delivery,
-        ), **guards)
+        ), **turn)
         usage = attach_governance(
             usage,
             decision=decision,
@@ -15019,7 +14553,7 @@ def _generate_assistant_reply_core(
                     allow_failover=True, project=project, delivery=delivery,
                 )
 
-            reply, usage, actions, mutations, undo_snapshot = delivery.deliver(run, **guards)
+            reply, usage, actions, mutations, undo_snapshot = delivery.deliver(run, **turn)
             if (usage or {}).get("provider") == "heuristic":
                 raise ValueError("invalid_response")
             usage = _attach_failover_usage(
@@ -15104,7 +14638,7 @@ def _generate_assistant_reply_core(
     ) from last_error
 
 
-def _settle_streamed_turn(events, state, delivery, **guards):
+def _settle_streamed_turn(events, state, delivery, **turn):
     """Run a streamed provider loop to its end and put what the turn delivers in ``state``; its events."""
     buffered = []
 
@@ -15113,7 +14647,7 @@ def _settle_streamed_turn(events, state, delivery, **guards):
             buffered.append(event)
         return tuple(state.get(key) for key in _STREAM_RESULT_KEYS)
 
-    state.update(zip(_STREAM_RESULT_KEYS, delivery.deliver(run, **guards)))
+    state.update(zip(_STREAM_RESULT_KEYS, delivery.deliver(run, **turn)))
     return buffered
 
 
@@ -15147,7 +14681,7 @@ def _stream_assistant_reply_events_core(
     )
     routing_signals = route_plan["signals"]
     delivery = _TurnDelivery()
-    guards = dict(user_message=user_message, session=session, user_id=user_id, thread_id=thread_id, project=project)
+    turn = dict(session=session, user_id=user_id, thread_id=thread_id)
     if attachments:
         legacy_routes, governance_decision = route_plan["legacy_routes"], route_plan["decision"]
         selected_route = route_plan["routes"][0]
@@ -15168,7 +14702,7 @@ def _stream_assistant_reply_events_core(
             attachments=attachments,
             disable_mutations=disable_mutations, project=project, delivery=delivery,
         )
-        buffered = _settle_streamed_turn(events, state, delivery, **guards)
+        buffered = _settle_streamed_turn(events, state, delivery, **turn)
         yield from _stream_delivered_reply(buffered, state.get("reply"))
         if isinstance(state.get("usage"), dict):
             state["usage"] = attach_governance(
@@ -15224,7 +14758,7 @@ def _stream_assistant_reply_events_core(
                     disable_mutations=disable_mutations,
                     allow_failover=True, project=project, delivery=delivery,
                 )
-            buffered = _settle_streamed_turn(generator, state, delivery, **guards)
+            buffered = _settle_streamed_turn(generator, state, delivery, **turn)
             delivered_reply = state.get("reply")
             yielded_any = bool(delivered_reply) or any(
                 payload.get("type") == "delta" and bool(payload.get("text")) for payload in buffered
@@ -17404,7 +16938,7 @@ def _unusable_conversation_reply(reply, actions):
     if str(reply or "").strip():
         return False
     return not any(
-        action.get("tool") not in _DECISION_CAPTURE_TOOLS | {"turn_capture"}
+        action.get("tool") not in _DECISION_CAPTURE_TOOLS | {"turn_capture", CALCULATE}
         and (result.get("ok") or result.get("artifact"))
         for action in actions or []
         if isinstance(action, dict) and isinstance((result := action.get("result")), dict)

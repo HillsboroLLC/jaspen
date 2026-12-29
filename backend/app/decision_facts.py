@@ -7,8 +7,10 @@ fields; they do not get a separate fact engine.
 
 from datetime import date, datetime, timedelta
 import calendar
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 import re
+
+from .decision_metrics import read_number
 
 
 _ALIASES = {
@@ -67,26 +69,8 @@ _MONTHS = {
 _MONTHS.update({name[:3].lower(): number for name, number in list(_MONTHS.items())})
 
 
-def _decimal(value):
-    if isinstance(value, bool) or value is None:
-        return None
-    text = str(value).strip().replace(",", "").replace("$", "")
-    if not text:
-        return None
-    multiplier = Decimal(1)
-    if text[-1:].lower() in {"k", "m", "b"}:
-        multiplier = {"k": Decimal(1000), "m": Decimal(1000000), "b": Decimal(1000000000)}[text[-1].lower()]
-        text = text[:-1]
-    text = text.rstrip("%").strip()
-    try:
-        parsed = Decimal(text) * multiplier
-    except (InvalidOperation, ValueError):
-        return None
-    return parsed if parsed.is_finite() else None
-
-
 def _number(value):
-    parsed = _decimal(value)
+    parsed = read_number(value)
     if parsed is None:
         return None
     return int(parsed) if parsed == parsed.to_integral_value() else float(parsed.normalize())

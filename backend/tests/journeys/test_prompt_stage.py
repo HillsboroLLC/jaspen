@@ -279,7 +279,7 @@ def test_a_proposed_rubric_is_not_described_as_in_force(client, app, db, team, m
 
 
 def test_the_rubric_instructions_keep_the_rules_production_relies_on():
-    """The card shows the rubric. Text that types it out is cut by the number check."""
+    """The card shows the rubric, so the AI does not type it out a second time."""
     prompt = _ai()._system_prompt_prefix({})
     rules = next(line for line in prompt.split("\n") if line.startswith("CUSTOM SCORING RUBRIC"))
     assert "never write out a rubric yourself" in rules

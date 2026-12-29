@@ -180,10 +180,10 @@ def _clip(value, limit=_CONTENT_LIMIT):
     return text if len(text) <= limit else text[:limit - 1].rstrip() + '…'
 
 
-def _latest_cards_by_option(record):
-    payload = record.record if isinstance(record.record, dict) else {}
+def latest_cards_by_option(cards):
+    """The current scorecard of each option: its latest one, from cards listed oldest first."""
     latest = {}
-    for card in payload.get('scorecards') or []:
+    for card in cards or []:
         if isinstance(card, dict):
             key = execution_option_key(card)
             if key:
@@ -314,7 +314,7 @@ def decision_facts(user, thread_id, *, today=None, session_row=None):
     derived = option_dispositions(
         record, session=session_row, scorecard_rows=record_scorecard_rows(record, session_row),
     )
-    cards = _latest_cards_by_option(record)
+    cards = latest_cards_by_option(record.record.get('scorecards') if isinstance(record.record, dict) else [])
 
     scenarios = getattr(session_row, 'scenarios_json', None) if session_row is not None else None
     scenarios = scenarios if isinstance(scenarios, dict) else {}

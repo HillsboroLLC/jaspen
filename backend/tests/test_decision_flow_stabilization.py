@@ -1736,19 +1736,11 @@ def test_proposed_rubric_is_visible_with_weights_before_approval(app, db, test_u
         user_message='Help me evaluate this option.', session=session,
     )
     action = {'tool': 'set_scoring_rubric', 'result': result}
-    reply = agent._finalize_agent_reply(
-        'Please review the proposed rubric.', '', [],
-        user_id=test_user.id, thread_id=tid, executed_actions=[action],
-    )
-    reply = agent._sanitize_assistant_numeric_claims(
-        reply + '\n' + result['confirmation'], user_message='Help me evaluate this option.',
-        session=session, user_id=test_user.id, thread_id=tid, actions=[action],
-    )
     agent._apply_rubric_action_to_session(session, [action])
 
     assert result['rubric']['approval_status'] == 'proposed'
-    assert 'Financial Value weight 60%' in reply
-    assert 'Delivery Confidence weight 40%' in reply
+    assert 'Financial Value weight 60%' in result['confirmation']
+    assert 'Delivery Confidence weight 40%' in result['confirmation']
     assert session['scoring_rubric']['presented_at']
 
 
@@ -2435,20 +2427,6 @@ def test_failed_fact_grounding_blocks_same_turn_rescore(app, db, test_user, monk
     assert 'did not re-score' in blocked['error']
 
 
-def test_numeric_guard_allows_persisted_rubric_weights_but_rejects_model_math(app):
-    _, agent = modules()
-    session = {'scoring_rubric': {'approval_status': 'proposed', 'criteria': [
-        {'key': 'value', 'label': 'Financial Value', 'weight': 0.6},
-        {'key': 'delivery', 'label': 'Delivery Confidence', 'weight': 0.4},
-    ]}}
-    reply = agent._sanitize_assistant_numeric_claims(
-        'Financial Value 60%. Delivery Confidence 40%. $42M leaves $48M of your $90M headroom.',
-        user_message='', session=session, actions=[],
-    )
-    assert 'Financial Value 60%' in reply and 'Delivery Confidence 40%' in reply
-    assert '$42M' not in reply and '$48M' not in reply and '$90M' not in reply
-
-
 def test_first_turn_score_now_with_user_owned_rubric_scores_immediately(app, db, test_user, monkeypatch):
     strategy, agent = modules()
     tid = 'first-turn-score-now'
@@ -2717,7 +2695,7 @@ def test_scorecard_attribute_endpoint_uses_the_same_canonical_alias_migration(
     }
 
 
-def test_successful_queue_keeps_the_ai_reply_and_unverified_gate_claims_are_still_removed(app):
+def test_successful_queue_keeps_the_ai_reply(app):
     _, agent = modules()
     action = {'tool': 'queue_scorecards', 'result': {
         'ok': True,
@@ -2727,11 +2705,8 @@ def test_successful_queue_keeps_the_ai_reply_and_unverified_gate_claims_are_stil
         'Option A passes its surety gate. The cards are coming.', '', [],
         user_id='u', thread_id='t', executed_actions=[action],
     )
-    # Queueing succeeded, so the AI's reply stands (no code-written confirmation)...
+    # Queueing succeeded, so the AI's reply stands (no code-written confirmation).
     assert reply == 'Option A passes its surety gate. The cards are coming.'
-    # ...and the gate safeguard still removes a gate result nothing has computed.
-    cleaned = agent._sanitize_gate_narration(reply, session={}, actions=[action])
-    assert cleaned == 'The cards are coming.'
 
 
 def test_blocked_queue_reply_requires_rubric_approval_instead_of_claiming_it_was_queued(app, test_user):

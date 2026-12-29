@@ -1,4 +1,4 @@
-"""The one check before a first reply is delivered: criteria, untraceable figures and who pays for a discarded draft.
+"""The one check before a first reply is delivered: saved criteria and who pays for a discarded draft.
 
 Scripted providers only. ``_install_reply_rounds`` answers each provider call with the next round and fails on an
 unexpected extra call, so the number of rounds is also the number of calls allowed.
@@ -24,7 +24,6 @@ from tests.journeys.test_turn_project_tools import (  # noqa: F401  (fixtures)
 
 DECISION = "Should we keep our current partner or open a depot? We have three weeks and two technicians."
 PROSE = "Reliability and cash flow are the main trade-offs."
-LABEL = "[unconfirmed figure]"
 BOTH = [pytest.param(stream, provider, id=f"{'stream' if stream else 'json'}-{provider}")
         for stream in (False, True) for provider in ("anthropic", "gemini")]
 
@@ -160,7 +159,7 @@ def test_starter_criteria_never_replace_the_users_own(client, app, db, team, mon
 
 def test_a_later_turn_is_not_asked_to_state_anything(client, app, db, team, monkeypatch):
     _routes(monkeypatch, "anthropic")
-    calls = _install_reply_rounds(monkeypatch, [(stated(PROSE, False), []), ("Most firms earn 18%. Reliability matters.", [])])
+    calls = _install_reply_rounds(monkeypatch, [(stated(PROSE, False), []), ("Reliability matters.", [])])
     thread_id, _payload = _start(client, app, team["owner"])
     response = client.post("/api/v1/ai-agent/conversation/continue", headers=tools._headers(app, team["owner"]),
                            json={"thread_id": thread_id, "message": "Tell me more."})
@@ -168,43 +167,12 @@ def test_a_later_turn_is_not_asked_to_state_anything(client, app, db, team, monk
     assert len(calls) == 2
 
 
-# ── Figures ──
-
-@pytest.mark.parametrize("stream,provider", BOTH)
-def test_one_retry_covers_criteria_and_figures(client, app, db, team, monkeypatch, stream, provider):
-    _routes(monkeypatch, provider)
-    draft = "Most firms earn 18%. Can you hire both technicians within 30 days?"
-    retry = stated("You have 3 weeks. Can you hire both technicians in time?", True)
-    calls = _install_reply_rounds(monkeypatch, [(draft, []), (retry, [])])
-    _thread, payload = _start(client, app, team["owner"], stream=stream)
-    note = calls[1]["messages"][-1]["content"]
-    assert "Most firms earn 18%." in str(note) and "within 30 days?" in str(note) and "needs_criteria" in str(note)
-    assert len(calls) == 2 and len(_cards(payload)) == 1
-    assert payload["reply"] == retry
-
-
-@pytest.mark.parametrize("stream,provider", BOTH)
-@pytest.mark.parametrize("prose,delivered", [
-    ("You have 3 weeks. Most firms earn 18%. Can you hire both technicians within 30 days?",
-     f"You have 3 weeks. Can you hire both technicians within {LABEL} days?"),
-    ("Most firms earn 18%.", f"Most firms earn {LABEL}."),
-], ids=["question-and-fact-kept", "nothing-else-left"])
-def test_a_figure_that_survives_the_retry_is_never_shown(
-    client, app, db, team, monkeypatch, stream, provider, prose, delivered,
-):
-    _routes(monkeypatch, provider)
-    calls = _install_reply_rounds(monkeypatch, [(stated(prose, False), []), (stated(prose, False), [])])
-    _thread, payload = _start(client, app, team["owner"], stream=stream)
-    assert len(calls) == 2
-    assert payload["reply"] == stated(delivered, False)
-
-
 @pytest.mark.parametrize("stream,provider", BOTH)
 def test_a_corrected_reply_replaces_earlier_words_once(client, app, db, team, monkeypatch, stream, provider):
     """Words beside saved work reach the user through the full rewrite, never twice; the saved work stays."""
     _routes(monkeypatch, provider)
     rounds = [("I saved your staffing need.", [("set_option_attributes", COMPLETE)]),
-              (stated("Most firms earn 18%.", False), []),
+              (PROSE, []),
               (stated("I saved your staffing need. " + PROSE, False), [])]
     calls = _install_reply_rounds(monkeypatch, rounds)
     _thread, payload = _start(client, app, team["owner"], stream=stream)
@@ -213,12 +181,12 @@ def test_a_corrected_reply_replaces_earlier_words_once(client, app, db, team, mo
     assert any(m["tool"] == "set_option_attributes" and m["success"] for m in payload["mutations"])
 
 
-def test_a_statement_with_no_words_is_not_a_reply(app, db, team):
+def test_a_statement_with_no_words_is_not_a_reply(app):
     from app.routes import ai_agent
     with app.test_request_context():
-        context = dict(session={}, actions=[], user_message="", user_id=team["owner"].id, thread_id="none", project=None)
-        assert ai_agent._deliverable_reply(stated("", False), **context) == ""
-        assert ai_agent._deliverable_reply("The math so far (annual):", **context) == ""
+        assert ai_agent._deliverable_reply(stated("", False), session={}, actions=[]) == ""
+        assert ai_agent._unusable_conversation_reply("", [])
+        assert not ai_agent._unusable_conversation_reply("", [{"tool": "show_scoring_rubric", "result": {"ok": True}}])
 
 
 # ── Who pays for a discarded draft (legacy billing) ──
@@ -334,8 +302,7 @@ def test_a_failed_correction_delivers_the_held_draft_once(
     draft = PROSE + " Can you hire within 30 days?"
     held = bill([*before, (draft, []), _failed_correction(kind)])
 
-    words = f"{PROSE} Can you hire within {LABEL} days?"
-    assert held["payload"]["reply"] == (f"{SAVED[0]}\n\n{words}" if saved else words)
+    assert held["payload"]["reply"] == (f"{SAVED[0]}\n\n{draft}" if saved else draft)
     assert held["calls"] == len(before) + 2  # no other provider is asked
     assert [card["status"] for card in _cards(held["payload"])] == ["proposed"]
     # The draft is charged as the delivered reply, once; the failed attempt is Jaspen's.
@@ -361,9 +328,9 @@ def test_a_draft_that_needs_no_criteria_gets_none_when_its_correction_fails(
     client, app, db, team, monkeypatch, stream, provider,
 ):
     _routes(monkeypatch, provider)
-    _install_reply_rounds(monkeypatch, [(stated(PROSE + " Is 30 days enough?", False), []), RuntimeError("503")])
+    _install_reply_rounds(monkeypatch, [(stated(PROSE, False, "new"), []), RuntimeError("503")])
     _thread, payload = _start(client, app, team["owner"], stream=stream)
-    assert payload["reply"] == stated(f"{PROSE} Is {LABEL} days enough?", False) and _cards(payload) == []
+    assert payload["reply"].startswith(PROSE) and _cards(payload) == []
 
 
 # ── Scoring in the first turn ──
@@ -425,9 +392,9 @@ def test_a_cut_off_request_is_absorbed_like_any_discarded_response(client, app, 
 
 
 @pytest.mark.parametrize("draft,retry,delivered", [
-    (PROSE, stated(PROSE, False), 2), (stated("Most firms earn 18%. " + PROSE, False), stated(PROSE, False), 2),
+    (PROSE, stated(PROSE, False), 2),
     (PROSE, "", 1), (PROSE, RuntimeError("503 overloaded"), 1),
-], ids=["unstated", "figure", "empty-correction", "failed-correction"])
+], ids=["unstated", "empty-correction", "failed-correction"])
 def test_modern_billing_settles_only_the_delivered_attempt(app, db, team, monkeypatch, draft, retry, delivered):
     """The corrective call opens a new Phase 12 attempt, so the discarded one stays Jaspen-absorbed as before."""
     from app.billing_runtime_ai import Phase12CallRecorder
@@ -490,7 +457,6 @@ def test_finish_reply_closes_with_only_visible_choice_fields(client, app, db, te
                     {"label": "Cash flow", "exclusive": True}],
         "allow_text": True, "allow_multi": True,
         "rubric_requirement": "none", "needs_criteria": False,
-        "figures": [],
     }
     calls = _install_reply_rounds(monkeypatch, [(PROSE, [("finish_reply", declaration)])])
     thread_id, payload = _start(client, app, team["owner"], stream=stream)
@@ -521,7 +487,7 @@ def test_finish_reply_closes_with_only_visible_choice_fields(client, app, db, te
 def test_finish_reply_criteria_still_get_one_correction(client, app, db, team, monkeypatch, stream, provider):
     _routes(monkeypatch, provider)
     declaration = {"question": "", "options": [], "allow_text": True, "allow_multi": False,
-                   "rubric_requirement": "none", "needs_criteria": True, "figures": []}
+                   "rubric_requirement": "none", "needs_criteria": True}
     calls = _install_reply_rounds(monkeypatch, [(PROSE, [("finish_reply", declaration)])] * 2)
     _thread, payload = _start(client, app, team["owner"], stream=stream)
     assert len(calls) == 2
@@ -536,7 +502,7 @@ def test_finish_reply_with_display_only_rubric_preserves_the_one_call_exit(
     _routes(monkeypatch, provider)
     declaration = {"question": "Continue?", "options": [{"label": "Review evidence"}],
                    "allow_text": True, "allow_multi": False,
-                   "rubric_requirement": "existing", "needs_criteria": True, "figures": []}
+                   "rubric_requirement": "existing", "needs_criteria": True}
     _install_reply_rounds(monkeypatch, [("", [("set_scoring_rubric", RUBRIC_CRITERIA)]), (PROSE, [])])
     thread_id, _payload = _start(client, app, team["owner"], stream=stream)
     calls = _install_reply_rounds(monkeypatch, [(PROSE, [
