@@ -475,7 +475,7 @@ export function buildReportModel({ artifactType, snapshot, title, createdAt }) {
       ? (String(title || '').trim().endsWith('?') && String(title).length <= 140 ? String(title).trim() : 'Which option should we choose?')
       : `Should we pursue: ${featuredName}?`,
     summary: summaryFor({ featured, featuredName, cards, standings, verify }),
-    featured_question: featured ? `Should we commit to ${featuredName}?` : '',
+    featured_question: featured ? `Should we commit to: ${featuredName}?` : '',
     takeaway_title: 'Key takeaways',
     brand_name: 'JASPEN',
     report_label: KIT_MASTHEADS[kit] || 'DECISION REPORT',
