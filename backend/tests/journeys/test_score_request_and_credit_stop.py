@@ -162,6 +162,81 @@ def test_an_unfinished_criteria_step_says_what_went_wrong(client, db, monkeypatc
     assert changed["error"] in refusal["error"]
 
 
+@pytest.mark.parametrize("stream,provider", BOTH)
+@pytest.mark.parametrize("tool", ["queue_scorecards", "generate_scorecard"])
+@pytest.mark.parametrize("one_step", [False, True], ids=["after-refusal", "one-step"])
+def test_repeating_the_approval_does_not_turn_it_into_a_request_to_score(
+    client, db, monkeypatch, project, scoring, tool, stream, provider, one_step,
+):
+    """The real approval earlier in the message still counts after a repeat that changed nothing."""
+    approve, score = _approve(_version(project.thread_id), APPROVES), _request(tool, user_request_quote="")
+    _routes(monkeypatch, provider)
+    _install_reply_rounds(monkeypatch, [
+        *([("", [approve, approve, score])] if one_step else [("", [approve, score]), ("", [approve, score])]),
+        ("Say the word and I will score them.", [])])
+    status, payload = _send(client, project.headers, project.thread_id, APPROVES, stream)
+    assert status == 200 and payload["reply"] == "Say the word and I will score them."
+    codes = [a["result"].get("code") for a in payload["actions"] if a["tool"] == tool]
+    assert set(codes) == {"rubric_approval_only"}
+    assert not _stored(project.thread_id).get("scorecard_queue")
+
+
+@pytest.mark.parametrize("stream,provider", BOTH)
+@pytest.mark.parametrize("tool", ["queue_scorecards", "generate_scorecard"])
+@pytest.mark.parametrize("version,quote,code", [
+    ("old", MESSAGE, "rubric_changed"), (None, "the user approved it", "rubric_approval_quote_required"),
+], ids=["old-version", "misquoted"])
+def test_a_failed_repeat_approval_never_blocks_approved_criteria(
+    client, db, monkeypatch, project, scoring, tool, stream, provider, version, quote, code,
+):
+    current = project.approved()
+    _routes(monkeypatch, provider)
+    _install_reply_rounds(monkeypatch, [
+        ("", [_approve(version or current, quote)]), ("", [_request(tool, user_request_quote=ASKS)]),
+        ("Scoring now.", [])])
+    status, payload = _send(client, project.headers, project.thread_id, MESSAGE, stream)
+    assert status == 200 and payload["actions"][0]["result"]["code"] == code
+    assert _started(tool, project.thread_id, payload)
+    assert _version(project.thread_id) == current
+
+
+def test_a_failed_repeat_approval_without_a_request_says_how_to_state_one(client, db, monkeypatch, project):
+    project.approved()
+    _routes(monkeypatch, "anthropic")
+    calls = _install_reply_rounds(monkeypatch, [
+        ("", [_approve("old"), _request("queue_scorecards")]),
+        ("", [_request("queue_scorecards", user_request_quote=ASKS)]), ("Scoring now.", [])])
+    _status, payload = _send(client, project.headers, project.thread_id, MESSAGE, False)
+    refusal = _tool_results(calls[1])[1]
+    assert refusal["code"] == "rubric_approval_only" and "user_request_quote" in refusal["error"]
+    assert _started("queue_scorecards", project.thread_id, payload)
+
+
+REVISION = "set_scoring_rubric", {"criteria_source": "jaspen", "criteria": [
+    {"label": "Speed", "weight": 50}, {"label": "Cost", "weight": 50}]}
+BROKEN_REVISION = "set_scoring_rubric", {"criteria_source": "jaspen", "criteria": []}
+
+
+@pytest.mark.parametrize("change,repeat,code", [
+    (BROKEN_REVISION, None, "rubric_change_pending"),
+    (BROKEN_REVISION, "same", "rubric_change_pending"),
+    (BROKEN_REVISION, "old", "rubric_change_pending"),
+    (REVISION, None, "rubric_approval_required"),
+    (REVISION, "old", "rubric_change_pending"),
+])
+def test_an_unfinished_change_to_approved_criteria_still_blocks_scoring(
+    client, db, monkeypatch, project, scoring, change, repeat, code,
+):
+    current = project.approved()
+    _routes(monkeypatch, "anthropic")
+    steps = [change, *([_approve(current if repeat == "same" else "old")] if repeat else []),
+             _request("queue_scorecards", user_request_quote=ASKS)]
+    _install_reply_rounds(monkeypatch, [("", steps), ("Please review the criteria.", [])])
+    _status, payload = _send(client, project.headers, project.thread_id, MESSAGE, False)
+    assert payload["actions"][-1]["result"]["code"] == code
+    assert not _stored(project.thread_id).get("scorecard_queue")
+
+
 # ── A message that stops for credits ──
 
 def _assert_saved_credit_answer(thread_id):
@@ -250,6 +325,67 @@ def test_an_outage_after_a_step_that_changed_nothing_uses_the_other_provider(
     assert status == 200 and len(calls) == 3 and payload["reply"] == "Here is where that leaves you."
 
 
+LOOKUP = "query_connector_data", {"connector_type": "snowflake", "table": "sales"}
+
+
+@pytest.fixture
+def connector(monkeypatch):
+    from app.routes import ai_agent
+    monkeypatch.setattr(ai_agent, "_execute_connector_query_tool", lambda *_a, **_k: {
+        "ok": True, "tool": "query_connector_data",
+        "artifact": ai_agent._data_table_card("snowflake", "sales", [{"region": "West"}], 1)})
+
+
+def _charge(client, team, project, message, stream):
+    before = tools._balance(team["owner"])
+    status, payload = _send(client, project.headers, project.thread_id, message, stream)
+    return status, payload, before - tools._balance(team["owner"])
+
+
+@pytest.mark.parametrize("stream,provider", BOTH)
+def test_a_lookup_is_not_a_saved_change(client, db, team, monkeypatch, project, connector, stream, provider):
+    other = {"anthropic": "gemini", "gemini": "anthropic"}[provider]
+    _routes(monkeypatch, provider, other, model=MODEL)
+    read = ("", [LOOKUP])
+    _install_reply_rounds(monkeypatch, [read, _stop()])
+    status, payload, charged = _charge(client, team, project, MESSAGE, stream)
+    assert status == (200 if stream else 402) and payload["code"] == "insufficient_credits" and charged == 0
+    _assert_saved_credit_answer(project.thread_id)
+
+    _install_reply_rounds(monkeypatch, [read, RuntimeError("503 overloaded"), ("The West leads.", [])])
+    status, payload, charged = _charge(client, team, project, "Which region leads?", stream)
+    assert status == 200 and payload["reply"] == "The West leads." and charged > 0  # the other provider answered
+
+    _install_reply_rounds(monkeypatch, [read, ("The West leads.", [])])
+    status, payload, charged = _charge(client, team, project, "And now?", stream)
+    assert status == 200 and charged > 0 and not payload["undo_available"]
+    assert [m["artifact"]["type"] for m in payload["artifact_messages"]].count("data_table") == 1
+
+
+@pytest.mark.parametrize("stream,provider", BOTH)
+@pytest.mark.parametrize("failure", [_stop, lambda: RuntimeError("503 overloaded")], ids=["credits", "outage"])
+def test_a_lookup_beside_a_real_save_changes_nothing_for_the_save(
+    client, db, team, monkeypatch, project, connector, stream, provider, failure,
+):
+    """The save is kept, charged, can be undone, and is never run again by another provider."""
+    other = {"anthropic": "gemini", "gemini": "anthropic"}[provider]
+    _routes(monkeypatch, provider, other, model=MODEL)
+    calls = _install_reply_rounds(monkeypatch, [("", [REVISION, LOOKUP]), failure()])
+    status, payload, charged = _charge(client, team, project, "Weigh speed and cost equally.", stream)
+    assert status == 200 and len(calls) == 2 and charged > 0 and payload["undo_available"] is True
+    assert [c["label"] for c in _stored(project.thread_id)["scoring_rubric"]["criteria"]] == ["Speed", "Cost"]
+
+
+def test_every_tool_that_saves_is_classified_as_one(app, team, monkeypatch):
+    """A tool the AI is offered either saves (``_MUTATION_TOOLS``) or is one of these, which only read."""
+    from app.routes import ai_agent
+    monkeypatch.setattr(ai_agent, "_snowflake_allowlist", lambda *_a, **_k: ["sales"])
+    with app.test_request_context():
+        offered = {t["name"] for t in ai_agent._anthropic_tool_definitions(True, user_id=team["owner"].id)}
+    reads = {"calculate", "finish_reply", "get_data_contract", "get_readiness_snapshot", "query_connector_data"}
+    assert {name for name in offered if not ai_agent._is_mutation_tool(name)} <= reads
+
+
 # ── The same on modern billing, with real call checks and the ledger ──
 
 @pytest.fixture
@@ -305,6 +441,23 @@ def test_modern_a_stop_after_a_step_that_changed_nothing_is_absorbed(client, db,
     [operation] = _operations(_db.session, modern["org"])
     assert (operation.delivery_status, operation.charged_credits) == ("undelivered", 0)
     assert _db.session.query(AIAbsorbedUsage).filter_by(operation_id=operation.operation_id).one().absorbed_credits > 0
+
+
+@STREAMS
+@pytest.mark.parametrize("ending,code", [(_stop, "insufficient_credits"),
+                                         (lambda: RuntimeError("503 overloaded"), "analysis_unavailable")],
+                         ids=["credits", "outage"])
+def test_modern_a_lookup_without_an_answer_is_absorbed(
+    client, db, monkeypatch, modern, metered, connector, stream, ending, code,  # noqa: F811
+):
+    before = _spendable(_db.session, modern["account"])
+    metered([("", [LOOKUP]), ending()], 1000)
+    _status, payload = _send(client, modern["headers"], modern["thread"], MESSAGE, stream)
+    assert payload["code"] == code and _spendable(_db.session, modern["account"]) == before
+    metered([("", [LOOKUP]), ("The West leads.", [])], 1000)
+    _status, payload = _send(client, modern["headers"], modern["thread"], "Which region leads?", stream)
+    assert payload["reply"] == "The West leads."
+    assert _spendable(_db.session, modern["account"])[0] < before[0]  # a delivered answer is charged as before
 
 
 @STREAMS

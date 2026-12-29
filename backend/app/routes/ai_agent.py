@@ -4351,8 +4351,9 @@ def _changed_nothing(result):
 
 
 def _is_saved_change(mutation):
-    """The one meaning of "this turn changed something", for failover, the turn's charge and Undo."""
-    return bool(isinstance(mutation, dict) and mutation.get("tool") and mutation.get("success")
+    """The one meaning of "this turn changed something", for failover, the turn's charge and Undo. Reading is not
+    a change: only the tools classified as saving (``_MUTATION_TOOLS``) can make one."""
+    return bool(isinstance(mutation, dict) and _is_mutation_tool(mutation.get("tool")) and mutation.get("success")
                 and mutation.get("changed") is not False)
 
 
@@ -4423,22 +4424,30 @@ def _guard_mutation_tool(
     rubric_ready = bool(isinstance(rubric, dict) and rubric.get("criteria"))
     score_tool = normalized_tool in {"generate_scorecard", "queue_scorecards"}
     if score_tool:
+        from ..decision_state import rubric_is_approved
+        approved = rubric_ready and rubric_is_approved(rubric)
+        approvals = [action for action in prior_actions if action.get("tool") == "approve_presented_rubric"]
+        # Repeating the approval of criteria that are already approved leaves them as they were, whether the
+        # repeat succeeds or fails. It neither finishes nor undoes any other criteria step in this message.
+        repeats = [action for action in approvals
+                   if _changed_nothing(action["result"]) or (approved and not action["result"].get("ok"))]
         rubric_action = next((
             action for action in reversed(prior_actions)
             if action.get("tool") in {"set_scoring_rubric", "approve_presented_rubric"}
+            and not any(action is repeat for repeat in repeats)
         ), None)
         if rubric_action and not rubric_action["result"].get("ok"):
             problem = str(rubric_action["result"].get("error") or "").strip()
             return _tool_error(
                 f"Finish the rubric change before scoring. {problem}".strip(), code="rubric_change_pending")
         # Approving criteria never starts scoring, which spends the user's credits, unless the same message asks
-        # for it. Criteria approved before this message are simply ready to use.
-        if (rubric_action and rubric_action["tool"] == "approve_presented_rubric"
-                and not _changed_nothing(rubric_action["result"]) and not explicit_score):
+        # for it. Every approval in the message counts, not only the latest. A repeat that succeeded does not:
+        # those criteria were approved before this message and are simply ready to use.
+        if not explicit_score and any(not _changed_nothing(action["result"]) for action in approvals):
             return _tool_error(
-                "Not started: the criteria were approved in this message, and approval alone does not start scoring. "
-                f"If the message also asks to score, call {normalized_tool} again with user_request_quote set to the "
-                "user's exact words that ask for it. If it does not, leave scoring for the user to ask.",
+                "Not started: approving criteria does not start scoring. If the user's latest message also asks to "
+                f"score, call {normalized_tool} again with user_request_quote set to their exact words that ask for "
+                "it. If it does not, leave scoring for the user to ask.",
                 code="rubric_approval_only",
             )
     if score_tool and isinstance(session, dict) and session.get("_fact_update_failure"):
@@ -6177,8 +6186,8 @@ class _ToolRoundRecovery:
         current_app.logger.warning("ai_agent starter criteria proposed | saved=%s", bool(result.get("ok")))
 
     def record(self, actions, tool_name, tool_input, result):
-        """Note a finished tool call. A calculation, or a step that found its work already done, is not a saved
-        change: a turn with only those can still fail over, and is never charged or offered Undo for saved work."""
+        """Note a finished tool call. A calculation, a lookup, or a step that found its work already done is not
+        a saved change: a turn with only those can still fail over, and is never charged or offered Undo for saved work."""
         if not isinstance(result, dict):
             return
         actions.append({"tool": tool_name, "input": tool_input, "result": result})
@@ -17067,8 +17076,9 @@ def _unusable_conversation_reply(reply, actions):
     if str(reply or "").strip():
         return False
     return not any(
-        action.get("tool") not in _DECISION_CAPTURE_TOOLS | {"turn_capture", CALCULATE}
-        and ((result.get("ok") and not _changed_nothing(result)) or result.get("artifact"))
+        action.get("tool") not in _DECISION_CAPTURE_TOOLS | {"turn_capture"}
+        and ((_is_mutation_tool(action.get("tool")) and result.get("ok") and not _changed_nothing(result))
+             or result.get("artifact"))
         for action in actions or []
         if isinstance(action, dict) and isinstance((result := action.get("result")), dict)
     )
