@@ -4237,7 +4237,7 @@ def analyze_project():
         }
         legacy_evidence_corpus = (
             _thread_user_corpus(current_user_id, str(thread_id)) if thread_id
-            else project_description
+            else user_words([{'role': 'user', 'content': project_description}])
         )
         legacy_decision_kit = (current_session or {}).get('decision_kit')
         legacy_decision_kit_version = (current_session or {}).get('decision_kit_version')

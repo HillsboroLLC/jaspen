@@ -120,22 +120,82 @@ def test_saved_facts_from_elsewhere_are_added_to_the_users_words(app, monkeypatc
     assert card["dimensions"]["money"]["evidence_references"]
 
 
-@pytest.mark.parametrize("text", [
-    "Option A: Alpha. Price $11M. Option B: Beta. Price $22M. Surety declined.",
-    "Alpha: Price $11M.\nBeta: Price $22M. Surety declined.",
-    "- Alpha: Price $11M.\n- Beta:\n  - Price $22M.\n  - Surety declined.",
-    "Option A: Alpha\nPrice $11M.\nOption B: Beta\nPrice $22M.\nSurety declined.",
-])
+TWO_OPTION_LAYOUTS = {
+    "one paragraph": "Option A: Alpha. Price $11M. Option B: Beta. Price $22M. Surety declined.",
+    "one line each": "Alpha: Price $11M.\nBeta: Price $22M. Surety declined.",
+    "nested bullets": "- Alpha:\n  - Price $11M.\n- Beta:\n  - Price $22M.\n\n  - Surety declined.",
+    "labels": "Option A: Alpha\nPrice $11M.\nOption B: Beta\nPrice $22M.\nSurety declined.",
+    "labels, spaced": "Vendor A: Alpha\n\nPrice $11M.\n\nVendor B: Beta\n\nPrice $22M.\n\nSurety declined.",
+    "markdown": "## Alpha\nPrice $11M.\n\n## Beta\nPrice $22M.\n\n### Bonding\nSurety declined.",
+    "bold": "**Alpha**\n- Price $11M.\n\n**Beta**\n- Price $22M.\n\n- Surety declined.",
+    "bare names": "Alpha\nPrice $11M.\n\nBeta\nPrice $22M.\n\nSurety declined.",
+    "numbered details": "1. Alpha\nPrice $11M.\n\n2. Beta\n1. Price: $22M.\n2. Bonding: Surety declined.",
+    "other option mentioned": "Alpha\nPrice $11M.\n\nBeta\nPrice $22M.\nAlpha is cheaper.\nSurety declined.",
+    "windows line ends": "Alpha\r\nPrice $11M.\r\n\r\nBeta\r\nPrice $22M.\r\n\r\nSurety declined.",
+}
+GATED = {"approval_status": "approved", "criteria": [
+    {"key": "money", "label": "Money", "weight": 1.0},
+    {"key": "bond", "label": "Bonding available", "gate": True, "gate_rule": "Surety must approve"},
+]}
+
+
+@pytest.mark.parametrize("text", TWO_OPTION_LAYOUTS.values(), ids=TWO_OPTION_LAYOUTS)
 def test_another_options_own_passage_is_never_credited(app, monkeypatch, text):
-    strategy, prompts = judge(monkeypatch, ["Surety declined."])
-    card = strategy._generate_jaspen_scorecard(
-        None, "Alpha", "test", rubric=RUBRIC, evidence_corpus=text, option_name="Alpha", other_option_names=["Alpha", "Beta"],
-    )
-    assert source_text(prompts["Alpha"]) == text
-    assert not card["dimensions"]["money"].get("evidence_references")
-    assert "$22M" not in option_quotable_text(text, "Alpha", ["Alpha", "Beta"])
-    assert "$11M" in option_quotable_text(text, "Alpha", ["Alpha", "Beta"])
-    assert "$22M" in option_quotable_text(text, "Beta", ["Alpha", "Beta"])
+    names = ["Alpha", "Beta"]
+    alpha, beta = (option_quotable_text(text, name, names) for name in names)
+    assert "$11M" in alpha and "$22M" not in alpha and "Surety declined" not in alpha
+    assert "$22M" in beta and "Surety declined" in beta and "$11M" not in beta
+
+    # Through the real scoring function, with a judge that quotes Beta's fact for both.
+    from app.routes import strategy
+    prompts = []
+
+    def reply(messages, **_kwargs):
+        prompts.append(messages[0]["content"])
+        return json.dumps({
+            "dimensions": {"money": {"score": 20, "confidence": "high", "source": "conversation",
+                                     "rationale": "Surety declined.", "evidence": ["Surety declined."]}},
+            "gates": [{"key": "bond", "status": "fail", "evidence": ["Surety declined."], "basis": "Surety declined."}],
+        }), {"provider": "test", "total_tokens": 1}
+
+    monkeypatch.setattr(strategy, "_strategy_generate_reply", reply)
+    cards, _ = strategy._generate_batch_scorecards(
+        None, [{"name": name, "attributes": {}} for name in names], rubric=GATED, evidence_corpus=text, llm_model="test")
+    assert all(source_text(prompt) == text for prompt in prompts)
+    results = [(card["gates"][0]["status"].lower(), card["dimensions"]["money"]["score"],
+                bool(card["dimensions"]["money"].get("evidence_references"))) for card in cards]
+    assert results == [("unknown", 45, False), ("fail", 20, True)]
+
+
+@pytest.mark.parametrize("text", [
+    "Alpha: $11M.\nBeta: $22M.\nWe start in June.",
+    "- Alpha\n  - $11M\n- Beta\n  - $22M\n- Start: We start in June.",
+    "- Alpha\n  - $11M\n- Beta\n  - $22M\n\nWe start in June.",
+    "## Alpha\n$11M\n## Beta\n$22M\n## Timeline\nWe start in June.",
+    "Option A: Alpha. $11M.\nOption B: Beta. $22M.\n\nWe start in June.",
+    "My options:\n- Alpha\n- Beta\n\nWe start in June.",
+    "Alpha\nBeta\n\nWe start in June.",
+    "Beta: 45 hours, Alpha: 40 hours. We start in June.",
+], ids=["entries", "sibling bullet", "after bullets", "same-level heading", "after labels", "bulleted list", "plain list", "shared line"])
+def test_shared_words_after_another_options_stay_quotable(text):
+    for name in ("Alpha", "Beta"):
+        assert "We start in June." in option_quotable_text(text, name, ["Alpha", "Beta"])
+
+
+def test_shared_words_with_no_heading_after_a_section_are_left_out():
+    """They read exactly like the option's own, so no quote is better than a wrong one."""
+    text = "Alpha\n$11M\n\nBeta\n$22M\n\nWe start in June."
+    assert "June" not in option_quotable_text(text, "Alpha", ["Alpha", "Beta"])
+    assert "June" in option_quotable_text(text, "Beta", ["Alpha", "Beta"])
+
+
+def test_answering_with_an_options_name_does_not_claim_later_messages():
+    from app.decision_facts import user_words
+    text = user_words([{"role": "user", "content": content} for content in (
+        "Beta", "We start in June.", "Beta\n\n\n \nSurety declined.", "Budget is $30M.")])
+    kept = option_quotable_text(text, "Alpha", ["Alpha", "Beta"])
+    assert "We start in June." in kept and "Budget is $30M." in kept
+    assert "Surety declined" not in kept
 
 
 def test_shared_lines_after_an_options_line_stay_quotable():
@@ -145,6 +205,7 @@ def test_shared_lines_after_an_options_line_stay_quotable():
     assert "Hours: 40 remote, 45 hybrid." in kept
     assert "Both must start in June." in kept
     # A longer name that contains a shorter one stays its own option.
+    assert option_quotable_text(MESSAGE, RIVERSIDE, NAMES) == MESSAGE
     assert "$5" in option_quotable_text("Boulder: $5.", "Boulder", ["Boulder", "Boulder expansion"])
     assert "$5" not in option_quotable_text("Boulder: $5.", "Boulder expansion", ["Boulder", "Boulder expansion"])
 

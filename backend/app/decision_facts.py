@@ -639,7 +639,10 @@ def extract_candidate_facts(text, kit):
 
 
 def _option_heading_pattern(option_name, option_names=None):
-    """Match a passage headed by an option: a label (``Option A:``), a number, or a known option name."""
+    """Match a passage headed by an option: a label (``Option A:``), a number, or a known option name.
+
+    ``title`` matches a line that is only an option's name, with or without a label or number.
+    """
     names = {str(value or "").strip() for value in [option_name, *(option_names or [])]} - {""}
     if not names:
         return None
@@ -649,7 +652,9 @@ def _option_heading_pattern(option_name, option_names=None):
         rf"(?P<header>(?:"
         rf"(?P<label>(?:option|vendor|bid|proposal|alternative)\s+[A-Za-z0-9_-]+(?:\s+[^:\n.]{{1,100}})?\s*:"
         rf"|(?:\d+|[A-Z])[.)]\s*[^:\n.]{{1,100}}\s*:)"
-        rf"|(?:{heading})(?=\s*(?::|[-–—]|\.|\b(?:has|offers|requires|costs|is|can|cannot|will)\b))[^\n]{{0,100}}?(?::|\.)))",
+        rf"|(?:{heading})(?=\s*(?::|[-–—]|\.|\b(?:has|offers|requires|costs|is|can|cannot|will)\b))[^\n]{{0,100}}?(?::|\.)"
+        rf"|(?P<title>(?:(?:(?:option|vendor|bid|proposal|alternative)\s+[A-Za-z0-9_-]+|\d+|[A-Z])[^\w\n]+)?"
+        rf"(?:{heading})(?:[^\w\n]|_)*$)))",
     )
 
 
@@ -666,7 +671,8 @@ def option_fact_text(source_text, option_name=None, option_names=None):
         return source
     marker = _option_heading_pattern(name, option_names)
     if marker:
-        matches = list(marker.finditer(source))
+        # A bare name is not enough here: it may be an item in a list or a one-word answer.
+        matches = [match for match in marker.finditer(source) if match.group("title") is None]
         for index, match in enumerate(matches):
             start = match.start("header")
             end = matches[index + 1].start("header") if index + 1 < len(matches) else len(source)
@@ -687,18 +693,23 @@ def option_fact_text(source_text, option_name=None, option_names=None):
     return "\n".join(matches)
 
 
+_BETWEEN_MESSAGES = "\n\n\n"
+
+
 def user_words(turns, max_chars=20000):
     """Everything the user wrote in a conversation, newest last.
 
     Assistant turns are left out: quoting them back would let the model cite its
     own prose as evidence. A message sent again says nothing new, so only its
     latest copy is kept; a double click or a retry therefore reads the same.
+    Two blank lines separate messages, and never appear inside one.
     """
     texts = [
-        str(turn.get("content") or "").strip() for turn in (turns if isinstance(turns, list) else [])
+        re.sub(r"\n(?:[^\S\n]*\n){2,}", "\n\n", str(turn.get("content") or "").strip())
+        for turn in (turns if isinstance(turns, list) else [])
         if isinstance(turn, dict) and str(turn.get("role") or "").strip().lower() == "user"
     ]
-    words = "\n\n".join(reversed(dict.fromkeys(text for text in reversed(texts) if text)))
+    words = _BETWEEN_MESSAGES.join(reversed(dict.fromkeys(text for text in reversed(texts) if text)))
     # A long conversation keeps its latest words, the ones the score is about.
     return words[-max_chars:]
 
@@ -706,52 +717,117 @@ def user_words(turns, max_chars=20000):
 def option_quotable_text(source_text, option_name=None, option_names=None):
     """The user's words that may count as evidence for one option.
 
-    The judge reads everything the user said. This leaves out only passages laid
-    out under a different option's own heading, so one option's facts cannot be
-    credited to another. Lines that cover several options, and anything not
-    clearly another option's, stay.
+    The judge reads everything the user said. This leaves out what is laid out
+    under a different option, so its facts cannot be credited to this one:
+
+    - A line that is only another option's name, or a Markdown or bold heading
+      naming it, starts a section. It runs across blank lines to the next line
+      headed by an option, a Markdown heading of the same or a higher level, or
+      the end of the message. Under a bullet with nested lines, it is those lines.
+    - "Beta: $22M" is a one-line entry, with any lines nested under it. After
+      "Option B: Beta. $22M." it runs to the next blank line.
+    - Names listed one after another, with nothing under them, are only a list.
+
+    Everything else stays, including lines that cover several options. Shared
+    lines that follow a section with no heading of their own cannot be told from
+    that option's, so they are left out: better no quote than the wrong option's.
     """
     source = str(source_text or "")
     name = str(option_name or "").strip()
     marker = _option_heading_pattern(name, option_names) if name else None
-    others = sorted({str(value or "").strip() for value in (option_names or [])} - {"", name}, key=len, reverse=True)
-    if not marker or not others:
+    names = sorted({name, *(str(value or "").strip() for value in (option_names or []))} - {""}, key=len, reverse=True)
+    if not marker or len(names) < 2:
         return source.strip()
+    return _BETWEEN_MESSAGES.join(
+        kept for message in source.split(_BETWEEN_MESSAGES)
+        if (kept := _message_text_for_option(message, name, names, marker))
+    )
 
-    def belongs_to_another(passage):
+
+def _message_text_for_option(message, name, names, marker):
+    def named_in(passage):
         # Longest names first, so "Boulder expansion" is not read as "Boulder".
         text, found = passage.casefold(), set()
-        for value in sorted([name, *others], key=len, reverse=True):
+        for value in names:
             if value.casefold() in text:
                 found.add(value)
                 text = text.replace(value.casefold(), " ")
-        return bool(found) and name not in found
+        return found
 
+    def headed_by(body, match):
+        # The option a heading names: in the heading, or straight after a label ("Option B: Beta ...").
+        after = body[match.end():].lstrip(" *_").casefold()
+        follows = next((value for value in names if after.startswith(value.casefold())), None)
+        return named_in(match.group("header")) or ({follows} if follows else set())
+
+    def is_bullet(line):
+        return bool(re.match(r"\s*(?:[*•–-]|\d+[.)])\s", line))
+
+    def depth(line):
+        return len(line) - len(line.lstrip()), is_bullet(line)
+
+    lines = message.split("\n")
     kept = []
-    # The other option's heading the current line sits under, and whether that
-    # heading introduces the whole block below it or only more deeply nested lines.
-    under, whole_block = None, False
-    for line in source.split("\n"):
-        body = re.sub(r"^[\s>*#•–-]+", "", line)
-        depth = (len(line) - len(line.lstrip()), bool(re.match(r"\s*[*•–-]\s", line)))
-        headings = list(marker.finditer(body))
-        if not headings:
-            if body.strip() and under is not None and (whole_block or depth > under):
-                continue
-            under = None
+    section = None  # another option's: {"runs": "on" | "block" | "nested", "depth", "level"}
+    after_listed_name = False
+    for index, line in enumerate(lines):
+        if not line.strip():
+            if section and section["runs"] == "block":
+                section = None
             kept.append(line)
+            after_listed_name = False
             continue
-        under = None
-        starts = [match.start("header") for match in headings] + [len(body)]
-        own = [body[:starts[0]]]
-        for match, start, end in zip(headings, starts, starts[1:]):
-            if not belongs_to_another(body[start:end]):
-                own.append(body[start:end])
-            elif end == len(body):
-                under = depth
-                whole_block = bool(match.group("label")) or not body[match.end("header"):].strip()
+        body = re.sub(r"^[\s>*_#•–-]+", "", line)
+        level = len(match.group(1)) if (match := re.match(r"\s*(#+)\s", line)) else 0
+        bold = bool(re.fullmatch(r"[\s>•*-]*(?:\d+[.)]\s*)?(\*\*|__).+\1\W*", line))
+        headings = [match for match in marker.finditer(body) if headed_by(body, match)]
+        first = headings[0] if headings else None
+        only_a_name = bool(first) and not body[:first.start("header")].strip() and (
+            first.group("title") is not None
+            # "Beta:" and "Vendor B: Beta" say no more than the name.
+            or marker.fullmatch(re.sub(r"\W+$", "", body)) is not None
+        )
+        named = named_in(body)
+        if named and (only_a_name or level or bold):
+            following = next((value for value in lines[index + 1:] if value.strip()), "")
+            next_line = lines[index + 1] if index + 1 < len(lines) else ""
+            plain = not level and not bold
+            just_listed = plain and after_listed_name and (
+                not next_line.strip() or (is_bullet(line) and depth(next_line) == depth(line)))
+            after_listed_name = plain
+            if name in named:
+                section = None
+                kept.append(line)
+            elif just_listed:
+                section = None
+            else:
+                nested = is_bullet(line) and depth(following) > depth(line)
+                section = {"runs": "nested" if nested else "on", "depth": depth(line), "level": level}
+            continue
+        after_listed_name = False
+        if section and level and level <= section["level"]:
+            section = None
+        if section and section["runs"] == "nested" and depth(line) <= section["depth"]:
+            section = None
+        own, start, others_words = [], 0, bool(section)
+        for position, match in enumerate(headings):
+            if not others_words:
+                own.append(body[start:match.start("header")])
+            start = match.start("header")
+            end = headings[position + 1].start("header") if position + 1 < len(headings) else len(body)
+            others_words = name not in headed_by(body, match)
+            if others_words and section is None and name in named_in(body[start:end]):
+                others_words = False  # one line covering several options, such as "Beta: 45, Alpha: 40"
+            # "Alpha: $11M" ends Beta's section; "Alpha is cheaper." inside it does not.
+            if section and not others_words and ":" in match.group("header") and not section["level"]:
+                section = None
+        if not others_words:
+            own.append(body[start:])
+        elif section is None:
+            labelled = headings[-1].group("label") is not None
+            section = {"runs": "block" if labelled else "nested", "depth": depth(line), "level": 0}
         if "".join(own).strip():
-            kept.append("".join(own))
+            kept.append(line if len(own) == 1 and own[0] == body else "".join(own))
     return "\n".join(kept).strip()
 
 

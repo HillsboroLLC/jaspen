@@ -66,9 +66,9 @@ def test_only_the_users_words_are_read_and_a_repeat_adds_nothing(app):
         {"role": "user", "content": "Rent is $2,000."}, {"role": "assistant", "content": "Noted."},
         {"role": "user", "content": "Score it again"}, {"role": "user", "content": "Score it again "}, None,
     ]
-    assert user_words(turns) == "Rent is $2,000.\n\nScore it again"
+    assert user_words(turns) == "Rent is $2,000.\n\n\nScore it again"
     # The latest copy stays, so the most recent answer is still the last word.
-    assert user_words([{"role": "user", "content": text} for text in ("Pick 5", "Pick 6", "Pick 5")]) == "Pick 6\n\nPick 5"
+    assert user_words([{"role": "user", "content": text} for text in ("Pick 5", "Pick 6", "Pick 5")]) == "Pick 6\n\n\nPick 5"
     assert user_words(None) == ""
 
 

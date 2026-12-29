@@ -1,6 +1,6 @@
 import React from 'react';
 
-export default function ScoreReuseNotice({ provenance, scorecardId, optionKey, onScoreFresh }) {
+export default function ScoreReuseNotice({ provenance, scorecardId, optionKey, onScoreFresh, scoringNow = false }) {
   if (!provenance) return null;
   return (
     <div role="status" style={{
@@ -15,8 +15,10 @@ export default function ScoreReuseNotice({ provenance, scorecardId, optionKey, o
       {onScoreFresh && (
         <button
           type="button"
+          disabled={scoringNow}
+          title={scoringNow ? 'Available when scoring finishes' : undefined}
           onClick={() => onScoreFresh({ scorecardId, optionKey })}
-          style={{ marginLeft: 8, border: 0, background: 'transparent', color: '#a0036c', fontWeight: 700, cursor: 'pointer', padding: 0 }}
+          style={{ marginLeft: 8, border: 0, background: 'transparent', color: scoringNow ? '#6b7280' : '#a0036c', fontWeight: 700, cursor: scoringNow ? 'not-allowed' : 'pointer', padding: 0 }}
         >Score fresh</button>
       )}
     </div>

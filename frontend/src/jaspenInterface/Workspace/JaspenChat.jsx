@@ -2468,10 +2468,10 @@ const handleScoreFresh = async ({ scorecardId, optionKey } = {}) => {
   // One scoring request at a time, so a double click is charged once.
   if (!tid || (!scorecardId && !optionKey) || scoreDrainingRef.current) return;
   scoreDrainingRef.current = true;
+  setBatchScoring('Scoring this option again…');
   try {
     const result = await Jaspen.scoreFresh(tid, { scorecardId, optionKey });
     if (result?.ok === false) throw new Error(result?.error || 'Scoring failed.');
-    await refreshBundle(tid);
   } catch (error) {
     showToast(error?.message || 'Jaspen could not score this option. Try again.', 'error', {
       actionLabel: 'Retry',
@@ -2479,7 +2479,10 @@ const handleScoreFresh = async ({ scorecardId, optionKey } = {}) => {
     });
   } finally {
     scoreDrainingRef.current = false;
+    setBatchScoring(null);
   }
+  // Refreshed once scoring is free, so options queued meanwhile are scored now.
+  await refreshBundle(tid);
 };
 
 const refreshThreadWbs = useCallback(async (tid) => {
@@ -3120,6 +3123,7 @@ const renderScorecardCard = (result, opts = {}) => {
         scorecardId={result?.id || result?.analysis_id}
         optionKey={result?.option_key}
         onScoreFresh={opts.onScoreFresh || null}
+        scoringNow={Boolean(opts.scoringNow)}
       />
       {/* Eyebrow + timestamp */}
       <div style={{ display: 'flex', alignItems: 'center', marginBottom: 14 }}>
@@ -12447,6 +12451,7 @@ const handleSnapshotDelete = useCallback(async (snapshotId, label) => {
       onSendText: (txt) => void onSubmit({ text: txt, force: true }),
       onApproveRubric: effectiveIsViewer ? null : approveRubric,
       onScoreFresh: handleScoreFresh,
+      scoringNow: Boolean(batchScoring),
       latestChoiceTurn,
     })}
     renderAttachments={(m) => renderMessageAttachments(m)}
@@ -14147,6 +14152,7 @@ const handleSnapshotDelete = useCallback(async (snapshotId, label) => {
 	                    onSendText: (txt) => void onSubmit({ text: txt, force: true }),
                     onApproveRubric: effectiveIsViewer ? null : approveRubric,
                     onScoreFresh: handleScoreFresh,
+                    scoringNow: Boolean(batchScoring),
                     latestChoiceTurn,
                   })}</div>
 	                  {renderMessageAttachments(m)}
