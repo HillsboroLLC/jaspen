@@ -299,6 +299,7 @@ test('report wording suits any option name and any kind of decision', () => {
   const saved = report({ colors: { accent: '#0F6E77' } });
   expect(saved.text.headline).toBe('Should we pursue: Take Remote Offer?');
   expect(saved.text.takeaway_title).toBe('Key takeaways');
+  expect(saved.text.featured_question).toBe('Should we commit to: Take Remote Offer?');
   expect(JSON.stringify(buildReportModel({ artifactType: 'scorecard', snapshot: { scorecard: { project_name: 'A', jaspen_score: 60 } } }).takeaways)).not.toMatch(/leadership|team/i);
   // Wording the user edited themselves is kept.
   expect(report({ text: { takeaway_title: 'For the board' } }).text.takeaway_title).toBe('For the board');
