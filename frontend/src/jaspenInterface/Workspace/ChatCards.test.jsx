@@ -59,6 +59,19 @@ it('a viewer or an older card without a version keeps the message behaviour', ()
   expect(onSendText).toHaveBeenCalledWith('Approve this rubric');
 });
 
+it('confirms the approval on the card, with no buttons left and no message sent', () => {
+  const onSendText = jest.fn();
+  const { rerender } = render(<RubricCard data={rubric} onSendText={onSendText} showActions />);
+  const confirmation = screen.getByRole('status');
+  expect(confirmation).toBeEmptyDOMElement();
+  // The same card is updated for a click, for approval typed in chat, and after a reload.
+  rerender(<RubricCard data={{ ...rubric, status: 'approved', actions: [] }} onSendText={onSendText} showActions />);
+  expect(screen.getByRole('status')).toBe(confirmation);
+  expect(confirmation).toHaveTextContent('Approved');
+  expect(screen.queryByRole('button')).not.toBeInTheDocument();
+  expect(onSendText).not.toHaveBeenCalled();
+});
+
 it('hides buttons on cards that are not the newest', () => {
   render(<RubricCard data={rubric} onSendText={jest.fn()} showActions={false} />);
   expect(screen.queryByRole('button')).not.toBeInTheDocument();

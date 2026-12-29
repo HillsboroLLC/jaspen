@@ -1218,6 +1218,12 @@ function replaceRubricCard(messages, artifact) {
   return next;
 }
 
+// Changes when the conversation grows, not when a card already in it is updated in place.
+function conversationEndKey(messages) {
+  const newest = messages?.[messages.length - 1];
+  return [messages?.length, newest?.id, newest?.text, newest?.artifact?.type].join('|');
+}
+
 function toUiMessages(history = []) {
   return (Array.isArray(history) ? history : [])
     .map((rawMsg, historyIndex) => {
@@ -6963,7 +6969,10 @@ if (rawHistory.length > 0) {
   }, [allowedModelTypes]);
 
   const scrollToEnd = (behavior = 'smooth') => endRef.current?.scrollIntoView({ behavior });
-  useEffect(() => { scrollToEnd('smooth'); }, [messages, busy]);
+  // Follow the conversation as it grows. Updating a card in place, such as
+  // approving criteria, must not move the page away from it.
+  const conversationEnd = busy ? messages : conversationEndKey(messages);
+  useEffect(() => { scrollToEnd('smooth'); }, [conversationEnd, busy]);
 
   // On initial thread restore the chat would otherwise render at the TOP — the
   // smooth scroll above fires before the scorecards/artifacts finish laying out,
@@ -6989,6 +6998,11 @@ if (rawHistory.length > 0) {
     const node = aiMessagesRef.current;
     const endNode = aiMessagesEndRef.current;
     if (!node || !endNode) return () => {};
+    // Late-rendering content keeps the newest message in view, unless the
+    // user has scrolled up, for example to approve criteria.
+    let atEnd = true;
+    const noteScroll = () => { atEnd = node.scrollHeight - node.scrollTop - node.clientHeight < 48; };
+    node.addEventListener('scroll', noteScroll);
     const run = () => {
       endNode.scrollIntoView({ block: 'end' });
       node.scrollTo({ top: node.scrollHeight, behavior: 'auto' });
@@ -7000,11 +7014,11 @@ if (rawHistory.length > 0) {
     let resizeObserver = null;
     let mutationObserver = null;
     if (typeof ResizeObserver !== 'undefined') {
-      resizeObserver = new ResizeObserver(() => run());
+      resizeObserver = new ResizeObserver(() => { if (atEnd) run(); });
       resizeObserver.observe(node);
     }
     if (typeof MutationObserver !== 'undefined') {
-      mutationObserver = new MutationObserver(() => run());
+      mutationObserver = new MutationObserver(() => { if (atEnd) run(); });
       mutationObserver.observe(node, { childList: true, subtree: true, characterData: true });
     }
     return () => {
@@ -7012,6 +7026,7 @@ if (rawHistory.length > 0) {
       window.cancelAnimationFrame(rafB);
       window.clearTimeout(timeoutA);
       window.clearTimeout(timeoutB);
+      node.removeEventListener('scroll', noteScroll);
       resizeObserver?.disconnect();
       mutationObserver?.disconnect();
     };
@@ -7021,7 +7036,7 @@ if (rawHistory.length > 0) {
     if (!aiDrawerOpen) return;
     if (activeTab === 'scenario' && scenarioDrawerView !== 'assistant') return;
     return syncAiDrawerToBottom();
-  }, [aiDrawerOpen, activeTab, scenarioDrawerView, messages, busy, syncAiDrawerToBottom]);
+  }, [aiDrawerOpen, activeTab, scenarioDrawerView, conversationEnd, busy, syncAiDrawerToBottom]);
 
   useEffect(() => {
     const panel = aiDrawerPanelRef.current;

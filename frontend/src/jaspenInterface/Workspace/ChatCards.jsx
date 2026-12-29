@@ -145,6 +145,14 @@ export function RubricCard({ data, onSendText = null, showActions = false, onApp
           } : null}
         />
       )}
+      {/* Always present, so a screen reader announces the approval when it appears. */}
+      <div role="status" aria-live="polite">
+        {data?.status === 'approved' && (
+          <span style={{ display: 'inline-block', marginTop: 12, padding: '7px 0', fontSize: 12.5, fontWeight: 600, color: C.green }}>
+            Approved
+          </span>
+        )}
+      </div>
     </div>
   );
 }
