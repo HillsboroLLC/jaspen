@@ -1001,7 +1001,9 @@ def test_missing_or_unverified_user_quote_keeps_scoring_on_proposal_path(
     assert 'scoring_intent' not in session
 
 
-def test_scoring_tool_schemas_offer_optional_user_request_quote(app):
+def test_scoring_tools_always_state_whether_the_user_asked(app):
+    """Dec 28 2026: a missing quote could not be told apart from "the user did not ask", so the AI now always
+    states it. An empty string means it is scoring on its own initiative, which stays allowed."""
     from app.routes import ai_agent as agent
 
     tools = {
@@ -1011,7 +1013,8 @@ def test_scoring_tool_schemas_offer_optional_user_request_quote(app):
     for tool_name in ('generate_scorecard', 'queue_scorecards'):
         schema = tools[tool_name]['input_schema']
         assert schema['properties']['user_request_quote']['type'] == 'string'
-        assert 'user_request_quote' not in schema['required']
+        assert 'user_request_quote' in schema['required']
+        assert 'empty string' in schema['properties']['user_request_quote']['description']
     rubric_schema = tools['set_scoring_rubric']['input_schema']
     assert rubric_schema['properties']['criteria_source']['enum'] == ['user', 'jaspen']
     assert rubric_schema['properties']['user_request_quote']['type'] == 'string'

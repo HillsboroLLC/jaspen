@@ -7,7 +7,7 @@ with a Retry button, which could only fail the same way. Now:
 
 * the turn does not fail over to another route (it could not be paid for either);
 * the member gets the existing out-of-credits answer with both amounts, and no Retry;
-* the member's message stays saved, exactly as after a provider outage;
+* the member's message stays saved, exactly as after a provider outage, with the answer after it;
 * nothing is charged.
 
 A stop after a completed scorecard keeps its approved confirmation (test_credit_stop_confirmation.py).
@@ -157,7 +157,10 @@ class TestTheMemberSeesTheCreditAnswer:
 
         stored = load_user_sessions(user_id)[thread_id]
         assert [e["content"] for e in stored["chat_history"] if e["role"] == "user"] == [message]
-        assert not [e for e in stored["chat_history"] if e["role"] == "assistant"]
+        # Dec 28 2026: the answer is saved with the message, so it is still there after a reload.
+        [answer] = [e for e in stored["chat_history"] if e["role"] == "assistant"]
+        assert answer["content"] == "" and answer["artifact"]["type"] == "status"
+        assert answer["artifact"]["data"] == {"tone": "error", "message": CREDIT_MESSAGE, "retry_message": None}
         db.session.expire_all()
         assert User.query.get(user_id).credits_remaining == credits_before
         assert UsageEvent.query.filter_by(thread_id=thread_id).one().credits_charged == 0

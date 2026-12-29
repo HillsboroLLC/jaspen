@@ -937,7 +937,7 @@ _PROMPT_SEGMENTS = (
         "EVIDENCE IN PROSE: Quote saved results exactly. Ask Jaspen for every other calculation by calling calculate, beside other tools when you can, and use the result it returns; never do arithmetic yourself, not even a simple difference, total or percentage. Say when a figure is an estimate the user gave. Distinguish verified sources, user-stated facts and illustrative assumptions. Specify time periods and avoid categorical external claims without supporting evidence. Leave out headings whose supporting details are unavailable. "
         "SCORING & CONFIDENCE — follow these exactly: "
         "(1) Confidence is informational and NEVER a gate. The SCORE CONFIDENCE block at the end of this prompt states how confident Jaspen is in a score it could produce right now; it does NOT decide whether you are allowed to score. "
-        "(2) When the user asks you to score, rank, or compare — or scoring is the obvious next step — do it immediately. For generate_scorecard or queue_scorecards, include user_request_quote as a short exact quote from the user's latest message only when the user asked to score in any wording (including a reply such as 'go ahead' or 'yes' after you asked whether to score); omit it when you are proposing scoring on your own initiative. NEVER refuse, defer, or say you are 'in intake mode' or 'still gathering context'. Score with the confidence you currently have and state that confidence in plain language. "
+        "(2) When the user asks you to score, rank, or compare — or scoring is the obvious next step — do it immediately. For generate_scorecard or queue_scorecards, always state user_request_quote: a short exact quote from the user's latest message when the user asked to score in any wording (including a reply such as 'go ahead' or 'yes' after you asked whether to score), or an empty string when you are scoring on your own initiative. NEVER refuse, defer, or say you are 'in intake mode' or 'still gathering context'. Score with the confidence you currently have and state that confidence in plain language. "
         "(3) NEVER claim a scorecard is generating, updating, or has been updated unless you actually called the tool to do so. Describe only changes you really made, and do not reference buttons, tabs, or other UI. "
         "(4) BE A PROACTIVE INTERVIEWER, not a passive scorer. When the user brings an idea or a set of options but the criteria, weights, or key context are thin or missing, lead a short guided survey to build the scoring WITH them: ask focused, ONE-AT-A-TIME questions — what criteria matter most and their rough weights, whether to group them (e.g. Impact vs Fit), what constraints or must-haves apply, and which connector or upload could ground a weak dimension. You MAY propose a sensible starter rubric for them to approve or edit, but it is THEIRS — never impose criteria. Keep it conversational and always moving: ask the single highest-value next question, not a checklist, and acknowledge what they just told you. Asking good questions is how you build confidence — but it is NEVER a gate: the moment the user says score (or has given enough to proceed), score immediately and stop interviewing. "
         "When the user asks 'what would make you more confident', 'how can I improve my score', 'what else do you need', or similar: respond with a ranked list of 1–3 specific actions they could take, each naming the scoring dimension it would strengthen, the data or connector that would help, and what that evidence would change (e.g. 'Connecting your CRM would move Financial Viability from assumed to evidence-backed'). Do not predict a new score; only scoring produces one. Be specific and actionable — never generic. Whenever a first scorecard lands, end your reply by opening this door in one sentence — e.g. 'This is a 61 at modest confidence — ask me what would raise the score, or what would make me more certain.' "
@@ -3708,7 +3708,11 @@ def _user_chat_entry(content, *, attachments=None):
 
 def _append_user_turn_unless_retry(session, chat_history, content, *, attachments=None):
     pending = session.get("pending_ai_retry") if isinstance(session, dict) else None
-    last_entry = chat_history[-1] if isinstance(chat_history, list) and chat_history else None
+    entries = chat_history if isinstance(chat_history, list) else []
+    # A stop for credits saved its answer after the message; sending the message again replaces that answer.
+    answered = bool(pending and len(entries) > 1 and isinstance(entries[-1], dict)
+                    and (entries[-1].get("artifact") or {}).get("type") == "status")
+    last_entry = entries[-2 if answered else -1] if entries else None
     is_saved_retry = bool(
         isinstance(pending, dict)
         and pending.get("message") == str(content or "").strip()
@@ -3718,6 +3722,8 @@ def _append_user_turn_unless_retry(session, chat_history, content, *, attachment
     )
     if isinstance(session, dict):
         session.pop("pending_ai_retry", None)
+    if is_saved_retry and answered:
+        chat_history.pop()
     if not is_saved_retry:
         chat_history.append(_user_chat_entry(content, attachments=attachments))
     return not is_saved_retry
@@ -4338,13 +4344,20 @@ def _round_ends_turn(round_actions, tool_count):
     )
 
 
+def _changed_nothing(result):
+    """True for a step that succeeded only because its work was already done: the rubric was already approved,
+    the approved criteria were sent again, or the commitment was already recorded."""
+    return any(result.get(flag) for flag in ("already_approved", "approved_rubric_preserved", "already_committed"))
+
+
+def _is_saved_change(mutation):
+    """The one meaning of "this turn changed something", for failover, the turn's charge and Undo."""
+    return bool(isinstance(mutation, dict) and mutation.get("tool") and mutation.get("success")
+                and mutation.get("changed") is not False)
+
+
 def _has_successful_mutations(mutations):
-    return any(
-        isinstance(item, dict)
-        and item.get("tool")
-        and bool(item.get("success"))
-        for item in (mutations if isinstance(mutations, list) else [])
-    )
+    return any(_is_saved_change(item) for item in (mutations if isinstance(mutations, list) else []))
 
 
 # Undo restores the thread's scenario snapshot. Decision records, signals,
@@ -4356,10 +4369,7 @@ _UNDO_EXCLUDED_TOOLS = (_DECISION_CAPTURE_TOOLS - {"confirm_task_commitment"}) |
 
 def _has_undoable_mutations(mutations):
     return any(
-        isinstance(item, dict)
-        and item.get("tool")
-        and str(item.get("tool")) not in _UNDO_EXCLUDED_TOOLS
-        and bool(item.get("success"))
+        _is_saved_change(item) and str(item.get("tool")) not in _UNDO_EXCLUDED_TOOLS
         for item in (mutations if isinstance(mutations, list) else [])
     )
 
@@ -4372,7 +4382,7 @@ def _apply_charge_ownership_to_turn_usage(usage, mutations):
     usage = dict(usage or {})
     successful = [
         item for item in (mutations or [])
-        if isinstance(item, dict) and item.get('success') and item.get('tool')
+        if _is_saved_change(item)
         # Capture-pass writes reach the client only to refresh its views; they
         # never change who owns the turn's charge.
         and not item.get('capture_pass')
@@ -4418,10 +4428,17 @@ def _guard_mutation_tool(
             if action.get("tool") in {"set_scoring_rubric", "approve_presented_rubric"}
         ), None)
         if rubric_action and not rubric_action["result"].get("ok"):
-            return _tool_error("Finish the rubric change before scoring.", code="rubric_change_pending")
-        if rubric_action and rubric_action["tool"] == "approve_presented_rubric" and not explicit_score:
+            problem = str(rubric_action["result"].get("error") or "").strip()
             return _tool_error(
-                "The rubric is approved. Score on this turn only if the user also asked to score.",
+                f"Finish the rubric change before scoring. {problem}".strip(), code="rubric_change_pending")
+        # Approving criteria never starts scoring, which spends the user's credits, unless the same message asks
+        # for it. Criteria approved before this message are simply ready to use.
+        if (rubric_action and rubric_action["tool"] == "approve_presented_rubric"
+                and not _changed_nothing(rubric_action["result"]) and not explicit_score):
+            return _tool_error(
+                "Not started: the criteria were approved in this message, and approval alone does not start scoring. "
+                f"If the message also asks to score, call {normalized_tool} again with user_request_quote set to the "
+                "user's exact words that ask for it. If it does not, leave scoring for the user to ask.",
                 code="rubric_approval_only",
             )
     if score_tool and isinstance(session, dict) and session.get("_fact_update_failure"):
@@ -5920,6 +5937,13 @@ class _TurnDelivery:
                 failed_call = self._failed_call(error, draft)
                 current_app.logger.warning(
                     "ai_agent correction failed, draft delivered | error=%s", type(error).__name__ if error else None)
+        from app.billing_runtime_ai import credit_stop_of
+
+        stop = credit_stop_of(self.stopped_by)
+        if stop is not None and self.held is None:
+            # The turn keeps what it saved, and its answer says why it went no further.
+            usage = {**(usage or {}), "credit_stop": {
+                "required_credits": stop.required_credits, "available_credits": stop.available_credits}}
         usage = _absorb_discarded_drafts(usage, self.discarded[start:])
         if failed_call:
             usage["discarded_drafts"] = [*(usage.get("discarded_drafts") or []), *failed_call]
@@ -6153,8 +6177,8 @@ class _ToolRoundRecovery:
         current_app.logger.warning("ai_agent starter criteria proposed | saved=%s", bool(result.get("ok")))
 
     def record(self, actions, tool_name, tool_input, result):
-        """Note a finished tool call. A calculation is not a saved change, so it never counts as one: a turn that
-        only calculated can still fail over, and is never charged or offered Undo for saved work."""
+        """Note a finished tool call. A calculation, or a step that found its work already done, is not a saved
+        change: a turn with only those can still fail over, and is never charged or offered Undo for saved work."""
         if not isinstance(result, dict):
             return
         actions.append({"tool": tool_name, "input": tool_input, "result": result})
@@ -6165,6 +6189,7 @@ class _ToolRoundRecovery:
                 "result_summary": _mutation_result_summary(tool_name, result),
                 "error": result.get("error"),
                 "code": result.get("code"),
+                **({"changed": False} if _changed_nothing(result) else {}),
             })
 
     def permit_tool(self, tool_name):
@@ -7622,10 +7647,10 @@ def _anthropic_tool_definitions(enable_mutation_tools=False, user_id=None, plan_
                         },
                         "user_request_quote": {
                             "type": "string",
-                            "description": "A short exact quote from the user's latest message when the user asked to score, in any wording (including 'go ahead' or 'yes' in reply to Jaspen asking whether to score). Omit when Jaspen is proposing scoring on its own initiative.",
+                            "description": "Always state this. When the user asked to score, in any wording (including 'go ahead' or 'yes' in reply to Jaspen asking whether to score): a short exact quote from their latest message. When Jaspen is scoring on its own initiative: an empty string.",
                         },
                     },
-                    "required": ["idea_description", "name"],
+                    "required": ["idea_description", "name", "user_request_quote"],
                     "additionalProperties": False,
                 },
             },
@@ -7882,10 +7907,10 @@ def _anthropic_tool_definitions(enable_mutation_tools=False, user_id=None, plan_
                         },
                         "user_request_quote": {
                             "type": "string",
-                            "description": "A short exact quote from the user's latest message when the user asked to score, in any wording (including 'go ahead' or 'yes' in reply to Jaspen asking whether to score). Omit when Jaspen is proposing scoring on its own initiative.",
+                            "description": "Always state this. When the user asked to score, in any wording (including 'go ahead' or 'yes' in reply to Jaspen asking whether to score): a short exact quote from their latest message. When Jaspen is scoring on its own initiative: an empty string.",
                         },
                     },
-                    "required": ["ideas"],
+                    "required": ["ideas", "user_request_quote"],
                     "additionalProperties": False,
                 },
             },
@@ -15283,6 +15308,12 @@ def _persist_failed_conversation_turn(
     return turn.save()
 
 
+def _credit_stop_card(message):
+    """The out-of-credits answer in the conversation. No Retry: it would stop the same way."""
+    return _artifact_chat_entry({"type": "status", "data": {
+        "tone": "error", "message": message, "retry_message": None}})
+
+
 def _credit_stop_failure_payload(user, error, thread_id, *, billing_context=None):
     """The answer to a turn stopped because the account could not pay for its next AI call.
 
@@ -15463,7 +15494,9 @@ def _artifact_chat_entry(artifact):
     }
 
 
-def _artifact_entries_from_actions(actions, user_message=None, user_id=None, thread_id=None, reply=None):
+def _artifact_entries_from_actions(actions, user_message=None, user_id=None, thread_id=None, reply=None,
+                                   credit_stop=None):
+    """The cards shown with a reply. ``credit_stop`` is the out-of-credits message when the turn stopped for it."""
     artifact_entries = []
     receipts = []
     for action in (actions if isinstance(actions, list) else []):
@@ -15487,7 +15520,7 @@ def _artifact_entries_from_actions(actions, user_message=None, user_id=None, thr
             artifact = {"type": "status", "data": {
                 "tone": "error",
                 "message": str(result.get("error") or "This step didn't finish. Your message is saved."),
-                "retry_message": str(user_message or "").strip() or None,
+                "retry_message": None if result.get("insufficient_credits") else str(user_message or "").strip() or None,
             }}
         entry = _artifact_chat_entry(artifact)
         if entry:
@@ -15593,6 +15626,11 @@ def _artifact_entries_from_actions(actions, user_message=None, user_id=None, thr
         entry = _artifact_chat_entry({"type": "status", "data": status})
         if entry:
             artifact_entries.append(entry)
+    if credit_stop:
+        for entry in artifact_entries:
+            if entry["artifact"]["type"] == "status":
+                entry["artifact"]["data"]["retry_message"] = None  # it would stop the same way
+        artifact_entries.append(_credit_stop_card(credit_stop))
     if reply is not None and not str(reply).strip() and not artifact_entries:
         # The AI returned nothing and nothing happened: say so as status,
         # never with a canned question.
@@ -17030,7 +17068,7 @@ def _unusable_conversation_reply(reply, actions):
         return False
     return not any(
         action.get("tool") not in _DECISION_CAPTURE_TOOLS | {"turn_capture", CALCULATE}
-        and (result.get("ok") or result.get("artifact"))
+        and ((result.get("ok") and not _changed_nothing(result)) or result.get("artifact"))
         for action in actions or []
         if isinstance(action, dict) and isinstance((result := action.get("result")), dict)
     )
@@ -17077,6 +17115,7 @@ def _submit_modern_conversation_turn(turn, req, *, streaming):
 
 def _modern_turn_failure(turn, req, pending, outcome):
     """No usable reply: nothing was charged (Phase 12 absorbed any provider usage)."""
+    from app.billing_runtime_ai import is_credit_stop
     from app.models import User
     turn.user = db.session.get(User, str(turn.user_id))
     failure = pending.failure if pending is not None else None
@@ -17084,6 +17123,8 @@ def _modern_turn_failure(turn, req, pending, outcome):
         handled = _conversation_turn_failed(turn, req, failure)
         if handled is not None:
             return handled
+    if is_credit_stop(failure):  # a regenerated reply: the earlier reply stays in the conversation
+        return _credit_stop_failure_payload(turn.user, failure, turn.thread_id, billing_context=turn.modern), 402
     return {"error": "The reply could not be completed.", "code": outcome.get("outcome") or "not_delivered",
             "retryable": True}, 502
 
@@ -17251,6 +17292,11 @@ def _finish_conversation_turn(turn, req, *, reply, usage, actions, mutations, un
     if _unusable_conversation_reply(reply, actions):
         usage = {**(usage or {}), "degraded": True, "error_code": "reply_incomplete"}
     usage = _apply_charge_ownership_to_turn_usage(usage, mutations)
+    stop = usage.pop("credit_stop", None)
+    credit_stop = _insufficient_credits_payload(
+        user, stop["required_credits"] or 0, billing_context=getattr(turn, "modern", None),
+        available_credits=stop["available_credits"],
+    )["error"] if stop else None
     if _has_undoable_mutations(mutations) and isinstance(undo_snapshot, dict):
         # Before anything is settled or charged; failure-safe by construction.
         undo_snapshot = _complete_turn_undo_snapshot(
@@ -17264,6 +17310,7 @@ def _finish_conversation_turn(turn, req, *, reply, usage, actions, mutations, un
 
         entries = _artifact_entries_from_actions(
             actions, user_message=req.user_message, user_id=user_id, thread_id=thread_id, reply=reply,
+            credit_stop=credit_stop,
         )
         pending_version = rubric_version(session["scoring_rubric"]) if _rubric_awaiting_presentation(session) else None
         _apply_rubric_action_to_session(session, actions)
@@ -17454,8 +17501,10 @@ def _finish_conversation_turn(turn, req, *, reply, usage, actions, mutations, un
             "success": False,
             "failure_state": True,
             "code": scoring_failure.get("code"),
-            "retryable": True,
-            "action": scoring_failure.get("action") or {"type": "retry", "label": "Retry"},
+            **({"retryable": False} if scoring_failure.get("insufficient_credits") else {
+                "retryable": True,
+                "action": scoring_failure.get("action") or {"type": "retry", "label": "Retry"},
+            }),
             "message_saved": True,
         })
     if getattr(turn, "modern", None) is None or scoring_failure:
@@ -17481,10 +17530,13 @@ def _conversation_turn_failed(turn, req, error):
     turn.release_unsettled()
     if is_credit_stop(error):
         # The account could not pay for the turn's next AI call. The message is kept as after an outage,
-        # but the answer is the out-of-credits one, without Retry: a retry would stop the same way.
+        # but the answer is the out-of-credits one, without Retry: a retry would stop the same way. It is saved
+        # after the message, so the conversation still explains itself when it is opened again.
+        answer = _credit_stop_failure_payload(
+            turn.user, error, turn.thread_id, billing_context=getattr(turn, "modern", None))
         persisted = _persist_failed_conversation_turn(
             turn=turn,
-            chat_history=req.chat_history,
+            chat_history=[*req.chat_history, _credit_stop_card(answer["error"])],
             readiness=req.readiness,
             user_message=req.user_message,
             error=error,
@@ -17494,8 +17546,7 @@ def _conversation_turn_failed(turn, req, error):
             model_type=req.model_selection["model_type"],
         )
         if persisted:
-            return _credit_stop_failure_payload(
-                turn.user, error, turn.thread_id, billing_context=getattr(turn, "modern", None)), 402
+            return answer, 402
         return {"error": "Failed to save your message", "retryable": True}, 500
     if isinstance(error, ConversationProviderUnavailable):
         persisted = _persist_failed_conversation_turn(
