@@ -77,7 +77,7 @@ describe('ShareDialog', () => {
     render(<ShareButton threadId="t1" scorecardId="card-a" />);
     await user.click(screen.getByRole('button', { name: 'Share' }));
 
-    expect(await screen.findByRole('heading', { name: 'Should we pursue Paid search?' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Should we pursue: Paid search?' })).toBeInTheDocument();
     expect(Jaspen.previewShare).toHaveBeenCalledWith(expect.objectContaining({
       artifact_type: 'scorecard', thread_id: 't1', scorecard_id: 'card-a', include_evidence: false,
     }));
@@ -101,7 +101,7 @@ describe('ShareDialog', () => {
     const user = userEvent.setup();
     render(<ShareButton threadId="t1" scorecardId="card-a" />);
     await user.click(screen.getByRole('button', { name: 'Share' }));
-    await screen.findByRole('heading', { name: 'Should we pursue Paid search?' });
+    await screen.findByRole('heading', { name: 'Should we pursue: Paid search?' });
 
     await user.click(screen.getByRole('checkbox', { name: /Include evidence quotes/ }));
     await waitFor(() => expect(Jaspen.previewShare).toHaveBeenLastCalledWith(
@@ -113,7 +113,7 @@ describe('ShareDialog', () => {
     const user = userEvent.setup();
     render(<ShareButton threadId="t1" scorecardId="card-a" />);
     await user.click(screen.getByRole('button', { name: 'Share' }));
-    await screen.findByRole('heading', { name: 'Should we pursue Paid search?' });
+    await screen.findByRole('heading', { name: 'Should we pursue: Paid search?' });
 
     await user.click(screen.getByRole('checkbox', { name: /^Facts/ }));
     await waitFor(() => expect(Jaspen.previewShare).toHaveBeenLastCalledWith(
@@ -146,7 +146,7 @@ describe('ShareDialog', () => {
     const user = userEvent.setup();
     render(<ShareButton threadId="t1" scorecardId="card-a" />);
     await user.click(screen.getByRole('button', { name: 'Share with Jaspen' }));
-    expect(await screen.findByRole('heading', { name: 'Should we pursue Paid search?' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Should we pursue: Paid search?' })).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Confirm share' }));
     expect(Jaspen.createDecisionShare).toHaveBeenCalledWith({
       thread_id: 't1', scorecard_id: 'card-a', snapshot_sha256: 'preview-hash', preview_confirmed: true,
@@ -185,11 +185,11 @@ describe('ShareDialog', () => {
     const user = userEvent.setup();
     render(<ShareButton threadId="t1" scorecardId="card-a" />);
     await user.click(screen.getByRole('button', { name: 'Share with Jaspen' }));
-    await screen.findByRole('heading', { name: 'Should we pursue Paid search?' });
+    await screen.findByRole('heading', { name: 'Should we pursue: Paid search?' });
     await user.click(screen.getByRole('button', { name: 'Confirm share' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('changed after the preview');
     await waitFor(() => expect(Jaspen.previewDecisionShare).toHaveBeenCalledTimes(2));
-    expect(await screen.findByRole('heading', { name: 'Should we pursue Paid search?' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Should we pursue: Paid search?' })).toBeInTheDocument();
   });
 
   test('both share previews use the one-pager for trade-off snapshots', async () => {
@@ -228,7 +228,7 @@ describe('ShareDialog', () => {
       artifact_type: 'scorecard', title: 'Paid search', snapshot, summary: summary(),
       disclosure_review: { required: true, matches: [], warning: 'Review it.' },
     });
-    await screen.findByRole('heading', { name: 'Should we pursue Paid search?' });
+    await screen.findByRole('heading', { name: 'Should we pursue: Paid search?' });
     expect(screen.getByTestId('share-includes-slot')).toBe(slotBefore);
     expect(screen.getByTestId('share-includes-slot')).toHaveStyle({ minHeight: '176px' });
   });
@@ -277,7 +277,7 @@ describe('SharedPage', () => {
     });
     renderAt('/s/tok123');
 
-    expect(await screen.findByRole('heading', { name: 'Should we pursue Paid search?' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Should we pursue: Paid search?' })).toBeInTheDocument();
     expect(global.fetch).toHaveBeenCalledWith(expect.stringContaining('/api/v1/shares/public/tok123'), { credentials: 'omit' });
     expect(screen.getByText('Made with Jaspen')).toBeInTheDocument();
     expect(screen.getByText('Jira')).toBeInTheDocument();
@@ -311,7 +311,7 @@ describe('SharedPage', () => {
     });
     Jaspen.getShareManage.mockRejectedValue(new Error('HTTP 401'));
     renderAt('/s/tok123');
-    expect(await screen.findByRole('heading', { name: 'Should we pursue Paid search?' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Should we pursue: Paid search?' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull();
   });
 

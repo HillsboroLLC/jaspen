@@ -16,7 +16,7 @@ export const REPORT_SECTIONS = [
   { key: 'framework', label: 'Decision framework' },
   { key: 'insights', label: 'Insights from your data' },
   { key: 'sharpen', label: 'What would sharpen this score' },
-  { key: 'takeaways', label: 'What leadership should know' },
+  { key: 'takeaways', label: 'Key takeaways' },
   { key: 'criteria', label: 'The criteria you approved' },
   { key: 'next_step', label: 'Next step' },
 ];
@@ -457,7 +457,7 @@ export function buildReportModel({ artifactType, snapshot, title, createdAt }) {
     failedCount > 0 && { title: `${failedCount === 1 ? 'One option misses' : `${failedCount} options miss`} a must-have`, body: standings.filter((s) => s.failedGates.length).map((s) => s.name).join(', ') },
     change[0] && { title: 'The biggest unknown', body: change[0].label },
     criteria.length > 0 && { title: rubricApproved ? 'Criteria you set' : 'Criteria proposed by Jaspen', body: `${weighted.length} weighted criteria${mustHaves.length ? ` plus ${mustHaves.length} must-have${mustHaves.length > 1 ? 's' : ''}` : ''}.` },
-    { title: 'Leadership makes the call', body: 'Jaspen informs. Your team decides.', accent: true },
+    { title: 'You make the call', body: 'Jaspen informs. You decide.', accent: true },
   ].filter(Boolean);
 
   const tags = [
@@ -473,10 +473,10 @@ export function buildReportModel({ artifactType, snapshot, title, createdAt }) {
     // reused as the headline; otherwise the decision question is phrased here.
     headline: artifactType === 'tradeoff'
       ? (String(title || '').trim().endsWith('?') && String(title).length <= 140 ? String(title).trim() : 'Which option should we choose?')
-      : `Should we pursue ${featuredName}?`,
+      : `Should we pursue: ${featuredName}?`,
     summary: summaryFor({ featured, featuredName, cards, standings, verify }),
     featured_question: featured ? `Should we commit to ${featuredName}?` : '',
-    takeaway_title: 'What leadership should know',
+    takeaway_title: 'Key takeaways',
     brand_name: 'JASPEN',
     report_label: KIT_MASTHEADS[kit] || 'DECISION REPORT',
     tagline: 'Evidence. Assumptions. Trade-offs.',
