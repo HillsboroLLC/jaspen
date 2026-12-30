@@ -19,7 +19,7 @@
 .adc-values input { min-width: 0; width: 100%; padding: 9px 8px 9px 4px; border: 0; background: transparent; font: inherit; }
 .adc-values button { border: 0; background: none; color: #8a025e; cursor: pointer; font: 700 .74rem/1 inherit; }
 .adc-values .adc-add { justify-self: start; padding: 5px 0; }
-.adc-result { min-height: 190px; padding: 22px; border-radius: 13px; background: #161f3b; color: #fff; }
+.adc-result { min-height: 190px; overflow-wrap: anywhere; padding: 22px; border-radius: 13px; background: #161f3b; color: #fff; }
 .adc-result > p:first-child { margin: 0 0 8px; color: #cbd2e3; font-size: .82rem; }
 .adc-result > strong { display: block; color: #ef78c1; font-size: clamp(2.2rem, 4vw, 3.2rem); line-height: 1; }
 .adc-result > p:not(:first-child) { margin: 13px 0 9px; color: #fff; line-height: 1.5; }
