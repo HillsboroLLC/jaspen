@@ -22,7 +22,7 @@
 .adc-result { min-height: 190px; padding: 22px; border-radius: 13px; background: #161f3b; color: #fff; }
 .adc-result > p:first-child { margin: 0 0 8px; color: #cbd2e3; font-size: .82rem; }
 .adc-result > strong { display: block; color: #ef78c1; font-size: clamp(2.2rem, 4vw, 3.2rem); line-height: 1; }
-.adc-result > p:not(:first-child) { margin: 13px 0 9px; line-height: 1.5; }
+.adc-result > p:not(:first-child) { margin: 13px 0 9px; color: #fff; line-height: 1.5; }
 .adc-result small { color: #cbd2e3; line-height: 1.45; }
 @media (max-width: 900px) { .adc-body { grid-template-columns: 1fr; } }
 @media (max-width: 560px) { .adc { padding: 22px 18px; } }
