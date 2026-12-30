@@ -133,9 +133,11 @@ describe('Advisory Partnerships tab', () => {
 
     await openAdvisory(user);
 
-    expect(screen.getByRole('heading', { name: /See where the decision is exposed before you commit/i })).toBeInTheDocument();
-    expect(screen.getByText(/combine structured working sessions with Jaspen’s decision-confidence workflow/i)).toBeInTheDocument();
-    expect(screen.getAllByText(/A Jaspen Customer Success Partner to challenge assumptions/i)).toHaveLength(2);
+    expect(screen.getByRole('heading', { name: /Before you commit, find out what the decision is resting on/i })).toBeInTheDocument();
+    expect(screen.getByText(/We work directly with your leadership team, using Jaspen/i)).toBeInTheDocument();
+    expect(screen.getByText(/Every engagement is led personally by Jaspen’s founder/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/Direct work with Jaspen’s founder to challenge assumptions/i)).toHaveLength(2);
+    expect(screen.getByRole('tabpanel').textContent).not.toMatch(/Customer Success Partner/i);
     expect(screen.getByText(/In-person facilitation may be considered when appropriate/i)).toBeInTheDocument();
 
     const panel = screen.getByRole('tabpanel');
@@ -187,6 +189,17 @@ describe('Advisory Partnerships tab', () => {
     expect(screen.getByText(/Actual usage varies based on evaluation complexity/i)).toBeInTheDocument();
   });
 
+  it('states the scope and schedule of each engagement', async () => {
+    const user = userEvent.setup();
+    render(<PricingVariantB onOpenModal={jest.fn()} />);
+    await openAdvisory(user);
+
+    expect(screen.getByText(/One major decision\. Three working sessions over about four weeks/)).toBeInTheDocument();
+    expect(screen.getByText(/Up to five connected decisions\. Twelve working sessions in one quarter/)).toBeInTheDocument();
+    expect(screen.getByText(/Three 90-minute virtual sessions over about four weeks/)).toBeInTheDocument();
+    expect(screen.getByText(/Twelve weekly 90-minute virtual sessions in one quarter/)).toBeInTheDocument();
+  });
+
   it('never invites a reader to divide the fee by the hours', async () => {
     // The point of the repositioning. A comparison row counting sessions or
     // naming a duration teaches the reader to price a calendar, which is the
@@ -236,12 +249,12 @@ describe('Advisory Partnerships tab', () => {
     render(<PricingVariantB onOpenModal={jest.fn()} />);
     await openAdvisory(user);
 
-    expect(screen.getByText(/Five reviews is not the product/)).toBeInTheDocument();
+    expect(screen.getByText(/You see how the decisions affect one another/)).toBeInTheDocument();
     expect(
       screen.getByText(/Shared assumptions traced across initiatives/),
     ).toBeInTheDocument();
     expect(
-      screen.getByText(/whether your organization.s confidence is running ahead of its evidence/i),
+      screen.getByText(/Where confidence is running ahead of the evidence supporting it/i),
     ).toBeInTheDocument();
   });
 
@@ -289,7 +302,7 @@ describe('Advisory Partnerships tab', () => {
     expect(investmentRow).toHaveTextContent('$100,000 flat fee');
     const scopeRow = screen.getByText('Decision scope').closest('tr');
     expect(scopeRow).toHaveTextContent('One decision and the options under it');
-    expect(scopeRow).toHaveTextContent('Every decision in the cycle, and the relationships between them');
+    expect(scopeRow).toHaveTextContent('Up to five decisions, and the relationships between them');
 
     await user.click(toggle);
     expect(screen.queryByRole('table')).not.toBeInTheDocument();

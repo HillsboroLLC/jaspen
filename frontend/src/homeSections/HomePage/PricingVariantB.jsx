@@ -120,14 +120,11 @@ const FEATURES = [
 // partnerships@jaspen.ai. A form rather than a mailto, so a request is
 // captured even when the visitor has no mail client registered.
 
-const ADVISORY_CTA_NOTE = 'Engagements are accepted based on fit, capacity, and decision readiness.';
+const ADVISORY_CTA_NOTE = 'Tell us about the decision. If it is a good fit, we will send a proposal and an agreement.';
 
-// Both offers are framed by what the buyer receives, not by how long anyone
-// spends. The previous copy led with "one 90-minute virtual Intensive", which
-// invited a reader to divide the fee by the hours and price a calendar. That is
-// the wrong unit for an offer whose whole premise is the consequence of the
-// decision, so session logistics moved to `logistics` and render below the
-// deliverables.
+// Each description states the scope of the engagement: how many decisions and
+// how many working sessions. Session length, attendance and timing stay in
+// `logistics`, below the deliverables, so the offer is not priced by the hour.
 //
 // The impact bands are guidance, not gates. "Best suited for" is deliberate
 // wording: a smaller decision carrying unusual complexity or exposure is still
@@ -141,17 +138,18 @@ const ADVISORY_OFFERINGS = [
     qualifier: 'Flat fee',
     lead: 'Decision assurance before a consequential commitment.',
     band: 'Best suited for decisions carrying roughly $10M or more in financial, strategic, or operational consequence.',
-    description: 'An independent review of a decision your team has already developed. Jaspen separates what is evidenced from what is assumed, and we pressure test what the recommendation is resting on, before resources are committed. Confirming the direction is a legitimate result. So is finding that it does not hold.',
+    description: 'One major decision. Three working sessions over about four weeks. Your team leaves with a clear comparison, a ranked list of assumptions, and a report it can take to the board.',
     includedLabel: 'You receive',
     included: [
-      'A Jaspen Customer Success Partner to challenge assumptions, strengthen inputs, and identify the areas of greatest exposure before significant resources are committed',
+      'Direct work with Jaspen’s founder to challenge assumptions, strengthen inputs, and identify the areas of greatest exposure before significant resources are committed',
       'An Evidence and Assumption Profile of the decision, showing what share of it is evidenced and what share is assumed',
       'A ranked assumption register, each entry carrying its power to change the answer',
       'The evidence that would resolve the top assumptions, and what obtaining it would take',
       'A trade-off analysis across the options under consideration, on one shared rubric',
+      'A final decision report your team can share',
       'A Decision Record your organization keeps, which updates as assumptions resolve',
     ],
-    logistics: 'Delivered as one 90-minute virtual session facilitated by a Jaspen Customer Success Partner, with tailored preparation guidance beforehand. Jaspen access and AI capacity are included throughout the engagement.',
+    logistics: 'Three 90-minute virtual sessions over about four weeks, led by Jaspen’s founder, for up to 10 people from your organization. The final report follows within five business days, with a 30-minute check-in about 30 days later. Jaspen access and AI capacity are included throughout the engagement.',
     engagement: 'executive_decision_intensive',
   },
   {
@@ -161,16 +159,12 @@ const ADVISORY_OFFERINGS = [
     qualifier: 'Flat fee',
     lead: 'Decision assurance across a planning or capital cycle.',
     band: 'Best suited for multiple interconnected decisions, or a full planning or capital cycle, carrying roughly $50M or more in aggregate consequence.',
-    // The load-bearing sentence. Without it this reads as a volume discount on
-    // the Intensive, and a buyer comparing four Intensives against it has no
-    // reason to prefer this. Everything listed below is a property of the set
-    // of decisions, which is why a single engagement structurally cannot
-    // deliver any of it.
-    description: 'Five reviews is not the product. The product is what only appears across decisions: where one assumption underpins several initiatives, how much of your committed capital is evidenced rather than assumed, and whether your organization’s confidence is running ahead of its evidence.',
+    description: 'Up to five connected decisions. Twelve working sessions in one quarter. You see how the decisions affect one another, where the same assumption appears more than once, and what to settle before committing more.',
     includedLabel: 'You receive',
     includedIntro: 'Everything in the Intensive, applied across the cycle, plus:',
     included: [
-      'A Jaspen Customer Success Partner to challenge assumptions, strengthen inputs, and identify the areas of greatest exposure before significant resources are committed',
+      'Direct work with Jaspen’s founder to challenge assumptions, strengthen inputs, and identify the areas of greatest exposure before significant resources are committed',
+      'A report for each decision, plus a midpoint and a final review across all of them',
       'Shared assumptions traced across initiatives, so one failure is visible everywhere it lands',
       'Aggregate assumption exposure across the portfolio, not decision by decision',
       'Where confidence is running ahead of the evidence supporting it',
@@ -178,7 +172,7 @@ const ADVISORY_OFFERINGS = [
       'Sequencing guidance on what needs resolving before the organization commits further',
       'Decision Records retained across the cycle, with outcomes tracked as they arrive',
     ],
-    logistics: 'Delivered across five 90-minute virtual sessions and a portfolio review, facilitated by a Jaspen Customer Success Partner, with strategic context carried forward between them. Jaspen access and AI capacity are included throughout the engagement.',
+    logistics: 'Twelve weekly 90-minute virtual sessions in one quarter, led by Jaspen’s founder, with up to 10 people in each. Only the people involved in a decision need to attend its sessions. The final report arrives in week 13. Jaspen access and AI capacity are included throughout the engagement.',
     engagement: 'strategic_advisor_partnership',
     featured: true,
   },
@@ -193,7 +187,7 @@ const ADVISORY_OFFERINGS = [
 const ADVISORY_COMPARISON = [
   { label: 'Investment',                      intensive: '$25,000 flat fee',                                              partnership: '$100,000 flat fee' },
   { label: 'Best suited for',                 intensive: 'One consequential commitment, roughly $10M+ in consequence',    partnership: 'A planning or capital cycle, roughly $50M+ in aggregate' },
-  { label: 'Decision scope',                  intensive: 'One decision and the options under it',                         partnership: 'Every decision in the cycle, and the relationships between them' },
+  { label: 'Decision scope',                  intensive: 'One decision and the options under it',                         partnership: 'Up to five decisions, and the relationships between them' },
   { label: 'Evidence and assumption profile', intensive: 'For the decision',                                              partnership: 'For each decision, and aggregated across the portfolio' },
   { label: 'Assumption register',             intensive: 'Ranked by power to change the answer',                          partnership: 'Ranked, plus assumptions traced where they recur across initiatives' },
   { label: 'Evidence roadmap',                intensive: 'What would resolve the top assumptions',                        partnership: 'What to resolve, and in what order, before committing further' },
@@ -202,7 +196,7 @@ const ADVISORY_COMPARISON = [
   { label: 'Shared rubric',                   intensive: 'Applied to this decision',                                      partnership: 'Applied across the cycle, so submissions are comparable' },
   { label: 'Decision Records retained',       intensive: 'One, with outcomes tracked as they arrive',                     partnership: 'Across the cycle, with outcomes tracked as they arrive' },
   { label: 'AI-powered usage credits',        intensive: `300,000 (${LIMITED_TIME_300K_PROJECT_ESTIMATE_SHORT})`,        partnership: `300,000 (${LIMITED_TIME_300K_PROJECT_ESTIMATE_SHORT})` },
-  { label: 'Facilitator',                     intensive: 'Jaspen Customer Success Partner',                               partnership: 'Jaspen Customer Success Partner' },
+  { label: 'Facilitator',                     intensive: 'Jaspen’s founder',                                              partnership: 'Jaspen’s founder' },
   { label: 'Next step',                       intensive: 'Request Consideration',                                         partnership: 'Request Consideration' },
 ];
 
@@ -314,10 +308,15 @@ export default function PricingVariantB({ onOpenModal }) {
         >
           <div className="pvb-advisory-intro">
             <p className="pvb-advisory-eyebrow">Jaspen Advisory</p>
-            <h3>See where the decision is exposed before you commit.</h3>
+            <h3>Before you commit, find out what the decision is resting on.</h3>
             <p className="pvb-advisory-lead">
-              Advisory engagements combine structured working sessions with Jaspen’s
-              decision-confidence workflow.
+              Some decisions are too important to rest on the most confident person in the room.
+              We work directly with your leadership team, using Jaspen, to compare the options,
+              challenge the assumptions and show how much of the plan is supported by evidence.
+            </p>
+            <p className="pvb-advisory-lead">
+              Every engagement is led personally by Jaspen’s founder. We take on a small number at
+              a time so each one gets full attention.
             </p>
             <aside className="pvb-advisory-capacity" aria-labelledby="pvb-advisory-capacity-title">
               <h4 id="pvb-advisory-capacity-title" className="pvb-advisory-capacity-heading">
