@@ -47,6 +47,12 @@
       ]
     },
     {
+      "source": "/static/(.*)",
+      "headers": [
+        { "key": "Cache-Control", "value": "public, max-age=60, s-maxage=60" }
+      ]
+    },
+    {
       "source": "/youtube/giveaway/verify",
       "headers": [
         { "key": "Cache-Control", "value": "no-store" },

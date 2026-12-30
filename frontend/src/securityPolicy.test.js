@@ -54,3 +54,14 @@ test('giveaway routes load directly and verification is neither cached nor index
     { key: 'X-Robots-Tag', value: 'noindex, nofollow, noarchive' },
   ]));
 });
+
+test('a missing static file is never stored for long by a shared cache', () => {
+  // Vercel's Create React App preset sends "s-maxage=31536000, immutable" for
+  // /static/*, 404s included. A file requested moments before a release settles
+  // would then stay "not found" at the CDN and leave the site unstyled.
+  const rules = vercelConfig.headers.filter(rule => rule.source === '/static/(.*)');
+  expect(rules).toHaveLength(1);
+  const value = rules[0].headers.find(item => item.key === 'Cache-Control').value;
+  expect(value).not.toContain('immutable');
+  expect(Number(value.match(/s-maxage=(\d+)/)[1])).toBeLessThanOrEqual(60);
+});
