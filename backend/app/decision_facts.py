@@ -714,7 +714,85 @@ def user_words(turns, max_chars=20000):
     return words[-max_chars:]
 
 
-def option_quotable_text(source_text, option_name=None, option_names=None):
+class EvidenceCorpus(str):
+    """Typed words with separate document provenance."""
+    def __new__(cls, words, documents=()):
+        instance = super().__new__(cls, words)
+        instance.documents = list(documents)
+        return instance
+
+
+def evidence_corpus(turns):
+    from .evidence_references import bounded_documents
+    return EvidenceCorpus(user_words(turns), bounded_documents(turns or [])[1])
+
+
+def option_documents(corpus, option_name, option_names):
+    """Keep original page locations and enforce the option's quotable text."""
+    documents = []
+    for document in getattr(corpus, "documents", []):
+        text = "\n".join(section["text"] for section in document["sections"])
+        ranges = []
+        quotable = option_quotable_text(text, option_name, option_names, ranges=ranges, single_message=True)
+        merged = []
+        for start, end in ranges:
+            if merged and start <= merged[-1][1]:
+                merged[-1][1] = max(merged[-1][1], end)
+            else:
+                merged.append([start, end])
+        sections = []
+        offset = 0
+        for section in document["sections"]:
+            end = offset + len(section["text"])
+            for start, stop in merged:
+                left, right = max(start, offset), min(stop, end)
+                if left < right:
+                    sections.append({**section, "text": section["text"][left - offset:right - offset], "offset": left - offset})
+            offset = end + 1
+        documents.append({**document, "quotable_text": quotable, "quotable_sections": sections})
+    return documents
+
+
+def ground_document_fact(key, entry, corpus, option_name, option_names, *, kit=None):
+    """Bind an exact document quote to its provenance, if available."""
+    from .evidence_references import DOCUMENT_NUMBER, document_reference, locate_excerpt
+    if not getattr(corpus, "documents", []) or not isinstance(entry, dict) or entry.get("source") not in {"user", "document"}:
+        return None
+    quote = str(entry.get("evidence") or "").strip()
+    if not quote:
+        return None
+    if entry.get("source") == "user" and quote.casefold() in str(corpus).casefold():
+        return None
+    reference = document_reference(quote, option_documents(corpus, option_name, option_names), min_chars=4)
+    if reference:
+        excerpt = reference["excerpt"]
+        value = entry.get("value")
+        canonical = canonical_field_key(key, kit)
+        definition = field_definitions(kit).get(canonical) or _COMMON_FIELD_DEFINITIONS.get(canonical, {})
+        if definition.get("type"):
+            if not ground_user_evidence(key, value, excerpt, excerpt, kit=kit, relative=entry.get("relative")):
+                return "excluded"
+        else:
+            number = read_number(value)
+            if number is not None:
+                supported = any(read_number(match.group()) == number for match in DOCUMENT_NUMBER.finditer(excerpt))
+            else:
+                supported = isinstance(value, str) and bool(locate_excerpt(value, excerpt, min_chars=1, whole_numbers=True))
+            if not supported:
+                entry.pop("source_id", None)
+                entry.pop("locator", None)
+                entry.pop("filename", None)
+                return None
+        locator = reference["locator"]
+        entry.update(source="document", evidence=reference["excerpt"],
+                     source_id=locator["attachment_id"], locator=locator)
+        return "grounded"
+    if document_reference(quote, getattr(corpus, "documents", []), min_chars=4):
+        return "excluded"
+    return None
+
+
+def option_quotable_text(source_text, option_name=None, option_names=None, *, ranges=None, single_message=False):
     """The user's words that may count as evidence for one option.
 
     The judge reads everything the user said. This leaves out what is laid out
@@ -737,14 +815,19 @@ def option_quotable_text(source_text, option_name=None, option_names=None):
     marker = _option_heading_pattern(name, option_names) if name else None
     names = sorted({name, *(str(value or "").strip() for value in (option_names or []))} - {""}, key=len, reverse=True)
     if not marker or len(names) < 2:
+        if ranges is not None:
+            ranges.append((0, len(source)))
         return source.strip()
-    return _BETWEEN_MESSAGES.join(
-        kept for message in source.split(_BETWEEN_MESSAGES)
-        if (kept := _message_text_for_option(message, name, names, marker))
-    )
+    kept = []
+    offset = 0
+    for message in ([source] if single_message else source.split(_BETWEEN_MESSAGES)):
+        if section := _message_text_for_option(message, name, names, marker, ranges=ranges, offset=offset):
+            kept.append(section)
+        offset += len(message) + len(_BETWEEN_MESSAGES)
+    return _BETWEEN_MESSAGES.join(kept)
 
 
-def _message_text_for_option(message, name, names, marker):
+def _message_text_for_option(message, name, names, marker, *, ranges=None, offset=0):
     def named_in(passage):
         # Longest names first, so "Boulder expansion" is not read as "Boulder".
         text, found = passage.casefold(), set()
@@ -770,11 +853,20 @@ def _message_text_for_option(message, name, names, marker):
     kept = []
     section = None  # another option's: {"runs": "on" | "block" | "nested", "depth", "level"}
     after_listed_name = False
+    line_offset = offset
     for index, line in enumerate(lines):
+        start_offset = line_offset
+        line_offset += len(line) + 1
+
+        def retain(start=0, end=None):
+            if ranges is not None:
+                ranges.append((start_offset + start, start_offset + (len(line) + 1 if end is None else end)))
+
         if not line.strip():
             if section and section["runs"] == "block":
                 section = None
             kept.append(line)
+            retain()
             after_listed_name = False
             continue
         body = re.sub(r"^[\s>*_#•–-]+", "", line)
@@ -798,6 +890,7 @@ def _message_text_for_option(message, name, names, marker):
             if name in named:
                 section = None
                 kept.append(line)
+                retain()
             elif just_listed:
                 section = None
             else:
@@ -809,10 +902,11 @@ def _message_text_for_option(message, name, names, marker):
             section = None
         if section and section["runs"] == "nested" and depth(line) <= section["depth"]:
             section = None
-        own, start, others_words = [], 0, bool(section)
+        own, own_ranges, start, others_words = [], [], 0, bool(section)
         for position, match in enumerate(headings):
             if not others_words:
                 own.append(body[start:match.start("header")])
+                own_ranges.append((start, match.start("header")))
             start = match.start("header")
             end = headings[position + 1].start("header") if position + 1 < len(headings) else len(body)
             others_words = name not in headed_by(body, match)
@@ -823,11 +917,20 @@ def _message_text_for_option(message, name, names, marker):
                 section = None
         if not others_words:
             own.append(body[start:])
+            own_ranges.append((start, len(body)))
         elif section is None:
             labelled = headings[-1].group("label") is not None
             section = {"runs": "block" if labelled else "nested", "depth": depth(line), "level": 0}
         if "".join(own).strip():
-            kept.append(line if len(own) == 1 and own[0] == body else "".join(own))
+            if len(own) == 1 and own[0] == body:
+                kept.append(line)
+                retain()
+            else:
+                kept.append("".join(own))
+                body_offset = len(line) - len(body)
+                for start, end in own_ranges:
+                    retain(body_offset + start, body_offset + end)
+
     return "\n".join(kept).strip()
 
 

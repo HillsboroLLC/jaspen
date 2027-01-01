@@ -39,11 +39,12 @@
 #   attachment     attachment id, filename, and a location inside it
 #   connector      system, object, record, field, and retrieval time
 #
-# Only conversation capture is implemented here. The other two builders exist
-# and are typed, so the shape is settled, but they are not yet called from
-# scoring. See ATTACHMENT and CONNECTOR notes on each.
+# Conversation and attachment capture share this schema. Connector references
+# are typed for future integration.
 
 import re
+import hashlib
+import json
 import uuid
 from datetime import datetime
 
@@ -61,6 +62,8 @@ MIN_EXCERPT_CHARS = 12
 # Above this, the model is quoting a wall of text rather than the passage it
 # used, which makes the reference useless to a reader trying to see the basis.
 MAX_EXCERPT_CHARS = 600
+MAX_DOCUMENT_TEXT_CHARS = 20_000
+REPLAY_UPLOAD_EXCERPT_CHARS = 4_000
 
 # How many references one criterion may carry. A judgment resting on more than
 # a handful of passages is not being evidenced, it is being justified.
@@ -151,7 +154,11 @@ def _normalize_for_match(text):
     return "".join(normalized), index_map
 
 
-def locate_excerpt(excerpt, source):
+# Document numbers must be cited in full, including attached units.
+DOCUMENT_NUMBER = re.compile(r"[-+]?\d+(?:[,.]\d+)*(?:%|(?:mm|bn|tn|[kmb])(?![a-z]))?", re.I)
+
+
+def locate_excerpt(excerpt, source, *, min_chars=MIN_EXCERPT_CHARS, whole_numbers=False):
     """Find `excerpt` inside `source`, tolerating reformatting.
 
     Returns (start, end, verbatim) with offsets into the ORIGINAL source and
@@ -165,7 +172,7 @@ def locate_excerpt(excerpt, source):
     source = str(source or "")
     if not excerpt or not source:
         return None
-    if not (MIN_EXCERPT_CHARS <= len(excerpt) <= MAX_EXCERPT_CHARS):
+    if not (min_chars <= len(excerpt) <= MAX_EXCERPT_CHARS):
         return None
 
     normalized_source, index_map = _normalize_for_match(source)
@@ -174,14 +181,15 @@ def locate_excerpt(excerpt, source):
         return None
 
     position = normalized_source.find(normalized_excerpt)
-    if position == -1:
-        return None
-
-    start = index_map[position]
-    # The map records where each normalized character began, so the end offset
-    # is one past the final matched character in the source.
-    end = index_map[position + len(normalized_excerpt) - 1] + 1
-    return start, end, source[start:end]
+    number_spans = [match.span() for match in DOCUMENT_NUMBER.finditer(source)] if whole_numbers else []
+    while position != -1:
+        start = index_map[position]
+        # Map the normalized match back to the original source offsets.
+        end = index_map[position + len(normalized_excerpt) - 1] + 1
+        if not any(left < start < right or left < end < right for left, right in number_spans):
+            return start, end, source[start:end]
+        position = normalized_source.find(normalized_excerpt, position + 1)
+    return None
 
 
 def _as_turns(source):
@@ -239,10 +247,7 @@ def attachment_reference(excerpt, *, attachment_id, filename,
                          location=None, criterion=None):
     """A reference into an uploaded document.
 
-    ATTACHMENT: not yet called from scoring. Extracted attachment text is
-    available (see routes/ai_agent.py _extract_word_attachment_text and
-    _extract_data_attachment_text), so verification can use locate_excerpt
-    against that text exactly as the conversation path does. `location` is the
+    `location` is the
     human-meaningful position inside the file: a page for a document, a sheet
     and cell for a spreadsheet. It is deliberately open-ended because those
     differ per format and pinning a shape now would be guessing.
@@ -301,6 +306,97 @@ def connector_reference(observed_value, *, system, object_name=None,
     }
 
 
+def conversation_documents(history, *, seen=None, latest_positions=None):
+    """Unique uploads in first-upload order, optionally recording their latest positions."""
+    documents = {}
+    positions = {}
+    seen = set() if seen is None else seen
+    for turn_index, turn in enumerate(history or []):
+        if not isinstance(turn, dict) or turn.get("role") != "user":
+            continue
+        attachments = turn.get("attachments")
+        for attachment_index, attachment in enumerate(attachments if isinstance(attachments, list) else []):
+            if not isinstance(attachment, dict) or attachment.get("kind") == "image":
+                continue
+            sections = attachment.get("sections")
+            if not isinstance(sections, list) or not sections:
+                sections = [{"text": attachment.get("text_excerpt")}]
+            sections = [
+                section for section in sections if isinstance(section, dict)
+                and isinstance(section.get("text"), str) and section["text"].strip()
+            ]
+            if not sections and not attachment.get("id"):
+                continue
+            filename = str(attachment.get("name") or "file")
+            identity = attachment.get("id") or hashlib.sha256(
+                json.dumps([filename, attachment.get("size"), sections], sort_keys=True).encode()
+            ).hexdigest()
+            content_identity = attachment.get("content_hash") or identity
+            if content_identity not in seen:
+                seen.add(content_identity)
+                documents[content_identity] = {"id": identity, "filename": filename, "sections": sections}
+            if latest_positions is not None and content_identity in documents:
+                positions[content_identity] = (turn_index, attachment_index)
+    if latest_positions is not None:
+        latest_positions.extend(positions[key] for key in documents)
+    return list(documents.values())
+
+
+def bounded_documents(history, *, covered=0):
+    """Select newest uploads first, returning earlier and new document windows."""
+    seen = set()
+    earlier_positions, recent_positions = [], []
+    earlier = conversation_documents(history[:covered], seen=seen, latest_positions=earlier_positions)
+    recent = conversation_documents(history[covered:], seen=seen, latest_positions=recent_positions)
+    remaining = MAX_DOCUMENT_TEXT_CHARS
+    selected = []
+    for documents, positions, per_document in (
+        (recent, recent_positions, MAX_DOCUMENT_TEXT_CHARS),
+        (earlier, earlier_positions, REPLAY_UPLOAD_EXCERPT_CHARS),
+    ):
+        kept = {}
+        for index in sorted(range(len(documents)), key=positions.__getitem__, reverse=True):
+            document = documents[index]
+            allowance = min(remaining, per_document)
+            sections = []
+            for section in document["sections"]:
+                if allowance <= 0:
+                    break
+                text = section["text"]
+                text = text[:allowance]
+                sections.append({**section, "text": text})
+                allowance -= len(text)
+                remaining -= len(text)
+            if sections:
+                kept[index] = {**document, "sections": sections}
+        # Keep first-upload order, so unchanged evidence has identical prompts and fingerprints.
+        selected.append([kept[index] for index in sorted(kept)])
+    return selected[1], selected[0]
+
+
+def document_reference(excerpt, documents, *, criterion=None, min_chars=MIN_EXCERPT_CHARS):
+    def locate(text):
+        return locate_excerpt(excerpt, text, min_chars=min_chars, whole_numbers=True)
+
+    for document in documents:
+        if "quotable_text" in document and not locate(document["quotable_text"]):
+            continue
+        for section in document.get("quotable_sections", document["sections"]):
+            located = locate(section["text"])
+            if located:
+                start, end, verbatim = located
+                location = {}
+                if section.get("page") is not None:
+                    location["page"] = section["page"]
+                reference = attachment_reference(
+                    verbatim, attachment_id=document["id"], filename=document["filename"],
+                    location=location, criterion=criterion,
+                )
+                reference["locator"].update(start=start + section.get("offset", 0), end=end + section.get("offset", 0))
+                return reference
+    return None
+
+
 def verify_claimed_evidence(claimed, source, *, criterion=None):
     """Turn a model's claimed excerpts into verified references.
 
@@ -330,9 +426,11 @@ def verify_claimed_evidence(claimed, source, *, criterion=None):
             excerpt = item
         reference = conversation_reference(excerpt, source, criterion=criterion)
         if not reference:
+            reference = document_reference(excerpt, getattr(source, "documents", []), criterion=criterion)
+        if not reference:
             continue
         locator = reference["locator"]
-        span = (locator["message_index"], locator["start"], locator["end"])
+        span = json.dumps(locator, sort_keys=True)
         if span in seen_spans:
             continue
         seen_spans.add(span)

@@ -17,6 +17,8 @@ import hashlib
 import json
 import re
 
+from .evidence_references import bounded_documents, conversation_documents, document_reference
+
 CONFIDENCE_FORMULA_VERSION = 1
 MAX_SIGNALS = 8
 EARLY_CONTEXT_CHARS = 800
@@ -25,8 +27,8 @@ RECENT_CONTEXT_CHARS = 4400
 _ID_SAFE = re.compile(r"[^a-z0-9_]+")
 
 
-def conversation_fingerprint(chat_history) -> str:
-    """Stable hash of the conversation's spoken turns (role + text)."""
+def conversation_fingerprint(chat_history, *, include_documents=True) -> str:
+    """Stable hash of spoken turns and unique document evidence."""
     turns = []
     for message in chat_history or []:
         if not isinstance(message, dict):
@@ -38,11 +40,34 @@ def conversation_fingerprint(chat_history) -> str:
         if not text:
             continue
         turns.append([role, text])
+    documents = conversation_documents(chat_history) if include_documents else []
+    if documents:
+        turns.append(["documents", documents])
     payload = json.dumps(turns, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-def evidence_window(chat_history):
+def saved_history_match(record, history):
+    """Match the saved prefix, including legacy records made before document evidence."""
+    covered = record.get("history_length")
+    if not isinstance(covered, int) or not 0 <= covered <= len(history):
+        return None
+    prefix = history[:covered]
+    if record.get("fingerprint") == conversation_fingerprint(prefix):
+        return "current"
+    if not record.get("document_fingerprint") and record.get("fingerprint") == conversation_fingerprint(prefix, include_documents=False):
+        return "legacy"
+    return None
+
+
+def evidence_window(chat_history, *, covered=None, new_documents=False):
+    earlier, recent = bounded_documents(chat_history, covered=0 if new_documents else covered or 0)
+    if covered is None:
+        return [*_typed_evidence_window(chat_history), *recent]
+    return [*_typed_evidence_window(chat_history[:covered]), *earlier], [*_typed_evidence_window(chat_history[covered:]), *recent]
+
+
+def _typed_evidence_window(chat_history):
     """Keep the initial decision and the latest user evidence within a fixed budget."""
     user_turns = [
         str(message.get("content") or message.get("text") or "").strip()
@@ -64,7 +89,14 @@ def evidence_window(chat_history):
 
 def _supported_quote(quote, evidence):
     quote = str(quote or "").strip().casefold()
-    return len(quote) >= 4 and any(quote in text.casefold() for text in evidence)
+    return len(quote) >= 4 and any(quote in text.casefold() for text in evidence if isinstance(text, str))
+
+
+def _document_quote(quote, evidence):
+    quote = str(quote or "").strip()
+    if len(quote) < 4:
+        return None
+    return document_reference(quote, [doc for doc in evidence if isinstance(doc, dict)], min_chars=4)
 
 
 def merge_signals(previous, extracted, *, evidence, new_evidence):
@@ -82,20 +114,29 @@ def merge_signals(previous, extracted, *, evidence, new_evidence):
         signal = normalized[0]
         key = signal["id"]
         existing = prior.get(key)
-        supported = _supported_quote(raw.get("evidence_quote"), evidence)
+        quote = raw.get("evidence_quote")
+        typed_support = _supported_quote(quote, evidence)
+        new_document = _document_quote(quote, new_evidence)
+        document = new_document or _document_quote(quote, evidence)
+        supported = typed_support or document
+        if typed_support and not (existing and existing.get("source") == "user_stated" and new_document):
+            document = None
         if existing and existing["captured"]:
             # Omission, rewording and unsupported claims cannot erase saved evidence.
-            if not _supported_quote(raw.get("evidence_quote"), new_evidence):
+            if not (_supported_quote(quote, new_evidence) or new_document):
                 continue
             if not signal["captured"] and raw.get("retracted") is not True:
                 continue
         if signal["captured"]:
             if not supported:
                 continue
-            signal["source"] = "user_stated"
-            if raw.get("scope") == "decision":
+            signal["source"] = "verified" if document else "user_stated"
+            if document:
+                signal["filename"] = document["locator"]["filename"]
+                signal["source_id"] = document["locator"]["attachment_id"]
+            if raw.get("scope") == "decision" or (document and existing and existing.get("scope") == "decision" and raw.get("scope") is None):
                 signal["scope"] = "decision"
-                signal["evidence_quote"] = str(raw["evidence_quote"]).strip()
+                signal["evidence_quote"] = document["excerpt"] if document else str(raw["evidence_quote"]).strip()
         prior[key] = signal
     return list(prior.values())[:MAX_SIGNALS]
 
@@ -120,9 +161,13 @@ def normalize_signals(raw) -> list[dict]:
             if item.get("source") in ("user_stated", "verified"):
                 signal["source"] = item["source"]
             quote = str(item.get("evidence_quote") or "").strip()
-            if quote and item.get("scope") == "decision" and signal.get("source") == "user_stated":
+            if quote and item.get("scope") == "decision" and signal.get("source") in ("user_stated", "verified"):
                 signal["scope"] = "decision"
                 signal["evidence_quote"] = quote
+            if signal.get("source") == "verified":
+                for key in ("filename", "source_id"):
+                    if item.get(key):
+                        signal[key] = item[key]
             summary = str(item.get("value_summary") or "").strip()
             if summary:
                 signal["value_summary"] = summary[:240]

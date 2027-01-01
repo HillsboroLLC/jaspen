@@ -8379,6 +8379,7 @@ const collectedSignals = useMemo(() => {
       label: s.label,
       complete: Boolean(s.captured),
       source: s.source,
+      filename: s.filename,
       hint: s.hint || null,
     }));
   }
@@ -8427,7 +8428,7 @@ const renderCollectedSignals = () => {
               <div className="jas-check-main">
                 <div className="jas-check-label">{s.label}</div>
                 {s.source && (
-                  <div className="jas-check-meta">{s.source === 'verified' ? 'Verified' : 'User-stated'}</div>
+                  <div className="jas-check-meta">{s.source === 'verified' ? (s.filename ? `Verified · ${s.filename}` : 'Verified') : 'User-stated'}</div>
                 )}
               </div>
             </label>

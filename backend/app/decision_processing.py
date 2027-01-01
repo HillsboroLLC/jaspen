@@ -8,6 +8,7 @@ from datetime import date, datetime, timezone
 from .decision_kits import get_decision_kit
 from .decision_metrics import calculate_metrics
 from .decision_recommendation import recommend
+from .evidence_references import document_reference
 
 
 def _quote_in_corpus(quote, corpus):
@@ -27,10 +28,15 @@ def _grounded_gate_evidence(item, corpus):
             str(value).strip() for value in ((item or {}).get("evidence") or [])
             if str(value).strip()
         ]
-    return [
-        str(value).strip() for value in ((item or {}).get("evidence") or [])
-        if _quote_in_corpus(value, corpus)
-    ]
+    grounded = []
+    for value in (item or {}).get("evidence") or []:
+        if _quote_in_corpus(value, str(corpus)):
+            grounded.append(str(value).strip())
+        else:
+            reference = document_reference(value, getattr(corpus, "documents", []), min_chars=1)
+            if reference:
+                grounded.append(reference["excerpt"])
+    return grounded
 
 
 def _structured_gate_result(definition, attributes):
@@ -158,6 +164,9 @@ def normalize_gates(raw_gates, rubric, evidence_corpus="", option_key=None, opti
         structured = _structured_gate_result(definition, attributes)
         evidence = _grounded_gate_evidence(item, evidence_corpus)
         source = str(item.get("source") or ("user" if evidence else "assumed")).lower()
+        if source in {"user", "document", "conversation"} and evidence and getattr(evidence_corpus, "documents", []):
+            if not any(_quote_in_corpus(quote, str(evidence_corpus)) for quote in evidence):
+                source = "document"
         confidence = str(item.get("confidence") or ("medium" if evidence else "assumed")).lower()
         judged_status = str(item.get("status") or "unknown").lower()
         # The model owns semantic judgment; code owns grounding. A PASS/FAIL

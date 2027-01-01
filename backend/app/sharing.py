@@ -103,7 +103,7 @@ PUBLIC_SNAPSHOT_FIELDS = frozenset({
 EVIDENCE_KEYS = frozenset({
     'evidence', 'evidence_references', 'supporting_evidence_references',
     'references', 'excerpt', 'excerpts', 'quote', 'quotes', 'evidence_quotes',
-    'locator',
+    'locator', 'filename', 'evidence_quote',
 })
 
 # Identifier-shaped keys are never shared at any depth.
@@ -217,7 +217,7 @@ def _scrub(value, include_evidence):
 
 
 _QUOTE_LIST_KEYS = frozenset({'evidence', 'quotes', 'evidence_quotes', 'excerpts'})
-_QUOTE_TEXT_KEYS = frozenset({'excerpt', 'quote'})
+_QUOTE_TEXT_KEYS = frozenset({'excerpt', 'quote', 'evidence_quote'})
 
 
 def _add_passage(found, text):

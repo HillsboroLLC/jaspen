@@ -385,7 +385,11 @@ def canonical_decision_state(
         {"key": explicit_key} if explicit_key else None
     )
     if evidence_corpus is not None:
-        user_text = hashlib.sha256(" ".join(str(evidence_corpus).split()).encode()).hexdigest()
+        material = " ".join(str(evidence_corpus).split())
+        documents = getattr(evidence_corpus, "documents", [])
+        if documents:
+            material += json.dumps(documents, sort_keys=True, ensure_ascii=False)
+        user_text = hashlib.sha256(material.encode()).hexdigest()
     return {
         "schema_version": SCORING_STATE_SCHEMA_VERSION,
         "option_identity": option_identity,
